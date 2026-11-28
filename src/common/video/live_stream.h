@@ -86,6 +86,19 @@ enum class Push {
 };
 const char *push_name(Push p);
 
+// Is io-media's play position within margin_ms of the declared length?
+// io-media's position is its own clock, not the frame it reads: every
+// catch-up drops frames the clock still counts, so it reaches the end (and
+// ends the stream with INPUT_EOF / FINISHED) before all declared frames
+// are pushed. The stream has to start again before that.
+inline bool near_declared_end(i64 pos_ms, u32 declared, unsigned fps, unsigned margin_ms)
+{
+	if (pos_ms < 0 || declared == 0 || fps == 0)
+		return false;
+	i64 end_ms = (i64)((u64)declared * 1000 / fps);
+	return pos_ms + (i64)margin_ms >= end_ms;
+}
+
 // Will the unit's io-media and DM642 take this stream? "" or why not:
 // H.264 Baseline (profile 66), level 3.0 at most, at most 720x576
 // (io-media refuses wider / taller, FUN_080d1760), frames only, 1..30 fps

@@ -95,6 +95,7 @@ unsigned graphs = 0;
 unsigned kept_since = 0;                // hw thread: screen kept for a stream that may follow
 bool video_held = false;                // hw thread: the picture left on for the next stream
 constexpr unsigned kKeepScreenMs = 5000;
+constexpr unsigned kEndMarginMs = 3000;  // restart this long before io-media's clock ends the stream
 camera::Takeover takeover;              // hw thread: the rear camera took the picture
 vout::Mode picture_mode = vout::Mode::Keep; // hw thread: the mode of the newest stream
 
@@ -536,6 +537,29 @@ void run()
 			if (h->playing() && !was_playing) {
 				was_playing = true;
 				log_msg("h264: first IDR in, graph playing");
+			}
+			// io-media's position is its own clock: catch-ups drop frames
+			// it still counts, so it reaches the declared length (and ends
+			// with INPUT_EOF / FINISHED, the picture frozen, then black)
+			// before Push::Full. Start again a little before that.
+			if (ps.input_eof || ps.finished ||
+			    live::near_declared_end(ps.max_pos_ms, h->stream().declared(),
+			                            h->stream().config().fps, kEndMarginMs)) {
+				log_msg("h264: io-media at %.1f s of %.1f s declared (%s), %llu of %u frames "
+				        "pushed: starting again",
+				        ps.max_pos_ms / 1000.0,
+				        h->stream().declared() / (f64)h->stream().config().fps,
+				        ps.finished ? "finished" : ps.input_eof ? "input EOF" : "near the end",
+				        (unsigned long long)h->stream().frames(), h->stream().declared());
+				bool again = false;
+				{
+					std::lock_guard<std::mutex> lock(mu);
+					again = !gate.current().empty();
+					restart_pending = again;
+				}
+				if (!again)
+					teardown("io-media ended the stream, no config to start again", End::Stop);
+				continue;
 			}
 			live::Stats now = h->stream().stats();
 			unsigned held;

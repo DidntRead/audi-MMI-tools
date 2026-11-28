@@ -1294,6 +1294,20 @@ void test_paced()
 	CHECK_EQ(q.available(), f.size());
 }
 
+// 132 KB frames: 15887 declared at 25 fps (635.48 s). io-media ends such a
+// stream at position ~635.5 s even with frames still unpushed (catch-ups).
+static void test_near_declared_end()
+{
+	CHECK(!live::near_declared_end(-1, 15887, 25, 3000));
+	CHECK(!live::near_declared_end(600000, 0, 25, 3000));
+	CHECK(!live::near_declared_end(600000, 15887, 0, 3000));
+	CHECK(!live::near_declared_end(632479, 15887, 25, 3000));
+	CHECK(live::near_declared_end(632480, 15887, 25, 3000));
+	CHECK(live::near_declared_end(635500, 15887, 25, 3000));
+	CHECK(live::near_declared_end(635480, 15887, 25, 0));
+	CHECK(!live::near_declared_end(635479, 15887, 25, 0));
+}
+
 int main()
 {
 	test_parse();
@@ -1312,5 +1326,6 @@ int main()
 	test_burst();
 	test_with_clip();
 	test_paced();
+	test_near_declared_end();
 	CHECK_DONE();
 }
