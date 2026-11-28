@@ -109,9 +109,16 @@ the frames io-media holds (learnt before), counted as `from the read position`.
   below: its picture stayed hidden).
 
 **Doesn't work / known**
-- After ~190 s io-media reads slower than 25 fps at ~6 Mbit/s and falls
-  behind: a catch-up every ~30 s (lag swings ~100–570 ms), at either
-  picture size and at any phone frame rate (gap fill keeps the stream at 25).
+- ~150–190 s into a stream io-media reads slower than 25 fps and falls
+  behind: a catch-up every ~30 s (lag swings ~100–570 ms, a visible jump),
+  at either picture size, at any phone frame rate (gap fill keeps the
+  stream at 25) and at 2.5, 4 or 6 Mbit/s.
+- io-media ends the stream by its own clock: catch-ups drop frames its
+  clock still counts, so it reached the declared length with frames left
+  (`INPUT_EOF`, `FINISHED`), stopped reading, and every later frame was
+  refused as a catch-up: black until the phone stopped (twice, ~10.6 min
+  into a stream). The 2 GiB "declared frames used" restart never fired.
+- 4 and 6 Mbit/s look the same (docs/phone-mirroring.md §7.13).
 - Without the 2 GiB cap the stream went black after ~10.6 min (io-media
   EIO at the read at 2 GiB).
 - Frame-size growth restarts the graph.
@@ -124,4 +131,7 @@ the frames io-media holds (learnt before), counted as `from the read position`.
   restarted). The picture now waits until the app's screen is closed
   (`hwvideo::screen_released`).
 - The 2 GiB cap's planned restart (a short black gap every ~10.6 min with
-  128 KB frames).
+  128 KB frames), now taken 3 s before io-media's clock reaches the
+  declared length, or on its `INPUT_EOF` / `FINISHED`. Answer:
+  `h264: io-media at ... s of ... s declared (near the end) ...: starting
+  again`, then the picture back by itself.

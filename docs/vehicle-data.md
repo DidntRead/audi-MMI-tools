@@ -261,7 +261,7 @@ parser `src/common/camera/ipc4.h`]:
 |---|---|---|
 | `D8 01` / `0x0500` | a BAP stream: `lsg u8`, then `{fid u8, len u16 LE, payload}` | the BAP carrier: what `CBapCommDevCtrl::processStream` parses [confirmed: the streams parse exactly] |
 | `DA 01` / `0x0C0A` | 12 bytes | car service: ClampEnergyState (handler `FUN_083c2e40`) |
-| `FB 01` / `0x0D06`, `0x0D11` | 1–2 bytes | [unknown] |
+| `FB 01` / `0x0D06`, `0x0D11` | 1–2 bytes | probably a temperature (§5.3) |
 
 Two BAP control units were talking during the capture: LSG 0x0F fid 0x2A
 (a counter, `01 3d 23` → `01 bf 24` in 3 s) and **LSG 0x11 fid 0x11, the
@@ -304,6 +304,17 @@ not from a light sensor or the clock:
    [inferred]. One "lights on" step showed no change at all, so it is not
    settled; daytime running lights and the light sensor (AUTO) were not
    tested. Nothing else on ch4 or ch5 changed with the lights.
+   At night with the lights on for the whole drive the function was `20 5a`
+   (first byte 32, second 90), and at engine off it stepped `21 63`,
+   `22 64`, `23 64` [confirmed: receiver `_ch4.txt`]. A second night drive
+   gave the same values (`20 5a` while driving, then `21 63`, `22 64`,
+   `23 64`, `24 64` within 15 s of engine off) [confirmed]. Both bytes may
+   be levels in percent (dimming?) rather than a flag [inferred].
+4. **Sent only on change, never repeated.** A reader that opens ch4
+   after the lights are already on never sees `0x0C0D`, so its night
+   state stays unknown for the whole drive [confirmed: a 13 min session
+   with no `0x0C0D` at all]. An app needs another way to learn the current
+   value at start (the HMI's DSI attribute, or a request on ch4).
 
 The display's own dimming is a separate attribute, `Brightness` (slot
 `0x2c`). None of the `DA 01` handlers sets it (dispatch `0x83c5414`:
@@ -312,6 +323,32 @@ The display's own dimming is a separate attribute, `Brightness` (slot
 arrives another way; its source is not traced. hello11 watches ch5
 (RainSens, tag `0x09`) and the slog's brightness lines with the light
 sensor covered.
+
+### 5.3 Decoded ch4 functions
+
+What the car sent on ch4 during town driving with two reversing
+manoeuvres, read with `audi_stream_receiver`'s car logger
+(`src/common/camera/carsig.h`). Payloads are the bytes after the `FF`
+of §5.1; BAP payloads are `lsg.fid: payload`.
+
+| Function | Rate | Meaning |
+|---|---|---|
+| **`DA01.0C10`** driving state, 11 bytes | only when a threshold is crossed | bytes 0–1: **speed, u16 BE, 0.01 km/h**. Byte 2: **direction**, `01` forwards, `02` reverse. Byte 3: `01` moving, `02` standstill. Byte 4: `02` above 15 km/h. Byte 5: `02` above 3 km/h. Bytes 9–10: `02 02` or `00 00` at standstill, `02 02` while moving [confirmed for bytes 0–5: byte 5 flips between `01 2a` (2.98) and `01 2f` (3.03), byte 4 is set from `06 05` (15.4); byte 2 is `02` exactly while the camera is on] |
+| ↳ | | Not a speedometer: nothing is sent while cruising above 15 km/h, so the value is only the speed at the moment of the crossing. ch5 SpeedoPulse (§3.2) is the continuous source. |
+| `DA01.0C0E` sound info, 5 bytes | every 0.5 s on change | byte 3: `01` → `02` **while in reverse** (AudioParkingSystemActive) [confirmed: matches the camera to 0.1 s]. Byte 1: `01` with the engine running, `00` after engine off. Byte 0 (0–22, the handler's "Revolution") moves slowly: it rose 5 → 17 over 5 min at standstill and did not change during a 7 s stop, then fell 9 → 1 → 0 within 1 s at engine off. That fits the **blower level** better than engine speed [inferred]. On a 37 min drive it went 2 → 25 over the first 11 min, back to ~8 by 30 min, and to 0 at engine off: the automatic climate's blower warming the cabin [inferred]. |
+| `DA01.0C0A` clamp/energy, 12 bytes | every 2 s | bytes 1–2 `02 02` → `01 01` at engine off [confirmed]; byte 6 `06` → `07` shortly after start |
+| `DA01.0C12` oil level cyclic, 15 bytes | at engine off | all zero; `DA01.0C35` (`10`) and a burst of BAP `xx.0F` (`02`) arrive at the same moment |
+| `DA01.0C13` trailer | rare | always `00`, next to `DD01.0333` |
+| **`DD01.0405`** cluster, 2 bytes | ~1.2 s in town | byte 1 is a **counter that advances only while moving** (wraps at 0xFF), probably distance pulses [inferred: almost all telegrams came while moving]. Byte 0 is `08`, with short bursts `06 05 04 07` |
+| `DD01.0333` cluster, 6 bytes | rare | byte 1 flips `00`/`01` every few seconds |
+| **`FB01.0D06`**, 1 byte | +1 every 60–100 s | climbs steadily (`6f` → `7a` in 14 min, later `83` → `8b`), slower as it rises; followed by `FB01.0D11` `00 04`. Probably the **engine oil or coolant temperature** warming up (with offset −40: 71 → 99 °C); on another drive `67` → `88` in 36 min [inferred] |
+| **BAP `0A.1F`**, 6 bytes | ~20 Hz, only in reverse | `00 dd aaaa bbbb`: two u16 LE values that fall smoothly from ~11000 to ~530 as the wheel turns; `dd` `10` or `20`. Looks like the **steering trajectory** (turning radii in cm, side in `dd`) [inferred] |
+| BAP `0A.12`, `0A.13`, `0A.15` | at reverse on/off | parking aid on/off (`0A.15` `f1 01` → `11 01` on, `10 00` → `00 00` off; `0A.12/13` `ff ff ff ff 00 00` / `… ee ee`) |
+| BAP `0B.16`, `0B.1A` | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
+| BAP `09.11` (`00 00`/`00 01`), `0C.10` (`00`/`01`) | at low speed | both toggle around the 2–3 km/h crossings of `0C10`: `09.11` is `01` below ~3 km/h, `0C.10` is `01` when coming to a stop [inferred] |
+| BAP `01.1C/1D/22/23`, `02.1C/1D/22/23` | on change | each group changes together, one step at a time (`04`–`06`, `02`–`04`); with them `01.1B/21`, `02.1B/21` (`64 00`, `69 00`) and `01.16/17`. Looks like a user setting (seat heating, climate) [unknown] |
+| BAP `0F.2B`, 5 bytes | every 300 s | `94 03 01 fd ff`; byte 1 counts up [unknown] |
+| BAP `11.11`, `0F.2A` | 1 s / 0.5 s | clock and counter (§5.1) |
 
 ## 6. What an app of ours can do
 
@@ -339,6 +376,10 @@ protocol work and B adds speed, steering and gear.
   (hello11). The camera's session does arrive on ch4, as BAP `0B.1A`
   ([rear-camera.md §3.3](rear-camera.md)).
 - Which buses the unit is wired to (§2).
+- §5.3: confirm `0C0E` byte 0 (fan up and down while parked), the BAP
+  `01.x`/`02.x` groups (seat heating, climate), `FB01.0D06` (against the
+  cluster's oil temperature) and the `DD01.0405` counter (against the
+  trip meter).
 
 A shell script on the SD card answers most of these, no app needed:
 `ls -lR /dev/ndr /dev/navi` and `cat` each `debug/name/sensor/*` node once;

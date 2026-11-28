@@ -74,3 +74,15 @@ All four steps work [confirmed: hello12.log, a video with sound]:
 
 So a resource manager can feed io-media live SBC through the `sbc:` input,
 which is what a stand-in for `/dev/wms/player1` needs.
+
+`W`, the stand-in at `/dev/wms/player1`, works [confirmed: hello12.log,
+the film]: when the HMI was given the screen, io-media (the HMI's
+Bluetooth player) opened it within 0.5 s, asked `0x4004051e` (answered
+connected) and `0x40100520` (answered SBC, 44.1 kHz) about every 0.5 s
+for a few seconds, sent the same `0x40600c00` (`ENOSYS`, played on), and
+read the looped sweep in 512-byte reads at real time for the whole 120 s
+(122.3 s of SBC). The film has the rising tone through the car's speakers
+for that time. No devctl went unanswered except `0x40600c00`. Not yet
+seen: whether the phone's own music comes back after the stand-in goes
+(MEDIA → another source → Bluetooth again); the run ended before that
+check.

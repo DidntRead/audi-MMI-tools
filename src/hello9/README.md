@@ -10,7 +10,7 @@ it. Also tests io-media's play speed and an audio track in the stream. C++.
 
 ## Verifies (default run)
 
-Built, not yet run on the car.
+Answered on the car; results below.
 
 - `c5`: control, plain MP4 file.
 - `spf`: c5 with io-media's play speed (devctl `0x80040F0B`) changed while
@@ -55,7 +55,24 @@ Built, not yet run on the car.
 - Skips make a 15 fps sender play smoothly at 25; bursts don't show.
 - ~10 % unit CPU.
 
+- Play speed on a **file** [confirmed, `spf`]: 2000 and 500 are taken at
+  once (`STATUS ... speed 2000`), the `TIME` position runs 2× / 0.5×.
+- An MP4's sound track plays on `TDM1_20_SAD` [confirmed, the film's
+  1 kHz beeps]: `av_aac`, `av_mp3` and `cs_mp3` give all 20 beeps, every
+  1.00 s, ~30–80 ms after the white flash (the camera's own offset
+  included); `lv_mp3` (live, paced) gives all 20 but unevenly (gaps
+  0.97–1.16 s, ±100 ms against the flash). io-media's track info shows
+  no audio for any of them (`audio ('MP4 ', 0bps, 0ch 0Hz)`), so that
+  line can't be used to check.
+
 **Doesn't work**
+- Play speed on a **live stream** (our resource manager): every change
+  fails with `EIO`, `iom_errno=0x10003` (`spl`, 76 tries in `spfast`).
+  Speed can't drain io-media's queue or a backlog; `spfast`'s lag grew to
+  4.5 s while io-media kept reading at the sender's 27.5 fps.
+- AAC in the constant-size layout (zero-padded frames): `cs_aac` and
+  `lv_aac` stay almost silent (3–4 broken beeps in 20 s), the picture
+  plays. MP3 is the codec for a live stream with sound.
 - A 64-bit `mdat` header is refused (`CDemuxMp4` reads 32-bit sizes only).
 - A growing CS-MP4 file on the card fails with EIO.
 - A pause without gap fill hides the last ~9 frames, then skips them.

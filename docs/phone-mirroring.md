@@ -673,6 +673,16 @@ clip files]:**
   goes black). With 132 KB frame slots that is ~10.6 min at 25 fps.
   The receiver declares at most 2 GiB and restarts the graph when the
   declared frames run out.
+- **io-media's position is its own clock, not the frame it reads**
+  [confirmed]: it advances with wall time through stretches the receiver
+  dropped (catch-ups), and at the declared length (the `TIME` event's
+  total, 635.48 s for 15887 frames of 132 KB) io-media posts `INPUT_EOF`
+  and `FINISHED` and stops reading, without one read past the frames
+  served. After 16 catch-ups (~10 frames each) it ended a stream with 151
+  declared frames never pushed: the last picture froze, then black, and
+  the "frames run out" restart never came. The receiver therefore restarts
+  3 s before io-media's position reaches the declared length, or on
+  `INPUT_EOF` / `FINISHED` (built, not yet confirmed on the car).
 - hello9's header parser refuses what this walk refuses.
 - io-media's first read asks for 64 KB at offset 0, which reaches ~2.3
   frames into `mdat`. Open needs only the ~650-byte header, so answering
@@ -884,11 +894,16 @@ well in use: 720×432 or 720×464 Baseline, POC type 0, sharp text.
   flight plus 25 queued, ~1.5 s at 25 fps) and USB are not in it, so lag
   that grows or differs between the modes on the phone side needs the
   whole-delay photo (§7.12) to see.
-- **io-media falls behind after ~190 s** at ~6 Mbit/s with 132 KB frames, at
-  either picture size and at 15 or 25 fps from the phone: its reads stop
-  waiting, the reader drifts 6–10 frames behind, and the receiver catches up
-  (drops to the newest, asks for an IDR) about every 30 s, the lag swinging
-  ~100–570 ms. Before ~190 s it reads exactly 25 frames a second.
+- **io-media falls behind ~150–190 s after a stream starts** with 132 KB
+  frames, at either picture size, at 15 or 25 fps from the phone and at
+  2.5, 4 and 6 Mbit/s alike (the data rate changes nothing): its reads
+  stop waiting, the reader drifts 6–10 frames behind, and the receiver
+  catches up (drops to the newest, asks for an IDR) about every 30 s, the
+  lag swinging ~100–570 ms; each catch-up shows as a visible jump. Before
+  that it reads exactly 25 frames a second [confirmed, 6 streams]. The
+  onset is close to 512 MiB into the stream (2^29 / 135168 bytes = 3972
+  frames = 159 s): a byte-offset effect in io-media, not a time one
+  [inferred, untested: 64 KB frames would move it to ~310 s].
 - **CPU:** the unit ~45–50 % during Android Auto (receiver 11–15 %).
 
 **Restarts cost a short break in the picture.** An `H264_CONFIG` with other
@@ -911,7 +926,13 @@ contents restarts the graph. Keeping them rare [confirmed]:
   and the next restart recovers.
 
 **H.264 rate:** 2.5 / 4 (default) / 6 Mbit/s; 8 made IDRs of up to
-~170 KB, over the MMI's 128 KB frames. A rate change restarts the encoder
+~170 KB, over the MMI's 128 KB frames. 4 and 6 Mbit/s look the same on the
+screen [confirmed]. The encoder does use the rate (busy pictures average
+~19 KB per frame at 4 and ~29 KB at 6; a still map drops to ~0.5 Mbit/s at
+any rate), but 4 Mbit/s is already ~0.5 bit per pixel at 720×432×25, far
+above what flat UI graphics need, so the picture is limited by the 720×432
+size, the 720 → 800 VCAP stretch and the phone's downscale, not by the
+bits [inferred]. A rate change restarts the encoder
 like the fps slider. Higher rates cost bigger IDRs, frames padded to 132 KB
 (more MMI CPU) and a shorter stream before the 2 GiB restart (§7.9).
 
@@ -919,8 +940,18 @@ like the fps slider. Higher rates cost bigger IDRs, frames padded to 132 KB
 
 - Whether lag grows on the phone side over long sessions, and whether the
   1:1 mode's visible lag is on the phone (whole-delay photo, `adb logcat`).
-- Why io-media falls behind after ~190 s, and whether a lower rate or
-  smaller frames keep it at 25.
+- Why io-media falls behind ~160 s into a stream: whether 64 KB frames
+  move the onset to ~310 s (byte offset 512 MiB) [unverified].
+- **Uneven motion** ("frames back and forth" while the map scrolls): three
+  candidates, none measured yet [inferred]. (1) Android Auto renders 30 fps
+  and the phone's 25 Hz frame clock keeps the newest frame on each tick,
+  so every 6th frame is dropped: motion steps 1-1-1-1-2. (2) The DSP sends
+  a 25 fps stream as a PAL signal (§7.14 point 4), the VCAP is set for
+  720×480 NTSC and the panel refreshes at ~60 Hz, so frames are held for
+  alternately 2 and 3 refreshes. (3) `WEAVE` pairs two fields; if they come
+  from different decoded frames, moving edges comb and seem to jump back.
+  A stream at 30 fps (NTSC table, no drop on the phone) removes (1) and
+  (2); `ODD ONLY` instead of `WEAVE` removes (3).
 - Whether the video displayable can be shown 1:1 (720×432 centred, no
   VCAP resample) instead of scaled to 800×480.
 - Whether a 720×480 anamorphic stream (§7.14) looks better than 720×432.
