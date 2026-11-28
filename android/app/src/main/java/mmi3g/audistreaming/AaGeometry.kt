@@ -28,9 +28,13 @@ import kotlin.math.roundToInt
 object AaGeometry {
     /** A video size Android Auto offers, and the dpi asked for with it: 140
      * at 800x480, more for bigger sizes in proportion to the height, so the
-     * UI's layout stays about the same, only drawn with more pixels. */
-    data class Mode(val w: Int, val h: Int, val marginW: Int = 0, val marginH: Int = 0) {
-        val dpi: Int get() = BASE_DPI * h / BASE_H
+     * UI's layout stays about the same, only drawn with more pixels.
+     * [uiScale] (percent, [UI_SCALES]) lowers the dpi: Android Auto lays out
+     * more dp in the same pixels, so its buttons and text get smaller. The
+     * 1:1 mode keeps 100: its margins and rail were measured at 140 dpi. */
+    data class Mode(val w: Int, val h: Int, val marginW: Int = 0, val marginH: Int = 0,
+                    val uiScale: Int = DEFAULT_UI_SCALE) {
+        val dpi: Int get() = (BASE_DPI * h * (if (oneToOne) DEFAULT_UI_SCALE else uiScale) + BASE_H * 50) / (BASE_H * 100)
         /** Margins (sent with ui_config): the UI is laid out in the top-left
          * (w - marginW) x (h - marginH) and copied 1:1 to the MMI. */
         val oneToOne: Boolean get() = marginW > 0 || marginH > 0
@@ -47,6 +51,10 @@ object AaGeometry {
     /** In the order of the "Video size" list (strings.xml aa_video_sizes). */
     val MODES = listOf(Mode(800, 480), Mode(1280, 720), Mode(1920, 1080), Mode(800, 480, 10, 16))
     private const val BASE_H = 480
+    /** UI sizes in percent, in the order of the "UI size" list (strings.xml
+     * aa_ui_sizes); 100 is the default (140 dpi at 800x480). */
+    val UI_SCALES = listOf(100, 90, 80, 70, 60)
+    const val DEFAULT_UI_SCALE = 100
     /** The picture the scaled modes fill (the MMI's 720 wide, 5:3 like its 800x480 screen). */
     const val SCALED_W = 720
     const val SCALED_H = 432

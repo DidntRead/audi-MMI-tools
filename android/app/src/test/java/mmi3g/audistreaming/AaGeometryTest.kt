@@ -21,6 +21,20 @@ class AaGeometryTest {
     }
 
     @Test
+    fun uiScaleLowersTheDpiExceptOneToOne() {
+        assertEquals(100, m800.uiScale)
+        assertEquals(AaGeometry.DEFAULT_UI_SCALE, AaGeometry.UI_SCALES[0])
+        assertEquals(112, m800.copy(uiScale = 80).dpi)
+        assertEquals(84, m800.copy(uiScale = 60).dpi)
+        assertEquals(168, m720.copy(uiScale = 80).dpi)
+        assertEquals(140, m1to1.copy(uiScale = 60).dpi)
+        // the rail follows the dpi: 80 dp at 168 dpi
+        assertEquals(84, m720.copy(uiScale = 80).rail)
+        // the video size's name (the saved setting) doesn't change
+        assertEquals("1280x720", m720.copy(uiScale = 70).toString())
+    }
+
+    @Test
     fun fiveThreeFillsThePicture() {
         val g = AaGeometry.geometry(m800, 720, 432)
         assertEquals(FrameGeometry(800, 480, 0, 0, 720, 432, 1, 800, 480), g)

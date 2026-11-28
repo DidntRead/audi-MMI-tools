@@ -214,6 +214,16 @@ NDK). Differences from the car app:
   shows the whole frame, rail included: home, apps and mic are tapped
   there until the MMI's knob drives them. A new size ends the session
   (bye-bye) and the app reconnects. Sharpness on the MMI: [unverified].
+- **UI size setting: lower density for smaller buttons.** Android Auto lays
+  its UI out in dp from the density sent in the video config (field 5), so
+  a lower dpi fits more layout into the same pixels: smaller buttons and
+  text, more map. The app's "UI size" list (100% default, 90, 80, 70, 60%)
+  multiplies the dpi of every video size (800x480 at 80% = 112 dpi, 1280x720
+  at 80% = 168 dpi) [repo]. The rail is computed as 80 dp at the asked dpi
+  and stays within the 3% stretch [inferred, not measured below 140 dpi
+  at 800x480 / 210 dpi at 1280x720]. "800x480 1:1" ignores it: its margins
+  and 70 px rail were measured at 140 dpi. The lowest dpi Android Auto
+  accepts, and how readable the text stays on the MMI: [unverified].
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing

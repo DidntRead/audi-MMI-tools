@@ -319,7 +319,7 @@ class AaService : Service() {
         session?.close()
         val m = mode
         sessionMode = m
-        AppLog.i("AA mode: asking for ${m} video at ${m.dpi} dpi")
+        AppLog.i("AA mode: asking for ${m} video at ${m.dpi} dpi (UI ${m.uiScale}%)")
         val s = AaNative(callbacks, true, false, m.marginW, m.marginH, m.oneToOne, m.w, m.h, m.dpi, "Audi MMI")
         session = s
         sessions++
@@ -594,7 +594,7 @@ class AaService : Service() {
         @Volatile var status = ""
             private set
 
-        /** The video size asked for (MainActivity's setting, remembered). */
+        /** The video size and UI size asked for (MainActivity's settings, remembered). */
         @Volatile var mode = AaGeometry.MODES[0]
             private set
 
@@ -603,7 +603,7 @@ class AaService : Service() {
         fun setMode(m: AaGeometry.Mode) {
             if (m == mode) return
             mode = m
-            instance?.reconnect("video size $m")
+            instance?.reconnect("video size $m, UI ${m.uiScale}%")
         }
 
         fun start(context: Context) {

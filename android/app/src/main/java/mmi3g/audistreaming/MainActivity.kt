@@ -170,27 +170,36 @@ class MainActivity : Activity(), AccessoryLink.Listener {
         AaService.start(this)
     }
 
-    /** Android Auto's video size, remembered; a new one reconnects. */
+    /** Android Auto's video size and UI size, remembered; a new one reconnects. */
     private fun setUpVideoSize() {
         val prefs = getPreferences(MODE_PRIVATE)
         val modes = AaGeometry.MODES
-        val saved = modes.indexOfFirst { it.toString() == prefs.getString(PREF_AA_VIDEO_SIZE, null) }.coerceAtLeast(0)
-        AaService.setMode(modes[saved])
+        val scales = AaGeometry.UI_SCALES
+        var size = modes.indexOfFirst { it.toString() == prefs.getString(PREF_AA_VIDEO_SIZE, null) }.coerceAtLeast(0)
+        var scale = scales.indexOf(prefs.getInt(PREF_AA_UI_SCALE, AaGeometry.DEFAULT_UI_SCALE)).coerceAtLeast(0)
         val preview = findViewById<View>(R.id.aa_preview)
-        findViewById<Spinner>(R.id.aa_video_size).apply {
-            setSelection(saved)
+        fun apply() {
+            val m = modes[size].copy(uiScale = scales[scale])
+            if (m == AaService.mode) return
+            AppLog.i("AA mode: video size $m, UI ${m.uiScale}% (${m.dpi} dpi)")
+            prefs.edit().putString(PREF_AA_VIDEO_SIZE, modes[size].toString())
+                .putInt(PREF_AA_UI_SCALE, scales[scale]).apply()
+            AaService.setMode(m)
+            preview.requestLayout()
+        }
+        apply()
+        fun spinner(id: Int, initial: Int, picked: (Int) -> Unit) = findViewById<Spinner>(id).apply {
+            setSelection(initial)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>, view: View?, pos: Int, id: Long) {
-                    val m = modes[pos]
-                    if (m == AaService.mode) return
-                    AppLog.i("AA mode: video size $m")
-                    prefs.edit().putString(PREF_AA_VIDEO_SIZE, m.toString()).apply()
-                    AaService.setMode(m)
-                    preview.requestLayout()
+                    picked(pos)
+                    apply()
                 }
                 override fun onNothingSelected(parent: AdapterView<*>) {}
             }
         }
+        spinner(R.id.aa_video_size, size) { size = it }
+        spinner(R.id.aa_ui_size, scale) { scale = it }
     }
 
     /** Android Auto's own settings (its developer menu has the head unit
@@ -296,10 +305,12 @@ class MainActivity : Activity(), AccessoryLink.Listener {
     companion object {
         private const val ACTION_PERMISSION = "mmi3g.audistreaming.USB_PERMISSION"
         private const val PREF_AA_VIDEO_SIZE = "aa_video_size"
+        private const val PREF_AA_UI_SCALE = "aa_ui_scale"
         private const val AA_PACKAGE = "com.google.android.projection.gearhead"
         private val INFO = listOf(
             Triple(R.id.info_aa, R.string.info_aa_title, R.string.info_aa),
             Triple(R.id.info_aa_video_size, R.string.info_aa_video_size_title, R.string.info_aa_video_size),
+            Triple(R.id.info_aa_ui_size, R.string.info_aa_ui_size_title, R.string.info_aa_ui_size),
         )
         // in res/layout/stream_options.xml
         private val OPTION_INFO = listOf(
