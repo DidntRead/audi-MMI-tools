@@ -173,7 +173,9 @@ VIDEO  := $(wildcard src/common/video/*.cpp src/common/video/*.h) $(CAMERA) $(IO
 #
 # hello11 (src/hello11/README.md): read only. Which ch4 telegrams, BAP
 # functions, ch5 records and slog lines change with the light switch, the
-# covered light sensor and reverse; about 10 minutes of driver steps.
+# covered light sensor and reverse; about 10 minutes of driver steps. Not
+# in the default run: the camera is answered, and audi_stream_receiver's car
+# logger follows the same ch4 telegrams on every drive.
 #
 # audi_stream_receiver runs until the SD card is pulled, so it is always
 # last: pulling the card ends it and the whole run (no final "done" screen;
