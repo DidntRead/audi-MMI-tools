@@ -131,17 +131,19 @@ class ProtoTest {
 
     @Test
     fun capsWithH264Limits() {
-        // proto.h VIDEO_CAPS with H.264: 13 bytes + 720, 576, 25, 256 KB
+        // proto.h VIDEO_CAPS with H.264: 13 bytes + 720, 576, 25, 256 KB, 4000 kbit/s
         val p = byteArrayOf(0x20, 3, 0xe0.toByte(), 1, 0x90.toByte(), 1, 0xe0.toByte(), 1,
-            0, 0, 8, 0, 4, 0xd0.toByte(), 2, 0x40, 2, 25, 0, 0, 4, 0)
+            0, 0, 8, 0, 4, 0xd0.toByte(), 2, 0x40, 2, 25, 0, 0, 4, 0, 0xa0.toByte(), 0x0f)
         val caps = Proto.videoCapsOrNull(p)!!
         assertEquals(800, caps.landW)
         assertEquals(720, caps.h264MaxW)
         assertEquals(576, caps.h264MaxH)
         assertEquals(25, caps.h264Fps)
         assertEquals(256 * 1024, caps.h264MaxFrame)
+        assertEquals(4000, caps.h264MaxKbit)
         assertEquals(true, caps.h264)
-        assertEquals(false, Proto.videoCapsOrNull(p.copyOf(13))!!.h264)       // older MMI app
+        assertEquals(false, Proto.videoCapsOrNull(p.copyOf(13))!!.h264)
+        assertEquals(false, Proto.videoCapsOrNull(p.copyOf(22))!!.h264)       // no rate limit: no H.264
     }
 
     @Test

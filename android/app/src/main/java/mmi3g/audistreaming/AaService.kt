@@ -364,8 +364,14 @@ class AaService : Service() {
         return Streaming.maxFps.coerceIn(Streaming.MIN_FPS, mmiFps.coerceAtMost(Streaming.MAX_FPS))
     }
 
+    /** The H.264 bit rate the settings ask for, at most the MMI's. */
+    private fun wantBitRate(): Int {
+        val mmiMax = (Streaming.link?.videoCaps?.h264MaxKbit ?: 0) * 1000
+        return if (mmiMax > 0) Streaming.bitRate.coerceAtMost(mmiMax) else Streaming.bitRate
+    }
+
     private fun newEncoder(fps: Int): HwEncoder? {
-        val e = HwEncoder(sessionMode.picW, sessionMode.picH, fps, Streaming.bitRate, handler, mmi::onConfig, mmi::onFrame) { why ->
+        val e = HwEncoder(sessionMode.picW, sessionMode.picH, fps, wantBitRate(), handler, mmi::onConfig, mmi::onFrame) { why ->
             AppLog.w("AA mode H.264: $why")
             pipelineFailed = why
         }
@@ -386,7 +392,7 @@ class AaService : Service() {
             return
         }
         val fps = wantFps()
-        if (e.fps == fps && e.bitRate == Streaming.bitRate) {
+        if (e.fps == fps && e.bitRate == wantBitRate()) {
             settingsChangeAt = 0L
             return
         }
@@ -458,7 +464,7 @@ class AaService : Service() {
         val e = mmi.enc ?: return
         if (link.videoCaps == null) return                    // no MMI app yet
         val text = "mode=aa video=${sessionMode.w}x${sessionMode.h}${if (sessionMode.oneToOne) "_1:1" else ""} " +
-            "pic=${e.w}x${e.h} max_fps=${Streaming.maxFps} bit_rate_kbit=${Streaming.bitRate / 1000} " +
+            "pic=${e.w}x${e.h} max_fps=${Streaming.maxFps} bit_rate_kbit=${e.bitRate / 1000} " +
             "keep_screen_on=${if (Streaming.keepScreenOn) 1 else 0} " +
             "frame_kb=${mmi.frameBytes / 1024} android=${Build.VERSION.SDK_INT}"
         if (link === settingsLink && text == settingsSent) return

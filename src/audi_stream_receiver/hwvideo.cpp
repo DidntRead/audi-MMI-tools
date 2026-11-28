@@ -620,6 +620,7 @@ std::array<u8, proto::kVideoCapsLen> caps(unsigned screen_w, unsigned screen_h)
 	proto::put_u16(out + 15, kMaxH);
 	out[17] = kFps;
 	proto::put_u32(out + 18, kMaxFrame);
+	proto::put_u16(out + 22, kMaxKbit);
 	return a;
 }
 

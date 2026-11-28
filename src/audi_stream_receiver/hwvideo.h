@@ -29,6 +29,9 @@ constexpr unsigned kFps = 25;
 // Every frame is padded to the phone's frame size, and io-media reads it all:
 // 256 KB frames (6.7 MB/s) are more than it reads in time, 128 KB ones keep up.
 constexpr u32 kMaxFrame = 128u * 1024;
+// The highest H.264 rate the phone may use: 6 Mbit/s looks no better than 4
+// on the screen and only costs bigger IDRs.
+constexpr unsigned kMaxKbit = 4000;
 
 // VIDEO_CAPS payload: the screen as the landscape box, its left half as the
 // portrait box (both kept on the wire, unused by the H.264 stream), only the

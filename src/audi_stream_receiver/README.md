@@ -118,7 +118,8 @@ the frames io-media holds (learnt before), counted as `from the read position`.
   (`INPUT_EOF`, `FINISHED`), stopped reading, and every later frame was
   refused as a catch-up: black until the phone stopped (twice, ~10.6 min
   into a stream). The 2 GiB "declared frames used" restart never fired.
-- 4 and 6 Mbit/s look the same (docs/phone-mirroring.md §7.13).
+- 4 and 6 Mbit/s look the same (docs/phone-mirroring.md §7.13): `VIDEO_CAPS`
+  now caps the phone at 4 Mbit/s (`h264_max_kbit`).
 - Without the 2 GiB cap the stream went black after ~10.6 min (io-media
   EIO at the read at 2 GiB).
 - Frame-size growth restarts the graph.

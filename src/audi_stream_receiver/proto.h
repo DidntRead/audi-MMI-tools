@@ -25,7 +25,9 @@
 //                            cap), unused. Followed by the
 //                            H.264 limits: h264_max_w u16, h264_max_h u16,
 //                            h264_fps u8, h264_max_frame u32 (the largest
-//                            frame_bytes H264_CONFIG may ask for).
+//                            frame_bytes H264_CONFIG may ask for),
+//                            h264_max_kbit u16 (the highest H.264 rate the
+//                            phone may encode at, kbit/s). 24 bytes.
 //                            Sent after HELLO and with HELLO_REPLY; a phone
 //                            streams only to an MMI that sent it.
 //   VIDEO_START 0x06  phone  id u16, w u16, h u16, format u8 (kFmtH264),
@@ -136,7 +138,7 @@ enum class PicStatus {
 	Dropped,  // superseded or cut short before shown
 };
 
-constexpr unsigned kVideoCapsLen = 22;   // 13 without the H.264 limits
+constexpr unsigned kVideoCapsLen = 24;
 constexpr unsigned kH264ConfigMin = 11;  // fps, frame_bytes, two lengths, 1-byte SPS/PPS
 constexpr unsigned kVideoStartLen = 11;  // the least; 13 with phone_ms
 constexpr unsigned kVideoAcksLen = 6;

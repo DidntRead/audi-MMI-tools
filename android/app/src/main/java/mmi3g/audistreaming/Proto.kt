@@ -12,7 +12,7 @@ package mmi3g.audistreaming
  *   Video is hardware H.264 only (all integers LE; proto.h has the details):
  *   VIDEO_CAPS 0x05 (MMI: landW u16, landH u16, portW u16, portH u16,
  *   maxBytes u32, formats u8: bit n-1 = format n, h264MaxW u16, h264MaxH
- *   u16, h264Fps u8, h264MaxFrame u32; 22 bytes). Only format 3 (H.264,
+ *   u16, h264Fps u8, h264MaxFrame u32, h264MaxKbit u16; 24 bytes). Only format 3 (H.264,
  *   bit 2) is left: 1 was JPEG and 2 PNG, both retired and not to be reused.
  *   The boxes and maxBytes are still on the wire but unused here.
  *   H264_CONFIG 0x0B (phone: fps u8, frameBytes u32, spsLen u16, sps, ppsLen
@@ -69,13 +69,15 @@ object Proto {
         return out
     }
 
-    /** VIDEO_CAPS: the limits of the MMI's hardware H.264 stream (0 from an
-     * older MMI app). The boxes and maxBytes are still on the wire, unused. */
+    /** VIDEO_CAPS: the limits of the MMI's hardware H.264 stream (0 when the
+     * MMI sent fewer than 24 bytes: no H.264 then). The boxes and maxBytes are
+     * still on the wire, unused. */
     data class VideoCaps(val landW: Int, val landH: Int, val portW: Int, val portH: Int,
                          val maxBytes: Int, val formats: Int,
                          val h264MaxW: Int = 0, val h264MaxH: Int = 0, val h264Fps: Int = 0,
-                         val h264MaxFrame: Int = 0) {
-        val h264: Boolean get() = takes(FMT_H264) && h264MaxW > 0 && h264MaxH > 0 && h264Fps > 0
+                         val h264MaxFrame: Int = 0, val h264MaxKbit: Int = 0) {
+        val h264: Boolean get() = takes(FMT_H264) && h264MaxW > 0 && h264MaxH > 0 && h264Fps > 0 &&
+            h264MaxKbit > 0
         fun takes(format: Int): Boolean = formats and (1 shl (format - 1)) != 0
     }
 
@@ -86,9 +88,9 @@ object Proto {
 
     fun videoCapsOrNull(p: ByteArray): VideoCaps? = when {
         p.size < 13 -> null
-        p.size < 22 -> VideoCaps(u16(p, 0), u16(p, 2), u16(p, 4), u16(p, 6), u32(p, 8), p[12].toInt() and 0xff)
+        p.size < 24 -> VideoCaps(u16(p, 0), u16(p, 2), u16(p, 4), u16(p, 6), u32(p, 8), p[12].toInt() and 0xff)
         else -> VideoCaps(u16(p, 0), u16(p, 2), u16(p, 4), u16(p, 6), u32(p, 8), p[12].toInt() and 0xff,
-            u16(p, 13), u16(p, 15), p[17].toInt() and 0xff, u32(p, 18))
+            u16(p, 13), u16(p, 15), p[17].toInt() and 0xff, u32(p, 18), u16(p, 22))
     }
 
     /** H264_CONFIG: the stream's rate, the largest frame, SPS and PPS (NAL
