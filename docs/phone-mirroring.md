@@ -916,6 +916,12 @@ contents restarts the graph. Keeping them rare [confirmed]:
   capped at 128 KB and the 8 Mbit/s rate is gone.
 - IDRs go over 64 KB, so the phone grows the frame size to 128–160 KB. The
   size stays when its encoder restarts, so a later big IDR causes no restart.
+- IDRs still pass 128 KB: at 720×464 they are 131–168 KB at every rate,
+  2.5 Mbit/s included (CBR spends the rate on P frames, not on the IDR),
+  and at 720×432 / 6 Mbit/s up to ~135 KB. The phone drops such an IDR,
+  asks for a new one at once, and the next one fits: one lost frame (a
+  ~40 ms hitch) per 10 s IDR interval [confirmed: phone log, "too big"
+  rises by one per IDR].
 - One config means one restart (`config_gate.h`). Copies of the config being
   set up are ignored, frames that come during a restart are dropped instead of
   each asking for the config, and setup then asks for an IDR. With a restart

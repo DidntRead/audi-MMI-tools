@@ -222,10 +222,11 @@ NDK). Differences from the car app:
   at 80% = 168 dpi) [repo]. The rail is computed as 80 dp at the asked dpi
   and stays within the 3% stretch [inferred, not measured below 140 dpi
   at 800x480 / 210 dpi at 1280x720]. "800x480 1:1" ignores it: its margins
-  and 70 px rail were measured at 140 dpi. On the car, 80 % and 70 % at
-  1280x720 and 80 % at 800x480 looked the same as 100 % [repo: car run].
-  Whether Android Auto got the lower dpi (the app's `AA mode: asking for
-  ... dpi` line) or ignores it, and the lowest dpi it accepts: [unverified].
+  and 70 px rail were measured at 140 dpi. 80 % and 60 % in "800x480 1:1"
+  looked the same as 100 % on the car, as expected: the app asked for 140
+  dpi each time (`AA mode: asking for 800x480 1:1 video at 140 dpi (UI
+  80%)`) [repo: phone log]. The other sizes below 100 % are not yet seen
+  on the car; the lowest dpi Android Auto accepts: [unverified].
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing
