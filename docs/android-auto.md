@@ -237,7 +237,7 @@ NDK). Differences from the car app:
   buttons [unverified: built, not seen on the desk or the car]. Open: whether
   Android Auto still takes the preview's touches then; the MMI's knob
   doesn't reach Android Auto yet. Desk test: `make aa-host
-  AA_HOST_ARGS=--no-touch`. Changing it reconnects Android Auto.
+  AA_HOST_ARGS="--play --no-touch"`. Changing it reconnects Android Auto.
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing

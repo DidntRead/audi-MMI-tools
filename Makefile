@@ -635,7 +635,8 @@ aoa-host-test:
 
 # android_auto's desk test: this PC plays the head unit for the phone
 # (src/android_auto/README.md). Stop adb first. Writes the video, audio and
-# log to build/aa-host/; AA_HOST_ARGS="--play" also shows the video live.
+# log to build/aa-host/; AA_HOST_ARGS defaults to --play (the live ffplay window); keep
+# --play when setting it, e.g. AA_HOST_ARGS="--play --no-touch".
 AA_HOST_IMAGE := mmi-aa-host
 AA_HOST_ARGS  ?= --play
 build/.aa-host-image: tools/Dockerfile.aa-host
