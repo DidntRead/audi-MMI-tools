@@ -74,7 +74,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | TLS 1.2 client | **Built** | mbedTLS 3.6 compiled for the unit (no TLS library on it [repo]). The unit has no `/dev/random`: entropy from cycle-counter jitter. Handshake time on the SH-4 not measured. |
 | HU certificate + key | Fetched at build time | aasdk's `cert/headunit.crt` (issued by "Google Automotive Link" to JVC Kenwood, valid to 2045) + key, not in the repo. Its dates carry a `-0700` offset mbedTLS refuses without a one-line patch. The current app accepts it (section 7). |
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
-| Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. |
+| Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
 | Sensors | **Built** | Fixed values: driving status unrestricted (parked), night mode off. |
 | Video | **Blocked at 800 wide** on the MMI | An SPS crop to 720 stays black (section 4.1). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
@@ -229,15 +229,6 @@ NDK). Differences from the car app:
   dpi each time (`AA mode: asking for 800x480 1:1 video at 140 dpi (UI
   80%)`) [repo: phone log]. The other sizes below 100 % are not yet seen
   on the car; the lowest dpi Android Auto accepts: [unverified].
-- **Map buttons setting: no touch screen.** The car has no touch screen, so
-  Maps' on-screen buttons (zoom, recenter) only take space. With "Map
-  buttons" off the app leaves the touch screen out of the input service in
-  service discovery (`Config::touchscreen`, keys and the rotary controller
-  only), which should give Android Auto's non-touch layout without those
-  buttons [unverified: built, not seen on the desk or the car]. Open: whether
-  Android Auto still takes the preview's touches then; the MMI's knob
-  doesn't reach Android Auto yet. Desk test: `make aa-host
-  AA_HOST_ARGS="--play --no-touch"`. Changing it reconnects Android Auto.
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing

@@ -8,8 +8,7 @@ package mmi3g.audistreaming
  * calls ([rx], [tick], [start], [touch], [bye]).
  */
 class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, marginW: Int, marginH: Int,
-               uiConfig: Boolean, videoW: Int, videoH: Int, dpi: Int, touchscreen: Boolean,
-               name: String) : AutoCloseable {
+               uiConfig: Boolean, videoW: Int, videoH: Int, dpi: Int, name: String) : AutoCloseable {
     interface Callbacks {
         /** Bytes for the phone, in order. */
         fun send(data: ByteArray)
@@ -20,7 +19,7 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
         fun audio(channel: Int, data: ByteArray)
     }
 
-    private var handle = nativeCreate(callbacks, audio, audioMedia, marginW, marginH, uiConfig, 0, videoW, videoH, dpi, touchscreen, name)
+    private var handle = nativeCreate(callbacks, audio, audioMedia, marginW, marginH, uiConfig, 0, videoW, videoH, dpi, name)
 
     /** VERSION_REQUEST; false: Failed ([error]). */
     fun start(cert: String, key: String): Boolean = nativeStart(handle, cert, key)
@@ -74,8 +73,7 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
         @JvmStatic private external fun nativeCreate(cb: Callbacks, audio: Boolean, audioMedia: Boolean,
                                                      marginW: Int, marginH: Int, uiConfig: Boolean,
                                                      videoFps: Int, videoW: Int,
-                                                     videoH: Int, dpi: Int, touchscreen: Boolean,
-                                                     name: String): Long
+                                                     videoH: Int, dpi: Int, name: String): Long
         @JvmStatic private external fun nativeStart(h: Long, cert: String, key: String): Boolean
         @JvmStatic private external fun nativeRx(h: Long, data: ByteArray, n: Int)
         @JvmStatic private external fun nativeTick(h: Long, limitMs: Int): Int

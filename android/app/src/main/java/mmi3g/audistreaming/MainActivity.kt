@@ -17,7 +17,6 @@ import android.os.Looper
 import android.view.View
 import android.widget.AdapterView
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.Spinner
 import android.widget.TextView
 
@@ -178,15 +177,13 @@ class MainActivity : Activity(), AccessoryLink.Listener {
         val scales = AaGeometry.UI_SCALES
         var size = modes.indexOfFirst { it.toString() == prefs.getString(PREF_AA_VIDEO_SIZE, null) }.coerceAtLeast(0)
         var scale = scales.indexOf(prefs.getInt(PREF_AA_UI_SCALE, AaGeometry.DEFAULT_UI_SCALE)).coerceAtLeast(0)
-        var mapButtons = prefs.getBoolean(PREF_AA_MAP_BUTTONS, true)
         val preview = findViewById<View>(R.id.aa_preview)
         fun apply() {
-            val m = modes[size].copy(uiScale = scales[scale], touchscreen = mapButtons)
+            val m = modes[size].copy(uiScale = scales[scale])
             if (m == AaService.mode) return
-            AppLog.i("AA mode: video size $m, UI ${m.uiScale}% (${m.dpi} dpi), map buttons $mapButtons")
+            AppLog.i("AA mode: video size $m, UI ${m.uiScale}% (${m.dpi} dpi)")
             prefs.edit().putString(PREF_AA_VIDEO_SIZE, modes[size].toString())
-                .putInt(PREF_AA_UI_SCALE, scales[scale])
-                .putBoolean(PREF_AA_MAP_BUTTONS, mapButtons).apply()
+                .putInt(PREF_AA_UI_SCALE, scales[scale]).apply()
             AaService.setMode(m)
             preview.requestLayout()
         }
@@ -203,13 +200,6 @@ class MainActivity : Activity(), AccessoryLink.Listener {
         }
         spinner(R.id.aa_video_size, size) { size = it }
         spinner(R.id.aa_ui_size, scale) { scale = it }
-        findViewById<CheckBox>(R.id.aa_map_buttons).apply {
-            isChecked = mapButtons
-            setOnCheckedChangeListener { _, on ->
-                mapButtons = on
-                apply()
-            }
-        }
     }
 
     /** Android Auto's own settings (its developer menu has the head unit
@@ -316,13 +306,11 @@ class MainActivity : Activity(), AccessoryLink.Listener {
         private const val ACTION_PERMISSION = "mmi3g.audistreaming.USB_PERMISSION"
         private const val PREF_AA_VIDEO_SIZE = "aa_video_size"
         private const val PREF_AA_UI_SCALE = "aa_ui_scale"
-        private const val PREF_AA_MAP_BUTTONS = "aa_map_buttons"
         private const val AA_PACKAGE = "com.google.android.projection.gearhead"
         private val INFO = listOf(
             Triple(R.id.info_aa, R.string.info_aa_title, R.string.info_aa),
             Triple(R.id.info_aa_video_size, R.string.info_aa_video_size_title, R.string.info_aa_video_size),
             Triple(R.id.info_aa_ui_size, R.string.info_aa_ui_size_title, R.string.info_aa_ui_size),
-            Triple(R.id.info_aa_map_buttons, R.string.info_aa_map_buttons_title, R.string.info_aa_map_buttons),
         )
         // in res/layout/stream_options.xml
         private val OPTION_INFO = listOf(

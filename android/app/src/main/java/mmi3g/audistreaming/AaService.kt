@@ -319,10 +319,8 @@ class AaService : Service() {
         session?.close()
         val m = mode
         sessionMode = m
-        AppLog.i("AA mode: asking for ${m} video at ${m.dpi} dpi (UI ${m.uiScale}%)" +
-            if (m.touchscreen) "" else ", no touch screen (map buttons off)")
-        val s = AaNative(callbacks, true, false, m.marginW, m.marginH, m.oneToOne, m.w, m.h, m.dpi,
-            m.touchscreen, "Audi MMI")
+        AppLog.i("AA mode: asking for ${m} video at ${m.dpi} dpi (UI ${m.uiScale}%)")
+        val s = AaNative(callbacks, true, false, m.marginW, m.marginH, m.oneToOne, m.w, m.h, m.dpi, "Audi MMI")
         session = s
         sessions++
         fpsDecoded = 0
@@ -611,7 +609,7 @@ class AaService : Service() {
         fun setMode(m: AaGeometry.Mode) {
             if (m == mode) return
             mode = m
-            instance?.reconnect("video size $m, UI ${m.uiScale}%, touch screen ${m.touchscreen}")
+            instance?.reconnect("video size $m, UI ${m.uiScale}%")
         }
 
         fun start(context: Context) {

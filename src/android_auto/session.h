@@ -89,12 +89,6 @@ struct Config {
 	// The video Android Auto sends, also the touch screen's size: one of
 	// video_resolution()'s sizes (others fall back to 800x480).
 	unsigned    video_w = 800, video_h = 480;
-	// Declare a touch screen (the video's size) in service discovery. false:
-	// keys and the rotary controller only, so Android Auto lays out its
-	// non-touch UI: Maps without its on-screen buttons (zoom, recenter)
-	// [unverified]. touch() reports are still sent; whether Android Auto
-	// acts on them then is open.
-	bool        touchscreen = true;
 	std::string display_name = "MMI 3G+";
 };
 

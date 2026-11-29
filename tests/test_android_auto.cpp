@@ -665,8 +665,6 @@ void test_system_audio_only()
 // discovery response: resolution, dpi, touch width x height.
 struct VideoOffer {
 	u64 res = 0, dpi = 0, touch_w = 0, touch_h = 0;
-	bool input = false;     // the input service is there (with its keycodes)
-	bool touch = false;     // ... and declares a touch screen
 };
 
 VideoOffer video_offer(const aa::Config &cfg)
@@ -690,11 +688,7 @@ VideoOffer video_offer(const aa::Config &cfg)
 			pb::get_u(q, m, 1, o.res);
 			pb::get_u(q, m, 5, o.dpi);
 		}
-		if (id == aa::kChInput && pb::get_bytes(f.p, f.n, 4, p, n)) {
-			o.input = pb::get_bytes(p, n, 1, q, m) && m > 0;
-		}
 		if (id == aa::kChInput && pb::get_bytes(f.p, f.n, 4, p, n) && pb::get_bytes(p, n, 2, v, k)) {
-			o.touch = true;
 			pb::get_u(v, k, 1, o.touch_w);
 			pb::get_u(v, k, 2, o.touch_h);
 		}
@@ -774,14 +768,6 @@ void test_video_size()
 	CHECK_EQ(o.res, 1u);
 	CHECK_EQ(o.touch_w, 800u);
 	CHECK_EQ(o.touch_h, 480u);
-	CHECK(o.input && o.touch);
-
-	// No touch screen ("map buttons" off): the keys stay, the screen goes
-	cfg.touchscreen = false;
-	o = video_offer(cfg);
-	CHECK(o.input);
-	CHECK(!o.touch);
-	CHECK_EQ(o.res, 1u);
 }
 
 void test_bad_cert()

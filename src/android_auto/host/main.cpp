@@ -17,13 +17,12 @@
 // (execv), like tools/aoa_host.py.
 //
 // usage: aa_host [--out DIR] [--cert DIR] [--play] [--no-audio] [--version M.m] [--tls N] [--fps N]
-//                [--margins W H] [--ui-config] [--aspect E4] [--dpi N] [--no-touch]
+//                [--margins W H] [--ui-config] [--aspect E4] [--dpi N]
 //   --fps N  ack video frames at most N per second (default 25, 0 = at once)
 //   --margins W H  VideoConfiguration width_margin / height_margin
 //   --ui-config    also ui_config margins (right W, bottom H): UI area top-left
 //   --aspect E4    pixel_aspect_ratio_e4 (e.g. 11111 = pixels 1.11x wider)
 //   --dpi N        density (default 140)
-//   --no-touch     declare no touch screen (Android Auto's non-touch UI, no map buttons)
 #include "types.h"
 #include <atomic>
 #include <csignal>
@@ -324,12 +323,10 @@ int main(int argc, char **argv)
 			cfg.pixel_aspect_e4 = (unsigned)std::atoi(argv[++i]);
 		else if (a == "--dpi" && i + 1 < argc)
 			cfg.dpi = (unsigned)std::atoi(argv[++i]);
-		else if (a == "--no-touch")
-			cfg.touchscreen = false;
 		else {
 			std::fprintf(stderr, "usage: %s [--out DIR] [--cert DIR] [--play] [--no-audio] "
 			                     "[--version M.m] [--tls N] [--fps N] [--margins W H] [--ui-config] "
-			                     "[--aspect E4] [--dpi N] [--no-touch]\n", argv[0]);
+			                     "[--aspect E4] [--dpi N]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -339,9 +336,9 @@ int main(int argc, char **argv)
 		log_msg("no head unit certificate in %s (make fetches it)", cert_dir.c_str());
 		return 1;
 	}
-	log_msg("video: %ux%u, margins %u x %u%s, dpi %u, pixel aspect e4 %u%s", cfg.video_w, cfg.video_h,
+	log_msg("video: %ux%u, margins %u x %u%s, dpi %u, pixel aspect e4 %u", cfg.video_w, cfg.video_h,
 	        cfg.margin_w, cfg.margin_h, cfg.ui_config ? " + ui_config (UI top-left)" : "", cfg.dpi,
-	        cfg.pixel_aspect_e4, cfg.touchscreen ? "" : ", no touch screen");
+	        cfg.pixel_aspect_e4);
 	aa::Tls::set_debug(tls);
 	std::signal(SIGINT, on_signal);
 	std::signal(SIGTERM, on_signal);
