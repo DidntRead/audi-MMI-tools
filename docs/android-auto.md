@@ -229,6 +229,15 @@ NDK). Differences from the car app:
   dpi each time (`AA mode: asking for 800x480 1:1 video at 140 dpi (UI
   80%)`) [repo: phone log]. The other sizes below 100 % are not yet seen
   on the car; the lowest dpi Android Auto accepts: [unverified].
+- **Map buttons setting: no touch screen.** The car has no touch screen, so
+  Maps' on-screen buttons (zoom, recenter) only take space. With "Map
+  buttons" off the app leaves the touch screen out of the input service in
+  service discovery (`Config::touchscreen`, keys and the rotary controller
+  only), which should give Android Auto's non-touch layout without those
+  buttons [unverified: built, not seen on the desk or the car]. Open: whether
+  Android Auto still takes the preview's touches then; the MMI's knob
+  doesn't reach Android Auto yet. Desk test: `make aa-host
+  AA_HOST_ARGS=--no-touch`. Changing it reconnects Android Auto.
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing

@@ -287,10 +287,13 @@ std::vector<u8> Session::discovery_response() const
 	sensors.msg(1, s1).msg(1, s2);
 	r.msg(1, service(kChSensor, 2, sensors));
 
-	// input (InputSourceService: keycodes, a touch screen the size of the video)
+	// input (InputSourceService: keycodes, a touch screen the size of the
+	// video unless cfg_.touchscreen is off)
 	pb::Writer input, touch;
 	touch.u(1, vw).u(2, vh);
-	input.packed(1, kKeycodes).msg(2, touch);
+	input.packed(1, kKeycodes);
+	if (cfg_.touchscreen)
+		input.msg(2, touch);
 	r.msg(1, service(kChInput, 4, input));
 
 	// who we are: the deprecated top-level fields for older phones,

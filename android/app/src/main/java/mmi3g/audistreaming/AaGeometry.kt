@@ -31,9 +31,11 @@ object AaGeometry {
      * UI's layout stays about the same, only drawn with more pixels.
      * [uiScale] (percent, [UI_SCALES]) lowers the dpi: Android Auto lays out
      * more dp in the same pixels, so its buttons and text get smaller. The
-     * 1:1 mode keeps 100: its margins and rail were measured at 140 dpi. */
+     * 1:1 mode keeps 100: its margins and rail were measured at 140 dpi.
+     * [touchscreen] false declares no touch screen: Android Auto's non-touch
+     * UI, Maps without its on-screen buttons (the "Map buttons" setting). */
     data class Mode(val w: Int, val h: Int, val marginW: Int = 0, val marginH: Int = 0,
-                    val uiScale: Int = DEFAULT_UI_SCALE) {
+                    val uiScale: Int = DEFAULT_UI_SCALE, val touchscreen: Boolean = true) {
         val dpi: Int get() = (BASE_DPI * h * (if (oneToOne) DEFAULT_UI_SCALE else uiScale) + BASE_H * 50) / (BASE_H * 100)
         /** Margins (sent with ui_config): the UI is laid out in the top-left
          * (w - marginW) x (h - marginH) and copied 1:1 to the MMI. */

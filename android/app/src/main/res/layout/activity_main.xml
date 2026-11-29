@@ -107,6 +107,22 @@
                     style="@style/InfoButton" />
             </LinearLayout>
 
+            <LinearLayout
+                style="@style/OptionRow"
+                android:paddingStart="12dp">
+
+                <CheckBox
+                    android:id="@+id/aa_map_buttons"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/aa_map_buttons" />
+
+                <ImageButton
+                    android:id="@+id/info_aa_map_buttons"
+                    style="@style/InfoButton" />
+            </LinearLayout>
+
             <include
                 android:id="@+id/aa_options"
                 layout="@layout/stream_options" />
