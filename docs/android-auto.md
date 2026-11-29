@@ -201,7 +201,9 @@ NDK). Differences from the car app:
   picture (`AaGeometry`). Works on the car at 25 fps [repo]: the MMI's lag
   is ~60 ms higher than at 720x432 (medians ~370-400 against ~320 ms); the
   lag seen on screen was larger, so the rest is on the phone [estimate].
-- **Video size setting: 16:9 without the rail.** At 800x480 Android Auto
+- **Video size setting: 16:9 without the rail** (1280x720 is the default;
+  plain 800x480 is no longer offered, its bar would take part of the MMI's
+  picture). At 800x480 Android Auto
   draws its bar at the bottom [repo, desk]. At 1280x720 and 1920x1080 it
   draws it as a rail on the left instead, 59 of 720 columns of the scaled
   picture at both sizes = ~80 dp at 210 / 315 dpi [repo, desk; dpi raised

@@ -6,14 +6,14 @@ import org.junit.Test
 import kotlin.math.abs
 
 class AaGeometryTest {
-    private val m800 = AaGeometry.MODES[0]
-    private val m720 = AaGeometry.MODES[1]
-    private val m1080 = AaGeometry.MODES[2]
-    private val m1to1 = AaGeometry.MODES[3]
+    private val m800 = AaGeometry.Mode(800, 480)        // not offered, geometry kept
+    private val m720 = AaGeometry.MODES[0]
+    private val m1080 = AaGeometry.MODES[1]
+    private val m1to1 = AaGeometry.MODES[2]
 
     @Test
     fun modesAndTheirDpi() {
-        assertEquals(listOf("800x480", "1280x720", "1920x1080", "800x480 1:1"), AaGeometry.MODES.map { it.toString() })
+        assertEquals(listOf("1280x720", "1920x1080", "800x480 1:1"), AaGeometry.MODES.map { it.toString() })
         assertEquals(140, m800.dpi)
         assertEquals(140, m1to1.dpi)
         assertEquals(210, m720.dpi)
@@ -85,7 +85,7 @@ class AaGeometryTest {
         assertEquals(70f / 800, q[0], 1e-6f)
         assertEquals(790f / 800, q[2], 1e-6f)
         // the other modes keep the scaled 720x432 picture, no margins
-        for (m in AaGeometry.MODES.take(3)) {
+        for (m in listOf(m800, m720, m1080)) {
             assertTrue(!m.oneToOne)
             assertEquals(720 to 432, m.picW to m.picH)
         }
