@@ -59,7 +59,99 @@ Event button(Key k, Action a, int byte, int mask, u32 ms)
 	return e;
 }
 
+// MFL codes 0x06 and 0x12 are rollers (0x822B0FC): signed ticks in the
+// event nibble. 0x12 is the volume roller (hello7's guided run).
+constexpr u8 kRollerVolume = 0x12;
+constexpr u8 kRollerOther = 0x06;
+constexpr u8 kWheelNoKey = 0x22;
+
+i32 nibble_ticks(u8 ev)
+{
+	return ev > 8 ? (i32)ev - 16 : (i32)ev;
+}
+
+int at(const u8 *buf, int n, int i)
+{
+	return i < n ? buf[i] : 0;
+}
+
+// The touch pad's subfunction (byte 27) and its data, as the KeyPanel reads
+// them (0x8227B5C).
+void decode_pad(const u8 *buf, int n, Event &e)
+{
+	int sub = at(buf, n, kPadSubByte), a = at(buf, n, 28), b = at(buf, n, 29);
+
+	e.code = (u8)a;
+	switch (sub) {
+	case 0xca: e.pad = Pad::Down; e.x = a; e.y = b; break;
+	case 0xcb: e.pad = Pad::Up; e.code = 0; break;
+	case 0x30: e.pad = Pad::KeyPress; break;
+	case 0x31: e.pad = Pad::KeyRelease; break;
+	case 0x3d: e.pad = Pad::KeyEnter; break;
+	case 0x3e: e.pad = Pad::KeyLeave; break;
+	case 0xd3:
+		e.pad = a == 0 ? Pad::Tap : a == 1 ? Pad::DoubleTap : Pad::Other;
+		if (e.pad == Pad::Other)
+			e.code = (u8)sub;
+		break;
+	case 0x38: e.pad = Pad::Scroll; break;
+	case 0x48: e.pad = Pad::Slider; e.x = (i8)b; break;
+	case 0x39: e.pad = Pad::Border; break;
+	case 0xc5: e.pad = Pad::Abs; e.x = a; e.y = b; break;
+	case 0xc6: e.pad = Pad::Rel; e.x = (i8)a; e.y = (i8)b; break;
+	case 0xc7: e.pad = Pad::Char; break;
+	case 0xc4: e.pad = Pad::Mode; break;
+	case 0xc2: e.pad = Pad::Language; e.code = 0; break;
+	case 0xc1: case 0xc8: e.pad = Pad::Setting; break;
+	default: e.pad = Pad::Other; e.code = (u8)sub; break;
+	}
+}
+
+const char *const kDirs[] = {"CENTER", "N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+
 } // namespace
+
+const char *dir_name(int v)
+{
+	return v >= 0 && v < 9 ? kDirs[v] : "?";
+}
+
+const char *pad_key_name(int code)
+{
+	switch (code) {
+	case 0x37: return "KEY1";
+	case 0x3d: return "KEY2";
+	case 0x39: return "KEY3";
+	case 0x3a: return "KEY4";
+	case 0x3b: return "KEY5";
+	case 0x3c: return "KEY6";
+	default:
+		return code >= 0x50 && code <= 0x58 ? kDirs[code - 0x50] : nullptr;
+	}
+}
+
+bool pad_mode_known(int mode)
+{
+	switch (mode) {
+	case 0: case 6: case 9: case 11: case 12: case 13: case 17: case 18:
+		return true;
+	default:
+		return false;
+	}
+}
+
+int pad_mode_cmd(int mode, u8 *out, int size)
+{
+	if (size < 10)
+		return 0;
+	for (int i = 0; i < 10; i++)
+		out[i] = 0;
+	out[0] = 0x22;          // 0x822695C: every write to the panel starts so
+	out[6] = 0x02;          // the touch pad
+	out[8] = 0xc4;          // set recognizer mode
+	out[9] = (u8)mode;
+	return 10;
+}
 
 Key key_of(int byte, int mask)
 {
@@ -81,11 +173,13 @@ void Decoder::decode(const u8 *buf, int n, u32 ms, std::vector<Event> &out)
 	if (n <= kPowerByte)
 		return;
 	bool touch = buf[kKindByte] == 0x02;
+	u8 src = buf[kSourceByte];
 
 	// Buttons: the change against the held state, releases first. A touch
 	// pad message carries no button state (its control bytes are zero even
 	// while a button is held), so it doesn't release anything.
-	if (!touch) {
+	// A steering wheel message (source 3) carries no panel state either.
+	if (!touch && src != 3) {
 		for (int i = 0; i < kControlBytes; i++) {
 			if (is_knob_byte(i))
 				continue;
@@ -123,7 +217,34 @@ void Decoder::decode(const u8 *buf, int n, u32 ms, std::vector<Event> &out)
 		e.ms = ms;
 		for (int i = kMsgBytes; i < n && e.touch_len < kTouchMax; i++)
 			e.touch[e.touch_len++] = buf[i];
+		decode_pad(buf, n, e);
 		out.push_back(e);
+	}
+
+	// Steering wheel (0x822B1B4): sources 1 and 2 are the panel only. Each
+	// event comes in its own message, followed by a code-00 release message.
+	if (!touch && n >= kMsgBytes && src != 1 && src != 2) {
+		for (int i = 0; i < 2; i++) {
+			u8 code = buf[kWheelCodeByte + i];
+			u8 ev = i == 0 ? buf[kWheelEventByte] & 0x0f : buf[kWheelEventByte] >> 4;
+			if (code == 0 || code == kWheelNoKey)
+				continue;
+			Event e;
+			e.ms = ms;
+			e.code = code;
+			e.event = ev;
+			if (code == kRollerVolume || code == kRollerOther) {
+				if (ev == 0)
+					continue;
+				e.key = code == kRollerVolume ? Key::WheelVolume : Key::WheelRoller;
+				e.action = Action::Turn;
+				e.detents = nibble_ticks(ev);
+			} else {
+				e.key = Key::WheelKey;
+				e.action = Action::Wheel;
+			}
+			out.push_back(e);
+		}
 	}
 
 	u8 p = buf[kPowerByte];
@@ -161,6 +282,9 @@ const char *key_name(Key k)
 	case Key::Back:            return "BACK";
 	case Key::Menu:            return "MENU";
 	case Key::TouchPad:        return "touch pad";
+	case Key::WheelVolume:     return "wheel volume";
+	case Key::WheelRoller:     return "wheel roller";
+	case Key::WheelKey:        return "wheel key";
 	case Key::Unknown:         return "unknown";
 	}
 	return "?";
@@ -174,27 +298,71 @@ const char *action_name(Action a)
 	case Action::Turn:    return "turn";
 	case Action::Touch:   return "touch";
 	case Action::Power:   return "power";
+	case Action::Wheel:   return "wheel";
 	}
 	return "?";
 }
+
+namespace {
+
+std::string describe_pad(const Event &e)
+{
+	char buf[64];
+	const char *k = pad_key_name(e.code);
+	const char *verb = nullptr;
+
+	switch (e.pad) {
+	case Pad::Down:       std::snprintf(buf, sizeof(buf), "pad down x=%d y=%d", (int)e.x, (int)e.y); break;
+	case Pad::Up:         std::snprintf(buf, sizeof(buf), "pad up"); break;
+	case Pad::KeyPress:   verb = "press"; break;
+	case Pad::KeyRelease: verb = "release"; break;
+	case Pad::KeyEnter:   verb = "enter"; break;
+	case Pad::KeyLeave:   verb = "leave"; break;
+	case Pad::Tap:        std::snprintf(buf, sizeof(buf), "pad tap"); break;
+	case Pad::DoubleTap:  std::snprintf(buf, sizeof(buf), "pad double tap"); break;
+	case Pad::Scroll:     std::snprintf(buf, sizeof(buf), "pad scroll %s", dir_name(e.code)); break;
+	case Pad::Slider:     std::snprintf(buf, sizeof(buf), "pad slider %d %+d", e.code, (int)e.x); break;
+	case Pad::Border:     std::snprintf(buf, sizeof(buf), "pad border %s", dir_name(e.code)); break;
+	case Pad::Abs:        std::snprintf(buf, sizeof(buf), "pad abs x=%d y=%d", (int)e.x, (int)e.y); break;
+	case Pad::Rel:        std::snprintf(buf, sizeof(buf), "pad rel %+d %+d", (int)e.x, (int)e.y); break;
+	case Pad::Char:       std::snprintf(buf, sizeof(buf), "pad char"); break;
+	case Pad::Mode:       std::snprintf(buf, sizeof(buf), "pad mode %d", e.code); break;
+	case Pad::Language:   std::snprintf(buf, sizeof(buf), "pad language"); break;
+	case Pad::Setting:    std::snprintf(buf, sizeof(buf), "pad setting %d", e.code); break;
+	case Pad::Other: {
+		int len = std::snprintf(buf, sizeof(buf), "touch pad");
+		for (int i = 0; i < e.touch_len && len < (int)sizeof(buf) - 4; i++)
+			len += std::snprintf(buf + len, sizeof(buf) - len, " %02x", e.touch[i]);
+		break;
+	}
+	}
+	if (verb) {
+		if (k)
+			std::snprintf(buf, sizeof(buf), "pad key %s %s", verb, k);
+		else
+			std::snprintf(buf, sizeof(buf), "pad key %s 0x%02x", verb, e.code);
+	}
+	return buf;
+}
+
+} // namespace
 
 std::string describe(const Event &e)
 {
 	char buf[64];
 
 	switch (e.action) {
+	case Action::Wheel:
+		std::snprintf(buf, sizeof(buf), "wheel key 0x%02x event %d", e.code, e.event);
+		break;
 	case Action::Turn:
 		std::snprintf(buf, sizeof(buf), "%s turn %+d", key_name(e.key), (int)e.detents);
 		break;
 	case Action::Power:
 		std::snprintf(buf, sizeof(buf), "power %02x", e.power);
 		break;
-	case Action::Touch: {
-		int len = std::snprintf(buf, sizeof(buf), "touch pad");
-		for (int i = 0; i < e.touch_len && len < (int)sizeof(buf) - 4; i++)
-			len += std::snprintf(buf + len, sizeof(buf) - len, " %02x", e.touch[i]);
-		break;
-	}
+	case Action::Touch:
+		return describe_pad(e);
 	default:
 		if (e.key == Key::Unknown)
 			std::snprintf(buf, sizeof(buf), "unknown b%d 0x%02x %s", e.byte, e.mask,

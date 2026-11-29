@@ -56,7 +56,13 @@ public:
 	// The ipc_cb listen() subscribes; arg is the Hub.
 	static void ipc_cb(int ch, u32 ms, const u8 *buf, int n, void *arg);
 
-	// Log events and subscriptions (on by default).
+	// Set the touch pad's recognizer mode (PadMode) the way the HMI does:
+	// open ch8, write pad_mode_cmd, close. The pad answers with a Touch
+	// event, Pad::Mode. The HMI sets its own mode again when its screen
+	// changes. false: the write failed (logged).
+	static bool set_pad_mode(int mode);
+
+	// Log events (pad motion left out) and subscriptions (on by default).
 	void set_logging(bool on);
 
 	u32 messages() const;

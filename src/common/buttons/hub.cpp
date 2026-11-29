@@ -1,8 +1,13 @@
 // hub.cpp - see hub.h.
 #include "hub.h"
 
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <string>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 extern "C" {
 #include "ipc.h"
@@ -79,13 +84,14 @@ void Hub::feed(const u8 *buf, int n, u32 ms)
 		dec_.decode(buf, n, ms, scratch_);
 		for (const Event &e : scratch_) {
 			std::string line;
-			if (logging_) {
+			bool log_it = logging_ && !is_pad_motion(e);    // many per stroke
+			if (log_it) {
 				line = describe(e);
 				line += subs_.empty() ? " -> nobody" : " ->";
 			}
 			bool first = true;
 			for (const Sub &s : subs_) {
-				if (logging_) {
+				if (log_it) {
 					char nb[16];
 					line += first ? " " : ", ";
 					line += name_of(s, nb, sizeof(nb));
@@ -93,7 +99,7 @@ void Hub::feed(const u8 *buf, int n, u32 ms)
 				}
 				s.h(e);
 			}
-			if (logging_)
+			if (log_it)
 				lines.push_back(std::move(line));
 		}
 	}
@@ -115,6 +121,29 @@ void Hub::ipc_cb(int, u32 ms, const u8 *buf, int n, void *arg)
 bool Hub::listen()
 {
 	return ipc_subscribe(8, ipc_cb, this, "buttons") > 0;
+}
+
+// MMI3GApplication 0x82288B8 -> 0x8228628 (hello7 used the same write). The
+// fd is open for this write only: ipc.h's reader keeps reading ch8 on its own.
+bool Hub::set_pad_mode(int mode)
+{
+	u8 cmd[10];
+	int len = pad_mode_cmd(mode, cmd, sizeof(cmd));
+	int fd = open(IPC_CH8, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		log_msg("buttons: pad mode %d: open %s failed: %s", mode, IPC_CH8, std::strerror(errno));
+		return false;
+	}
+	isize w = write(fd, cmd, (usize)len);
+	int err = errno;
+	close(fd);
+	if (w != len) {
+		log_msg("buttons: pad mode %d: write returned %d (%s)", mode, (int)w,
+		        w < 0 ? std::strerror(err) : "short");
+		return false;
+	}
+	log_msg("buttons: pad mode %d set", mode);
+	return true;
 }
 
 u32 Hub::messages() const

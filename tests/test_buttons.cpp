@@ -148,14 +148,16 @@ void test_combinations()
 	CHECK(e[1].key == Key::Menu && e[1].action == Action::Press);
 	CHECK(is_knob_press(Event{}) == false);
 
-	// The unit-state bytes 16-26 change with nothing touched: no event
+	// Bytes 16-26 are the steering wheel: roller 12 at -1, MENU still held
 	m = msg(3, 0x04);
 	m[16] = 0x03;
 	m[23] = 0x12;
 	m[25] = 0x0f;
 	m[26] = 0x11;
 	e = dec(d, m);
-	CHECK_EQ(e.size(), 0);
+	CHECK_EQ(e.size(), 1);
+	CHECK(e[0].key == Key::WheelVolume && e[0].detents == -1);
+	CHECK_EQ(d.held(3), 0x04);
 }
 
 void test_touch()
@@ -171,7 +173,8 @@ void test_touch()
 	CHECK(e[0].key == Key::TouchPad && e[0].action == Action::Touch);
 	CHECK_EQ(e[0].touch_len, 3);
 	CHECK_EQ(e[0].touch[0], 0xca);
-	CHECK(describe(e[0]) == "touch pad ca 84 c6");
+	CHECK(e[0].pad == Pad::Down && e[0].x == 132 && e[0].y == 198);
+	CHECK(describe(e[0]) == "pad down x=132 y=198");
 	CHECK_EQ(d.held(1), 0x80);                      // a pad message releases nothing
 	e = dec(d, pad({0x3d, 0x3c}));
 	CHECK_EQ(e[0].touch_len, 2);
@@ -342,12 +345,123 @@ void test_log()
 		CHECK_STR(g_lines[i].c_str(), want[i]);
 }
 
+// A steering wheel message as logged on the car (README.md, "Steering
+// wheel"): source 3, code in byte 23, event nibble in byte 25, brand 11.
+std::vector<u8> wheel(int code, int ev, int code2 = 0, int ev2 = 0)
+{
+	std::vector<u8> m = msg();
+	m[16] = 0x03;
+	m[23] = (u8)code;
+	m[24] = (u8)code2;
+	m[25] = (u8)(ev2 << 4 | ev);
+	m[26] = 0x11;
+	return m;
+}
+
+void test_wheel()
+{
+	Decoder d;
+	std::vector<Event> e;
+
+	dec(d, msg());
+	// The volume roller: +1, release, -1, release
+	e = dec(d, wheel(0x12, 0x1));
+	CHECK_EQ(e.size(), 1);
+	CHECK(e[0].key == Key::WheelVolume && e[0].action == Action::Turn);
+	CHECK_EQ(e[0].detents, 1);
+	CHECK(describe(e[0]) == "wheel volume turn +1");
+	CHECK_EQ(dec(d, wheel(0, 0)).size(), 0);
+	e = dec(d, wheel(0x12, 0xf));
+	CHECK_EQ(e.size(), 1);
+	CHECK_EQ(e[0].detents, -1);
+	CHECK(describe(e[0]) == "wheel volume turn -1");
+	// The other roller, and two keys in one message (second in the high nibble)
+	e = dec(d, wheel(0x06, 0xe));
+	CHECK(e.size() == 1 && e[0].key == Key::WheelRoller && e[0].detents == -2);
+	e = dec(d, wheel(0x05, 0x1, 0x22, 0x0));        // 22 = NO_KEY
+	CHECK_EQ(e.size(), 1);
+	CHECK(e[0].key == Key::WheelKey && e[0].action == Action::Wheel);
+	CHECK(e[0].code == 0x05 && e[0].event == 1);
+	CHECK(describe(e[0]) == "wheel key 0x05 event 1");
+	e = dec(d, wheel(0x05, 0x2, 0x12, 0x1));
+	CHECK_EQ(e.size(), 2);
+	CHECK(e[1].key == Key::WheelVolume && e[1].detents == 1);
+	// A held panel button is not released by a wheel message
+	dec(d, msg(1, 0x40));
+	e = dec(d, wheel(0x12, 0x1));
+	CHECK(e.size() == 1 && e[0].key == Key::WheelVolume);
+	CHECK_EQ(d.held(1), 0x40);
+	// Source 1 / 2: the panel only, bytes 23-25 ignored
+	std::vector<u8> m = wheel(0x12, 0x1);
+	m[16] = 0x01;
+	m[1] = 0x40;
+	CHECK_EQ(dec(d, m).size(), 0);
+}
+
+void test_pad()
+{
+	Decoder d;
+	std::vector<Event> e;
+
+	dec(d, msg());
+	struct {
+		std::vector<u8> extra;
+		Pad pad;
+		const char *text;
+	} cases[] = {
+		{{0xcb}, Pad::Up, "pad up"},
+		{{0x30, 0x37}, Pad::KeyPress, "pad key press KEY1"},
+		{{0x31, 0x3c}, Pad::KeyRelease, "pad key release KEY6"},
+		{{0x3d, 0x3a}, Pad::KeyEnter, "pad key enter KEY4"},
+		{{0x3e, 0x52}, Pad::KeyLeave, "pad key leave NE"},
+		{{0x3d, 0x99}, Pad::KeyEnter, "pad key enter 0x99"},
+		{{0xd3, 0x00}, Pad::Tap, "pad tap"},
+		{{0xd3, 0x01}, Pad::DoubleTap, "pad double tap"},
+		{{0x38, 0x03}, Pad::Scroll, "pad scroll E"},
+		{{0x48, 0x03, 0xff}, Pad::Slider, "pad slider 3 -1"},
+		{{0x48, 0x04, 0x02}, Pad::Slider, "pad slider 4 +2"},
+		{{0x39, 0x00}, Pad::Border, "pad border CENTER"},
+		{{0xc5, 0x10, 0x20}, Pad::Abs, "pad abs x=16 y=32"},
+		{{0xc6, 0xfe, 0x03}, Pad::Rel, "pad rel -2 +3"},
+		{{0xc7, 0x00, 0x01, 0x41}, Pad::Char, "pad char"},
+		{{0xc4, 0x12}, Pad::Mode, "pad mode 18"},
+		{{0xc2, 'p', 'l', '_', 'P', 'L'}, Pad::Language, "pad language"},
+		{{0x99, 0x01}, Pad::Other, "touch pad 99 01"},
+	};
+	for (auto &c : cases) {
+		e = dec(d, pad(c.extra));
+		CHECK_EQ(e.size(), 1);
+		CHECK(e[0].pad == c.pad);
+		std::string got = describe(e[0]);
+		CHECK_STR(got.c_str(), c.text);
+	}
+	e = dec(d, pad({0xc4, 0x09}));
+	CHECK_EQ(e[0].code, 9);
+	e = dec(d, pad({0xc6, 0x01, 0x01}));
+	CHECK(is_pad_motion(e[0]));
+	e = dec(d, pad({0xca, 1, 2}));
+	CHECK(!is_pad_motion(e[0]));
+
+	// The mode command, as the HMI writes it
+	u8 cmd[12];
+	CHECK_EQ(pad_mode_cmd(kPadModeMap, cmd, 9), 0);
+	CHECK_EQ(pad_mode_cmd(kPadModeMap, cmd, sizeof(cmd)), 10);
+	const u8 want[10] = {0x22, 0, 0, 0, 0, 0, 0x02, 0, 0xc4, 18};
+	CHECK(std::memcmp(cmd, want, 10) == 0);
+	CHECK(pad_mode_known(6) && pad_mode_known(9) && pad_mode_known(18) && pad_mode_known(0));
+	CHECK(!pad_mode_known(10) && !pad_mode_known(16) && !pad_mode_known(7));
+	CHECK(pad_key_name(0x40) == nullptr);
+	CHECK_STR(dir_name(9), "?");
+}
+
 int main()
 {
 	test_table();
 	test_knobs();
 	test_combinations();
 	test_touch();
+	test_wheel();
+	test_pad();
 	test_power();
 	test_hub();
 	test_queue();

@@ -8,8 +8,11 @@ uses it.
 
 - `buttons.h` / `.cpp`: `Decoder`, pure. One ch8 message in, events out:
   **Press** / **Release** per button bit (against the held state),
-  **Turn** per knob byte (signed detents), **Touch** for the touch pad's
-  messages (raw bytes), **Power** when byte 15 changes.
+  **Turn** per knob byte and per steering wheel roller click (signed
+  detents), **Wheel** for the wheel's other keys, **Touch** for the touch
+  pad's messages (decoded into `Pad`), **Power** when byte 15 changes.
+  Also the pad's modes (`PadMode`) and the command that sets one
+  (`pad_mode_cmd`).
 - `hub.h` / `.cpp`: `Hub` (observer: `subscribe(callback)` /
   `unsubscribe(id)`) and `EventQueue` (a subscriber that queues events for a
   main loop: `wait(e, ms)`, `poll(e)`, `clear()`).
@@ -39,21 +42,43 @@ int id = hub.subscribe([](const buttons::Event &e) { ... });   // or a callback
 - `EventQueue` drops the oldest event when full (`dropped()`), and
   `clear()` forgets what came while the app was busy.
 - The hub logs every event with the subscribers it went to
-  (`buttons: BACK press -> runner, #2`; `-> nobody` without any), every
+  (`buttons: BACK press -> runner, #2`; `-> nobody` without any; the pad's
+  position updates `Abs` / `Rel` left out, many per stroke), every
   subscribe / unsubscribe, and an `EventQueue`'s drops (at 1, 2, 4, 8, ...).
   Name a subscriber with `subscribe(cb, "name")` / `EventQueue(hub, cap,
   "name")` (a literal; unnamed ones log as `#<id>`). Lines are written after
   the hub's lock is released, so subscribers don't wait for the SD card.
   `set_logging(false)` silences it.
 - `describe(e)` gives a log line: `main knob turn +2`, `BACK press`,
-  `unknown b9 0x10 press`, `touch pad ca 84 c6`, `power 03`.
+  `unknown b9 0x10 press`, `wheel volume turn -1`, `wheel key 0x05 event 1`,
+  `pad down x=132 y=198`, `pad key enter KEY6`, `pad slider 3 -1`,
+  `pad mode 18`, `power 03`.
+- `Hub::set_pad_mode(kPadModeSlider)` sets the pad's recognizer mode the
+  way the HMI does (one write to ch8); the pad answers `Pad::Mode`. The
+  HMI sets its own mode again whenever its screen changes, and a mode an
+  app set stays until then.
 
 | Event | Key | Fields |
 |---|---|---|
 | Turn | `MainKnob` (+ clockwise), `VolumeKnob` (+ up) | `detents` |
 | Press / Release | every button in the table, `MainKnob` / `VolumeKnob` for their press, `Unknown` for an unnamed bit | `byte`, `mask` |
-| Touch | `TouchPad` | `touch[]`, `touch_len`: the bytes after byte 26 |
+| Turn | `WheelVolume` (+ up), `WheelRoller` | `detents`: one per message, `code` the MFL code (`12`, `06`) |
+| Wheel | `WheelKey` | `code` (MFL key code), `event` (the raw nibble: press / hold / release values open) |
+| Touch | `TouchPad` | `pad` (table below), `code`, `x`, `y`; `touch[]`, `touch_len`: the raw bytes after byte 26 |
 | Power | `None` | `power`: the new byte 15 |
+
+| `pad` | byte 27 | fields |
+|---|---|---|
+| `Down` / `Up` | `CA` / `CB` | `x`, `y` (0–255) for `Down` |
+| `KeyPress` / `KeyRelease` / `KeyEnter` / `KeyLeave` | `30` / `31` / `3D` / `3E` | `code`: the virtual key (`pad_key_name`: `KEY1`–`KEY6`, `CENTER`, `N` .. `NW`) |
+| `Tap` / `DoubleTap` | `D3 00` / `D3 01` | |
+| `Scroll` | `38` | `code`: 1–8, N .. NW (`dir_name`) |
+| `Slider` | `48` | `code`: axis 1–4, `x`: signed step |
+| `Border` | `39` | `code`: 0–8, CENTER .. NW |
+| `Abs` / `Rel` | `C5` / `C6` | `x`, `y` (`Rel` signed) |
+| `Char` | `C7` | raw bytes only (layout open) |
+| `Mode` | `C4` | `code`: the mode now |
+| `Language`, `Setting`, `Other` | `C2`, `C1`/`C8`, any other | raw bytes; `Other`: `code` = byte 27 |
 
 ## The protocol: `/dev/ipc/ch8`
 
@@ -127,7 +152,8 @@ each [confirmed]). MMI3GApplication reads a joystick from bytes 8–9
   | 16 | source: `1`/`2` panel only, `3` steering wheel only, `0` both |
   | 23–26 | steering wheel, below |
 
-  The decoder ignores bytes 16–26.
+  The decoder reads bytes 16 and 23–25 for the steering wheel (below): a
+  source-3 message carries no panel state, so it releases no held button.
 
 ### Steering wheel (MFL): bytes 16 and 23–26
 
