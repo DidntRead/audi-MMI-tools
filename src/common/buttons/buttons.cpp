@@ -177,9 +177,10 @@ void Decoder::decode(const u8 *buf, int n, u32 ms, std::vector<Event> &out)
 
 	// Buttons: the change against the held state, releases first. A touch
 	// pad message carries no button state (its control bytes are zero even
-	// while a button is held), so it doesn't release anything.
-	// A steering wheel message (source 3) carries no panel state either.
-	if (!touch && src != 3) {
+	// while a button is held), so it doesn't release anything. Byte 16 is
+	// no filter here: the car can send 03 in every message, panel presses
+	// included (README.md, "Steering wheel").
+	if (!touch) {
 		for (int i = 0; i < kControlBytes; i++) {
 			if (is_knob_byte(i))
 				continue;

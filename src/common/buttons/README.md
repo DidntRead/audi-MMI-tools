@@ -149,11 +149,14 @@ each [confirmed]). MMI3GApplication reads a joystick from bytes 8–9
   | 13 | "tip display status" (0x822ACA0) |
   | 14 | message kind: `01` panel and wheel, `02` touch pad (below) |
   | 15 | "turn mechanic status" (0x822AC34): the motorised screen, below |
-  | 16 | source: `1`/`2` panel only, `3` steering wheel only, `0` both |
+  | 16 | source per the firmware: `1`/`2` panel only, `3` steering wheel only, `0` both |
   | 23–26 | steering wheel, below |
 
-  The decoder reads bytes 16 and 23–25 for the steering wheel (below): a
-  source-3 message carries no panel state, so it releases no held button.
+  On the car byte 16 is not a per-message source: some runs send `00` in
+  every message, others `03` in every message, panel presses included
+  (RADIO: `01 00 … 01 02 03 01 … 11`). The decoder reads panel bits in
+  every non-pad message whatever byte 16 says; bytes 23–25 (below) are
+  read unless byte 16 is `1`/`2`.
 
 ### Steering wheel (MFL): bytes 16 and 23–26
 
@@ -162,7 +165,7 @@ messages, read by the KeyPanel's MFL handler (0x822B1B4) [RE]:
 
 | byte | meaning |
 |---|---|
-| 16 | `03`: a wheel message |
+| 16 | `03` on wheel messages (but also on panel ones, above) |
 | 23, 24 | key codes of up to two keys (`00` = none, `22` = NO_KEY) |
 | 25 | events: low nibble for byte 23, high nibble for byte 24 |
 | 26 | high nibble variant, low nibble brand (`11` = variant 1, brand 1) |

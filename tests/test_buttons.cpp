@@ -362,6 +362,7 @@ void test_wheel()
 {
 	Decoder d;
 	std::vector<Event> e;
+	std::vector<u8> m0, m;
 
 	dec(d, msg());
 	// The volume roller: +1, release, -1, release
@@ -386,13 +387,24 @@ void test_wheel()
 	e = dec(d, wheel(0x05, 0x2, 0x12, 0x1));
 	CHECK_EQ(e.size(), 2);
 	CHECK(e[1].key == Key::WheelVolume && e[1].detents == 1);
-	// A held panel button is not released by a wheel message
-	dec(d, msg(1, 0x40));
-	e = dec(d, wheel(0x12, 0x1));
+	// Byte 16 = 03 does not hide panel buttons: the car sends 03 in every
+	// message once it is in that state (RADIO 01 00 .. 01 02 03 01 .. 11)
+	m0 = wheel(0, 0);
+	m0[1] = 0x80;
+	e = dec(d, m0);
+	CHECK(e.size() == 1 && e[0].key == Key::MainKnob && e[0].action == Action::Press);
+	CHECK(is_knob_press(e[0]));
+	m0[1] = 0x40;
+	e = dec(d, m0);
+	CHECK(e.size() == 2 && e[0].action == Action::Release && e[1].action == Action::Press);
+	// A wheel key with a panel button held: the held bit stays set
+	m0 = wheel(0x12, 0x1);
+	m0[1] = 0x40;
+	e = dec(d, m0);
 	CHECK(e.size() == 1 && e[0].key == Key::WheelVolume);
 	CHECK_EQ(d.held(1), 0x40);
 	// Source 1 / 2: the panel only, bytes 23-25 ignored
-	std::vector<u8> m = wheel(0x12, 0x1);
+	m = wheel(0x12, 0x1);
 	m[16] = 0x01;
 	m[1] = 0x40;
 	CHECK_EQ(dec(d, m).size(), 0);
