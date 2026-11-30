@@ -14,6 +14,35 @@ Labels as in phone-mirroring.md:
 - **[inferred]**: follows from confirmed facts but hasn't been exercised.
 - **[unverified]**: an estimate or assumption.
 
+### The binaries
+
+All addresses and file offsets below refer to these copies from the P1001
+firmware (rev 51). Like all firmware, they are not in git; the paths are
+relative to `dev/rivit_app/`. IFS = the Makefile's `FW`,
+`third_party/HN+R_EU_AU_P1001/extracted/MU9411/ifs-root/51/mnt/ifs-root/`.
+EFS = `third_party/decomp/P1001_rev51/work/config_survey/efs/mnt/efs-system/`
+(efs-system, unpacked with `tools/f3swalk.py`).
+
+| Binary | Path | Size (bytes) | MD5 (first 12) |
+|---|---|---|---|
+| io-media-nvidia | EFS `sbin/io-media-nvidia` | 3 298 076 | `6b21d49a36c6` |
+| NvDspCodecs.elf (DSP image) | EFS `etc/NvDspCodecs.elf` | 2 845 012 | `f369fad5cb42` |
+| NvElfLoader | IFS `sbin/NvElfLoader` | 29 265 | `de05b5f6cd21` |
+| devg-NVTS | IFS `usr/bin/devg-NVTS` | 46 442 | `86848e5cc060` |
+| devg-NVMiniRM | IFS `usr/bin/devg-NVMiniRM` | 581 108 | `9f9a694eb270` |
+| devg-nv.so | IFS `lib/dll/devg-nv.so` | 57 344 | `d511b3023b36` |
+| layermanagerV2 | IFS `usr/bin/layermanagerV2` | 237 568 | `f9315c8c97c4` |
+| dev-videoctrl | IFS `usr/bin/dev-videoctrl` | 57 344 | `ca21d578504c` |
+
+On the unit io-media-nvidia runs as `/sbin/io-media-nvidia`, a link into
+`/mnt/efs-system` (ifs-root `etc/system/efs_symlinks.cfg`), and
+srv-starter loads the DSP image with `NvElfLoader -f /etc/NvDspCodecs.elf`
+(`etc/mmi3g-srv-starter.cfg`); the file itself is in efs-system.
+The emergency image (ifs-emg) has a different, smaller io-media-nvidia
+(2 096 522 bytes), and none of the offsets here apply to it. Ghidra
+dumps of io-media-nvidia, layermanagerV2 and dev-videoctrl are in
+`third_party/decomp/P1001_rev51/` (its README).
+
 ---
 
 ## 1. Verdict
