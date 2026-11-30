@@ -31,12 +31,12 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/src mmi-sdk \
     shle-nto-g++ -O2 -g -Wall -o myapp main.cpp -lgf
 ```
 
-In this repo every app is C++: add it to `APPS` in the Makefile and give
-it a rule like hello8's:
+In this repo every app is C++, with its rule in `src/myapp/app.mk`
+(native-apps.md §4):
 
 ```make
-APPS     := ... myapp
-build/myapp: $(wildcard src/myapp/*.cpp src/myapp/*.h) $(BASE) $(SCREEN)
+APPS += myapp
+build/myapp: $(call dir_src,myapp) $(BASE) $(SCREEN)
 LIBS_myapp := -lgf
 ```
 

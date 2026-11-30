@@ -2,7 +2,7 @@
 
 A C++ library: the unit's knobs and buttons as events, for any app. It
 decodes `/dev/ipc/ch8` (the protocol below) and hands the events to any
-number of observers. Not an app: link it into one (the Makefile's
+number of observers. Not an app: link it into one (`common.mk`'s
 `BUTTONS` group, `-Isrc/common/buttons`). The runner ([src/runner](../../runner/README.md))
 uses it.
 

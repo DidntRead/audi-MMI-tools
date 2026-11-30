@@ -3,7 +3,7 @@
 A C++ library: is the rear camera up right now, for any app that shows
 something or writes VP1. It reads two sources and never writes anything.
 It also owns the process's one `/dev/ipc/ch4` reader. Not an app: link the
-Makefile's `CAMERA` group (`src/common/camera` is on every app's include
+`common.mk`'s `CAMERA` group (`src/common/camera` is on every app's include
 path). The why: [docs/rear-camera.md](../../../docs/rear-camera.md) §3.3 and
 §9.1.
 

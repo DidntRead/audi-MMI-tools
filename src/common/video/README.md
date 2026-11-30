@@ -1,7 +1,7 @@
 # video
 
 A C++ library: a live H.264 stream on the screen through the unit's own
-io-media and DM642 decoder. Not an app: link the Makefile's `VIDEO` group
+io-media and DM642 decoder. Not an app: link `common.mk`'s `VIDEO` group
 (`src/common/video` is on every app's include path; it brings `CAMERA` and
 `IOM` along). The why: [docs/native-apps.md](../../../docs/native-apps.md)
 §10 and [docs/phone-mirroring.md](../../../docs/phone-mirroring.md) §7.10.

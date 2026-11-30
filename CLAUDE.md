@@ -31,7 +31,8 @@ gradle, adb or gcc.
 
 - `src/<app>/`: one app's own logic + `README.md` (what it does, how to run it, state on the car).
 - `src/common/`: shared code linked **by group** (`BASE`, `SCREEN`, `VIDEO`, ...; table in
-  native-apps.md §4 and the Makefile comment). Each app's rule names its groups.
+  native-apps.md §4, defined in `src/common/common.mk`). Each app's `src/<app>/app.mk`
+  names its groups and declares its host tests.
 - Each app builds with **one compiler command** over all its sources (C files compiled as C,
   the rest as C++), so `build/` has no `.o` files. That is expected.
 - `tests/`: host tests of the pure parts (protocol, parsing, stream planning, camera tracker).
@@ -86,7 +87,7 @@ gradle, adb or gcc.
   `sdk/`, and lines marked `types-ok`. `make test` runs `tools/check_types.sh`, which fails on
   anything else.
 - Header guards = directory + file (`COMMON_LOG_H`, `HELLO5_PULSE_H`), never a bare `X_H`.
-- New app (C++; C files are fine): `src/<app>/` + README, Makefile rule, `sd/apps.conf` line,
+- New app (C++; C files are fine): `src/<app>/` + README, `app.mk`, `sd/apps.conf` line,
   host tests (native-apps.md §4 "Adding an app").
 - **Commit every finished piece of work automatically**, without asking, so progress is easy
   to track: one commit per logical step (a fix, a feature, a docs update after a car run).

@@ -156,7 +156,7 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/src mmi-sdk \
 ### Project layout
 
 ```
-Dockerfile, Makefile    mmi-sdk image; host entry point
+Dockerfile, Makefile    mmi-sdk image; host entry point (includes src/*/app.mk)
 sdk/                    wrapper, qnx-elf-fix.py, mkstubs.py, build-sysroot.sh,
                         reconstructed headers (include/), C++ overlay + shim,
                         fonts/ + mkfont.py
@@ -173,14 +173,22 @@ docs/                   this guide and the deep dives
 ### Adding an app
 
 1. Put the code in `src/myapp/` (plus a short `README.md`).
-2. In the Makefile, add it to `APPS` and give it a rule naming the
-   `src/common` groups it uses and the device libraries:
+2. Add `src/myapp/app.mk` (the Makefile includes every one): the rule
+   names the `src/common` groups it uses (`src/common/common.mk`) and the
+   device libraries; its host tests go there too:
 
    ```make
-   APPS := ... myapp
-   build/myapp: $(wildcard src/myapp/*.cpp src/myapp/*.c src/myapp/*.h) $(BASE) $(SCREEN)
+   APPS += myapp
+   build/myapp: $(call dir_src,myapp) $(BASE) $(SCREEN)
    LIBS_myapp := -lgf
+
+   TESTS += test_myapp
+   build/test_myapp: tests/test_myapp.cpp src/myapp/pure.cpp src/myapp/pure.h
    ```
+
+   A test's include path is the directories of the headers it lists.
+   Optional per-app variables: `CXXFLAGS_`, `CLIPS_`, `FWTOOLS_`, `FILES_`
+   (what `make sd` puts on the card), `TESTFLAGS_`, `TESTLIBS_`.
 
    Every app is C++ (`main` at least: `quit` is a C++ module); C files are
    fine and are compiled as C in the same command.

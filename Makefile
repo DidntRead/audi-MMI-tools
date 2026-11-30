@@ -1,361 +1,56 @@
-# native apps for my MMI 3G+ (see README.md)
+# Native apps for my MMI 3G+ (README.md). Each app's rules: src/<app>/app.mk;
+# the shared groups: src/common/common.mk.
 #
 #   make sdk             build the mmi-sdk Docker image (toolchain + QNX sysroot)
 #   make                 cross-compile all apps into build/
-#   make check APP=x     show what build/x looks like (ELF header, deps)
-#   make sd              build every app and assemble build/sd/: all apps in
-#                        apps/ with everything they need; on SD insert run.sh
-#                        starts the runner, a knob-driven menu of apps/
-#                        (src/runner/README.md). Copy it with tools/sync_sd.sh
-#                        <card>: rsync, unchanged files keep their times, so
-#                        only changes go.
-#   make test            host-side unit tests (tests/) in the SDK container
-#   make apk             build the Android sender: android/out/audi_streaming.apk
-#                        (= make -C android; see android/Makefile)
-#   make apk-test        its Kotlin unit tests
-#   make apk-install     adb install it (adb in the container, phone on USB)
+#   make sd              build/sd/ for the card (copy with tools/sync_sd.sh <card>)
+#   make test            host unit tests in the SDK container
+#   make check APP=x     ELF header and deps of build/x
+#   make addr APP=x ADDR="0x8043270 ..."   crash address -> function, file:line
+#   make clips           test videos into build/clips/ (make sd does it when needed)
+#   make gusa-scan       gUSA atomic sequences left in the built apps
+#   make apk / apk-test / apk-install      Android sender (android/Makefile)
 #   make aoa-host        desk test: this PC plays the MMI for the phone app
-#                        (the H.264 stream: build/aoa-host/stream.h264) and
-#                        shows it in an 800x480 window like the MMI's screen
-#   make aoa-host-test   tools/aoa_host.py's and the window's tests
-#   make aa-host         android_auto's desk test: this PC is the Android Auto
-#                        head unit for the phone (build/aa-host/: video, audio,
-#                        log; a live ffplay window)
-#   make addr APP=x ADDR="0x8043270 ..."
-#                        crash address(es) in build/x -> function, file:line
-#   make clips           hello6's, hello9's, hello10's test videos (build/clips/, ffmpeg
-#                        in the mmi-media image; make sd does it when needed)
-#   make shell           interactive shell in the SDK container
+#   make aoa-host-test   its tests
+#   make aa-host         desk test: this PC is the Android Auto head unit
+#   make shell           shell in the SDK container
 
-REPO   := $(abspath $(CURDIR)/../..)
-OQ     := $(CURDIR)/third_party/openqnx/trunk
-FW     := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/ifs-root/51
-FWEFS  := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/efs-system/51
-IMAGE  := mmi-sdk
-APP    ?= hello2
+REPO  := $(abspath $(CURDIR)/../..)
+OQ    := $(CURDIR)/third_party/openqnx/trunk
+FW    := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/ifs-root/51
+FWEFS := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/efs-system/51
+IMAGE := mmi-sdk
+APP   ?= hello2
 
-# Device libraries we can link against (stubbed in the image).
+# Device libraries we link against (stubbed in the image)
 FWLIBS := $(FW)/proc/boot/libc.so.2 \
           $(addprefix $(FW)/mnt/ifs-root/usr/lib/,libm.so.2 libgf.so.1 libEGL.so.6 libGLES_CM.so.6 libasound.so.2) \
           $(FWEFS)/lib/libusbdi.so.2
 
-# android_auto's third-party sources (rules further down)
-MBEDTLS_VER := 3.6.7
-MBEDTLS     := third_party/mbedtls-$(MBEDTLS_VER)
-MBEDTLS_SHA := a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
-AASDK_REV   := 9bf6adf933665dee26532201719fac14a047ccf1
-AA_CERT     := third_party/aasdk-cert
-AA_CERT_SHA := 85b5043a09b1ba9464f745e6917bdbaa2bc582fe48cb727a7787c1a832a773e4  headunit.crt\n9e837a172a1eef5b05cda9df9d086753639648a17f76c2c939bcbd094aa972f2  headunit.key
-# aasdk's .proto files (aap_protobuf/), same commit: only the tests use them
-# (tests/check_aa_proto.py checks our hand-written protobuf against them).
-AA_PROTO     := third_party/aasdk-proto
-AA_PROTO_SHA := 095c1088225c88032b1b29a415df13a0b12a87bf80e07747d872aaa4151501f4
-# BlueZ's SBC codec (LGPL-2.1): the host tests check our SBC parser against it
-SBC_VER := 2.0
-SBC     := third_party/sbc-$(SBC_VER)
-SBC_SHA := 8f12368e1dbbf55e14536520473cfb338c84b392939cc9b64298360fd4a07992
-# its portable C (the SIMD files only build on their own targets)
-SBC_SRC := $(SBC)/sbc/sbc.c $(SBC)/sbc/sbc_primitives.c $(SBC)/sbc/sbc_primitives_mmx.c \
-           $(SBC)/sbc/sbc_primitives_iwmmxt.c $(SBC)/sbc/sbc_primitives_neon.c \
-           $(SBC)/sbc/sbc_primitives_armv6.c $(SBC)/sbc/sbc_primitives_sse.c
-# mbedTLS for an app: its headers + our config (src/common/mbedtls/)
-MBEDTLS_INC := -Isrc/common/mbedtls -I$(MBEDTLS)/include '-DMBEDTLS_CONFIG_FILE="mbedtls_config.h"'
-AA_INC      := -Isrc/android_auto $(MBEDTLS_INC)
+DOCKER    = docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src
+RUN      := $(DOCKER) -v $(REPO)/builder:/toolkit-builder:ro -v $(REPO)/core:/toolkit-core:ro $(IMAGE)
+MEDIA_RUN = $(DOCKER) mmi-media
 
-RUN := docker run --rm -u $(shell id -u):$(shell id -g) \
-       -v $(CURDIR):/src -v $(REPO)/builder:/toolkit-builder:ro -v $(REPO)/core:/toolkit-core:ro \
-       -w /src $(IMAGE)
+# fetch,<url>,<sha256>,<dir>,<tar flag>: a pinned tarball unpacked into third_party/
+fetch = rm -rf $(3) && mkdir -p third_party && curl -fsSL -o $(3).part $(1) && \
+        echo "$(2)  $(3).part" | sha256sum -c - && tar -x$(4)f $(3).part -C third_party && \
+        rm $(3).part && touch $(3)/.done
 
-# common/qnx/: sysroot stand-ins (<math.h>, <sys/pm.h>), car build only
-# build/gen/: the Terminus fonts, generated by sdk/mkfont.py
-CFLAGS := -O2 -g -Wall -Isrc/common -Isrc/common/camera -Isrc/common/video -Isrc/common/quit -Isrc/common/ipc -Isrc/common/qnx -Ibuild/gen
-# Every app is C++: shle-nto-g++, GCC 16's libstdc++ linked statically
-# (sdk/include-c++/README.md: what works, what doesn't). Their C files are
-# still compiled as C, in the same command, so no -std here (the C++ default
-# of GCC 16 is gnu++20). The SDK's headers check their layouts with C's
-# _Static_assert; static_assert is the same in C++ and in C23.
-# -Wno-ignored-attributes: QNX's <sys/compiler_gnu.h> declares _Uint8t /
-# _Uint32t with __aligned__ at their natural alignment, which g++ reports for
-# every std::vector<uint8_t> / std::atomic<uint32_t>. Nothing is lost.
+# C++ apps with GCC 16's static libstdc++ (sdk/include-c++/README.md). C files
+# are compiled as C in the same command. -Wno-ignored-attributes: QNX's
+# _Uint8t/_Uint32t carry __aligned__, which g++ reports on every use.
+CFLAGS   := -O2 -g -Wall -Isrc/common -Isrc/common/camera -Isrc/common/video -Isrc/common/quit \
+            -Isrc/common/ipc -Isrc/common/qnx -Ibuild/gen
 CXXFLAGS := $(CFLAGS) -D_Static_assert=static_assert -Wno-ignored-attributes
 
-# src/common is shared by the apps, in groups, so each app links only what
-# it uses (src/<app>/ holds only that app's own logic):
-#   BASE    log.c (SD log), quit/ (stop sources, cleanup), ipc/ (the /dev/ipc
-#           channels' one reader each), lmgr.c (layer manager)
-#   TEXT    text.c (UTF-8, word wrap, glyphs) + the generated fonts
-#   SCREEN  screen.c: a CPU-drawn layer-manager screen (VFB), + TEXT
-#   GL      gfx.c (gf + EGL), hud.c (FPS counter)
-#   PROC    proc.c: start the unit's own tools from a threaded app
-#   CPUMON  cpumon.c: own + unit CPU load and memory, a "cpu:" log line per window
-#           (cpustat.c)
-#   IOM     iom.c: our own io-media client (graph, input, output, play, events)
-#   UI      C++: ui.cpp, the test apps' full-screen text pages (on SCREEN)
-#   SBCPARSE C++: sbc.cpp, SBC frame headers + CRC, a live SBC stream's release (pure)
-#   VIDEO   C++: src/common/video/ (README.md), a live H.264
-#           stream through the unit's io-media and DM642 (hw_stream.cpp,
-#           docs/phone-mirroring.md 7.10): h264 + csmp4 + live_stream (pure,
-#           tests/test_live.cpp), stream_server (resource manager), player
-#           (io-media graph, + IOM), vout (video displayable + dev-videoctrl),
-#           + CAMERA
-#   CAMERA  C++: src/common/camera/ (README.md), is the rear camera up: the
-#           slog (VCAP 0) and ch4 (the camera's BAP session), and the
-#           process's one ch4 reader (pure parts: tests/test_camera.cpp)
-# Header-only / third-party pieces in src/common, used as they are:
-#   pb.h          our minimal protobuf writer + reader (android_auto)
-#   usb_chunk.h   bulk OUT transfer sizes (aoa_host, android_auto's desk tool)
-#   mbedtls/      our mbedTLS config + patch; the library itself is fetched
-#                 into third_party/ and built as build/mbedtls-*/ (below)
-common = $(foreach f,$(1),src/common/$(f).c src/common/$(f).h)
-commonxx = $(foreach f,$(1),src/common/$(f).cpp src/common/$(f).h)
-BASE   := $(call common,log lmgr lmstate) $(wildcard src/common/quit/*.cpp src/common/quit/*.h \
-          src/common/ipc/*.c src/common/ipc/*.h)
-TEXT   := $(call common,text) build/gen/font_big.h build/gen/font_small.h
-SCREEN := $(call common,screen vfbcopy) $(TEXT)
-GL     := $(call common,gfx hud)
-PROC   := $(call common,proc)
-CPUMON := $(call common,cpumon cpustat)
-IOM    := $(call common,iom)
-HBDSI  := $(call common,hbdsi hbdsi_wire)
-UI     := $(call commonxx,ui)
-SBCPARSE := $(call commonxx,sbc)
-CAMERA := $(wildcard src/common/camera/*.cpp src/common/camera/*.h)
-VIDEO  := $(wildcard src/common/video/*.cpp src/common/video/*.h) $(CAMERA) $(IOM)
+APPS  :=
+TESTS :=
+include src/common/common.mk $(sort $(wildcard src/*/app.mk))
 
-# Apps: build/<app> from src/<app>/*.c + the src/common groups it uses.
-# APPS is everything `make` builds, and `make sd` puts all of them in the
-# card's apps/ (settings: sd/apps.conf); run.sh starts the runner, the
-# menu of apps/.
-# The notes below say which apps still have open questions on the car.
-#
-# hello: it proved the toolchain produces binaries the MMI runs.
-# lmprobe proved the layer-manager / VFB sequence and read the layer
-# manager's state dump on the car (docs/platform-notes.md §3.1), so it is
-# no longer in the default run.
-# hello2 and hello3 joined them: both pass, and what they measured is
-# written up in docs/gpu-results.md.
-#
-# hello4 joined them: probes, all three scenes and the stress steps up to
-# 12 tori pass; 16 tori freeze the unit (docs/gpu-results.md sections 8-9).
-# Stress steps 16 and up stay commented out (src/hello4/main.cpp).
-#
-# hello8, the C++ test (src/hello8/checks.cpp): 19 of 19 pass, and
-# "atomics stress" settled the last question (gUSA atomics lose updates
-# under QNX, SH-4A LL/SC ones don't; docs/cpp-apps.md). "sync reuse" passes
-# too (the SDK's std::mutex calls pthread_mutex_init/destroy), so hello8 is
-# not in the default run.
-#
-# hello7, the guided ch8 tester, has named every panel control; it now asks
-# only the open touch pad and steering wheel questions, and is run from the
-# runner's menu when needed, not by default.
-#
-# hello6 is not in the default run: its ten clips give the same answer
-# every time, and its main result, hardware H.264 on screen through VCAP 0
-# input 1, is rechecked by hello9's c5 control on every hello9 run. What
-# it leaves open needs RE or new tests (src/hello6/README.md).
-#
-# hello5 runs step p by default (sd/apps.conf): no sound, it reads which
-# channels MMI3GApplication and MMI3GNavigation use, to find how the nav
-# reaches audio management (step d's broker attach is refused on the car,
-# docs/hbdsi.md §4). Its other steps have
-# answered on the car (the sound replaces radio and music and follows the
-# volume knob, the re-shown screen comes back over the Media screen;
-# src/hello5/README.md).
-#
-# hello9 is not in the default run: all eight tests have answered on the
-# car (skip frames work on the DSP, the io-media queue isn't counted in
-# bytes, a 30 fps stream doesn't pay; src/hello9/README.md). It needs the
-# driver watching for about 4.5 minutes and puts ~70 MB of test videos on
-# the card.
-#
-# hello10 (docs/phone-mirroring.md 7.14): a second io-media from RAM, patched
-# to capture 800 wide (src/hello10/README.md); the read-only probe by name.
-#
-# hello11 (src/hello11/README.md): read only. Which ch4 telegrams, BAP
-# functions, ch5 records and slog lines change with the light switch, the
-# covered light sensor and reverse; about 10 minutes of driver steps. Not
-# in the default run: the camera is answered, and audi_stream_receiver's car
-# logger follows the same ch4 telegrams on every drive.
-#
-# audi_stream_receiver runs until the SD card is pulled, so it is always
-# last: pulling the card ends it and the whole run (no final "done" screen;
-# everything before it is already on the card).
-#
-# android_auto (an Android Auto head unit, proof of connectivity) runs
-# until the SD card is pulled, like audi_stream_receiver. It connects and
-# receives video but can't show it (the DM642 refuses 800 wide), so it is
-# no longer in the default run: the phone app's Android Auto mode streams
-# through audi_stream_receiver instead.
-#
-# runner (src/runner/README.md) is the menu of apps/, chosen with the main
-# knob; run.sh starts it, and it is the only app in the card's bin/.
-APPS    := hello lmprobe hello2 hello3 hello4 hello5 hello6 hello7 hello8 hello9 hello10 hello11 hello12 hello13 \
-           audi_stream_receiver android_auto runner
-
-.PHONY: all sdk check sd addr shell clean test apk apk-test apk-install aoa-host aoa-host-test aa-host clips gusa-scan aa-sources
+.PHONY: all sdk check sd addr shell clean test clips gusa-scan aa-sources aa-host \
+        apk apk-test apk-install aoa-host aoa-host-test
+.DEFAULT_GOAL := all
 all: $(addprefix build/,$(APPS))
-
-build/hello:  $(wildcard src/hello/*.cpp)
-# lmprobe: layer manager only (no GL).
-build/lmprobe: $(wildcard src/lmprobe/*.cpp src/lmprobe/*.h) $(BASE)
-LIBS_lmprobe := -lgf
-build/hello2: $(wildcard src/hello2/*.cpp) $(BASE) $(GL)
-LIBS_hello2 := -lGLES_CM -lgf
-build/hello3: $(wildcard src/hello3/*.cpp src/hello3/*.h) $(BASE) $(GL)
-LIBS_hello3 := -lGLES_CM -lgf -lm
-build/hello4: $(wildcard src/hello4/*.c src/hello4/*.cpp src/hello4/*.h) $(BASE) $(GL)
-LIBS_hello4 := -lGLES_CM -lgf -lm
-# hello5: no GL. Its screen (what to do, which ping is playing, for a phone
-# video) is CPU-drawn. Its ping trains (pulse.c) and step g's mixer chimes
-# are played by the unit's testapp-file, started with proc.c, and by its
-# own io-media client (common/iom.c, step n). Step d asks audio management
-# for the nav voice channel over HBDSI (common/hbdsi.c).
-build/hello5: $(wildcard src/hello5/*.c src/hello5/*.cpp src/hello5/*.h) $(BASE) $(SCREEN) $(PROC) $(IOM) $(HBDSI)
-LIBS_hello5 := -lasound -lgf
-# hello6: mirroring assumptions (docs/phone-mirroring.md). GL benchmarks,
-# CPU-drawn instruction screens, the unit's tools for video.
-build/hello6: $(wildcard src/hello6/*.c src/hello6/*.cpp src/hello6/*.h) $(BASE) $(GL) $(SCREEN) $(PROC)
-LIBS_hello6 := -lGLES_CM -lgf
-# hello7: ch8 tester, panel decoding in keys.c, steering wheel and touch
-# pad in tpad.c, the guided run in guide.c (all pure: tests/test_keys.c,
-# tests/test_tpad.c, tests/test_guide.c); CPU-drawn
-# screen. cam.cpp: a C wrapper of CAMERA (stay out of the rear camera's way)
-# for the C parts.
-build/hello7: $(wildcard src/hello7/*.c src/hello7/*.cpp src/hello7/*.h) $(CAMERA) $(BASE) $(SCREEN)
-LIBS_hello7 := -lgf
-# hello8: C++. checks.cpp is plain C++ (also run on the build host by
-# tests/test_hello8.cpp); main.cpp shows the results on a CPU-drawn screen.
-# The SDK builds with SH-4A LL/SC atomics (sdk/shle-nto-gcc); gusa.cpp is
-# built on its own with GCC's old sh4 default, soft-gusa, so "atomics
-# stress" still compares the two (llcs.cpp checks the default). ",strict":
-# without it GCC uses movli.l/movco.l for 32-bit atomics on SH-4A anyway.
-GUSA_FLAGS := -matomic-model=soft-gusa,strict
-build/hello8: $(filter-out src/hello8/gusa.cpp,$(wildcard src/hello8/*.cpp)) \
-    $(wildcard src/hello8/*.h) build/hello8-gusa.o $(BASE) $(SCREEN)
-LIBS_hello8 := -lgf
-build/hello8-gusa.o: src/hello8/gusa.cpp src/hello8/checks.h
-	mkdir -p build
-	$(RUN) shle-nto-g++ $(CXXFLAGS) $(GUSA_FLAGS) -c -o $@ $<
-	@$(RUN) sh4-linux-gnu-objdump -d $@ | grep -q movli.l && \
-	    { echo "$@: LL/SC in the gUSA loop (GUSA_FLAGS lost ,strict?)"; rm -f $@; exit 1; } || true
-# hello9: C++. The streaming tests (docs/phone-mirroring.md 7.8-7.10):
-# a raw clip pushed frame by frame through VIDEO's
-# HwStream, the code audi_stream_receiver uses for the phone's frames
-# (stream_server.cpp's headers need src/common/qnx/sys/pm.h). schedule.cpp
-# is plain C++, also tested on the build host (tests/test_live.cpp).
-build/hello9: $(wildcard src/hello9/*.cpp src/hello9/*.h) $(BASE) $(SCREEN) $(UI) $(PROC) $(VIDEO)
-LIBS_hello9 := -lgf
-# hello10: C++. A patched io-media copy plays c3 through VIDEO's Player.
-build/hello10: $(wildcard src/hello10/*.cpp src/hello10/*.h) $(BASE) $(SCREEN) $(UI) $(PROC) $(VIDEO)
-LIBS_hello10 := -lgf
-# hello11: C++. Read only: ch4's telegrams (CAMERA's ch4 reader), ch5's records
-# and the slog's brightness lines (sources.cpp, pure), ndr's reverse flag and
-# the camera's state, against steps the driver goes through (watch.cpp,
-# pure). The pure parts: tests/test_hello11.cpp.
-build/hello11: $(wildcard src/hello11/*.cpp src/hello11/*.h) $(CAMERA) $(BASE) $(SCREEN) $(UI)
-LIBS_hello11 := -lgf
-# hello13: C++. 800 wide through the DSP? (docs/hw-vid-research.md): the
-# GPU's media port and the DM642 over PCI, io-media's capture width found
-# and patched in RAM, a live 720x480 stream at 25 and 30 fps through VIDEO.
-# pure.cpp is host-tested (tests/test_hello13.cpp).
-build/hello13: $(wildcard src/hello13/*.cpp src/hello13/*.h) $(BASE) $(SCREEN) $(UI) $(PROC) $(VIDEO)
-LIBS_hello13 := -lgf
-# hello12: C++. Live SBC audio through io-media's Bluetooth reader on the DSP
-# (docs/bt-audio-path.md): io-media's "sbc:" input, fed by hello12's own
-# resource manager (sbcsrv.cpp), plus a read-only look at the Bluetooth
-# stack's /dev/wms (wmsprobe.cpp, in a child) and a stand-in for it. Pure:
-# common/sbc.cpp, wms.cpp, tests/test_hello12.cpp.
-build/hello12: $(wildcard src/hello12/*.cpp src/hello12/*.h) $(BASE) $(SCREEN) $(UI) $(PROC) $(IOM) $(SBCPARSE)
-LIBS_hello12 := -lgf
-# audi_stream_receiver: C++. USB (libusbdi) + CPU-drawn status screen, no GL.
-# The phone's H.264 stream plays on the unit's DM642 through VIDEO (hwvideo.cpp).
-build/audi_stream_receiver: $(wildcard src/audi_stream_receiver/*.cpp src/audi_stream_receiver/*.h) src/common/mono_cond.h src/common/rate_limit.h $(BASE) $(SCREEN) $(CPUMON) $(VIDEO)
-LIBS_audi_stream_receiver := -lusbdi -lgf
-
-# android_auto: C++. An Android Auto head unit over USB (AOA), a proof of
-# connectivity: protocol, TLS, services, video frames written to the card
-# (src/android_auto/README.md). The protocol (session, frame, tls; pb.h) is
-# plain C++ shared with the host tests and the desk tool (aa-host); USB is
-# common/aoa_host.cpp. TLS: mbedTLS, built below.
-AA_CORE := $(wildcard src/android_auto/*.h) src/android_auto/session.cpp src/android_auto/tls.cpp \
-           src/common/usb_chunk.h src/common/pb.h
-build/android_auto: src/android_auto/main.cpp $(AA_CORE) $(call commonxx,aoa_host) $(CAMERA) \
-    src/common/mono_cond.h $(BASE) $(SCREEN) $(CPUMON) \
-    build/mbedtls-sh4/libmbedtls.a $(AA_CERT)/.done
-LIBS_android_auto := -Lbuild/mbedtls-sh4 -lmbedtls -lusbdi -lgf
-CXXFLAGS_android_auto := $(AA_INC)
-
-# runner: C++. The test menu: the main knob chooses, its press runs the app.
-# Input from BUTTONS (src/common/buttons: ch8 decoding + observers,
-# fed by ipc.h's ch8 reader); conf.cpp (apps.conf, verdicts) and menu.cpp are pure
-# (tests/test_runner.cpp).
-BUTTONS := $(wildcard src/common/buttons/*.cpp src/common/buttons/*.h) src/common/mono_cond.h
-build/runner: $(wildcard src/runner/*.cpp src/runner/*.h) $(BUTTONS) $(CAMERA) \
-    $(BASE) $(SCREEN) build/gen/font_mid.h
-LIBS_runner := -lgf
-CXXFLAGS_runner := -Isrc/common/buttons
-
-build/gen/font_big.h: sdk/mkfont.py sdk/fonts/Uni2-TerminusBold32x16.psf.gz
-	mkdir -p build/gen
-	$(RUN) python3 -I sdk/mkfont.py sdk/fonts/Uni2-TerminusBold32x16.psf.gz font_big $@
-build/gen/font_small.h: sdk/mkfont.py sdk/fonts/Uni2-TerminusBold16.psf.gz
-	mkdir -p build/gen
-	$(RUN) python3 -I sdk/mkfont.py sdk/fonts/Uni2-TerminusBold16.psf.gz font_small $@
-build/gen/font_mid.h: sdk/mkfont.py sdk/fonts/Uni2-TerminusBold24x12.psf.gz
-	mkdir -p build/gen
-	$(RUN) python3 -I sdk/mkfont.py sdk/fonts/Uni2-TerminusBold24x12.psf.gz font_mid $@
-
-# --- third-party sources for android_auto, fetched once into third_party/
-# (gitignored), checked against pinned SHA-256s.
-#   mbedTLS 3.6 LTS (Apache-2.0): TLS for the Android Auto session.
-#   aasdk's head unit certificate + key (opencardev/aasdk cert/, "not a
-#   secret", the one open-source head units use): the phone checks it in
-#   the TLS handshake. Not in the repo; copied to the card by make sd.
-$(MBEDTLS)/.done: src/common/mbedtls/utctime-offset.patch
-	rm -rf $(MBEDTLS)
-	mkdir -p third_party
-	curl -fsSL -o third_party/mbedtls.tar.bz2.part \
-	    https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$(MBEDTLS_VER)/mbedtls-$(MBEDTLS_VER).tar.bz2
-	echo "$(MBEDTLS_SHA)  third_party/mbedtls.tar.bz2.part" | sha256sum -c -
-	tar -xjf third_party/mbedtls.tar.bz2.part -C third_party
-	rm third_party/mbedtls.tar.bz2.part
-	patch -p1 -d $(MBEDTLS) < src/common/mbedtls/utctime-offset.patch
-	touch $@
-#   BlueZ sbc (LGPL-2.1): a reference for the SBC parser's tests.
-$(SBC)/.done:
-	rm -rf $(SBC)
-	mkdir -p third_party
-	curl -fsSL -o third_party/sbc.tar.xz.part \
-	    https://www.kernel.org/pub/linux/bluetooth/sbc-$(SBC_VER).tar.xz
-	echo "$(SBC_SHA)  third_party/sbc.tar.xz.part" | sha256sum -c -
-	tar -xJf third_party/sbc.tar.xz.part -C third_party
-	rm third_party/sbc.tar.xz.part
-	touch $@
-$(AA_CERT)/.done:
-	mkdir -p $(AA_CERT)
-	for f in headunit.crt headunit.key; do \
-	    curl -fsSL -o $(AA_CERT)/$$f https://raw.githubusercontent.com/opencardev/aasdk/$(AASDK_REV)/cert/$$f || exit 1; \
-	done
-	cd $(AA_CERT) && printf '$(AA_CERT_SHA)\n' | sha256sum -c -
-	touch $@
-$(AA_PROTO)/.done:
-	rm -rf $(AA_PROTO) && mkdir -p $(AA_PROTO)
-	curl -fsSL -o third_party/aasdk.tar.gz.part https://codeload.github.com/opencardev/aasdk/tar.gz/$(AASDK_REV)
-	echo "$(AA_PROTO_SHA)  third_party/aasdk.tar.gz.part" | sha256sum -c -
-	tar -xzf third_party/aasdk.tar.gz.part -C $(AA_PROTO) --strip-components=2 aasdk-$(AASDK_REV)/protobuf/aap_protobuf
-	rm third_party/aasdk.tar.gz.part
-	touch $@
-
-# The library, one build per target, with src/common/mbedtls/mbedtls_config.h
-# (net_sockets.c is left out: no sockets). Compiled 8 files at a time.
-MBEDTLS_BUILD = rm -rf $(@D) && mkdir -p $(@D) && $(RUN) sh -c 'cd $(@D) && \
-    ls /src/$(MBEDTLS)/library/*.c | grep -v /net_sockets.c | \
-    xargs -P8 -n1 $(1) -O2 -g -Wall -I/src/src/common/mbedtls -I/src/$(MBEDTLS)/include \
-        "-DMBEDTLS_CONFIG_FILE=\"mbedtls_config.h\"" -c && $(2) rcs $(@F) *.o && rm *.o'
-build/mbedtls-sh4/libmbedtls.a: $(MBEDTLS)/.done src/common/mbedtls/mbedtls_config.h
-	$(call MBEDTLS_BUILD,shle-nto-gcc,sh4-linux-gnu-ar)
-build/mbedtls-host/libmbedtls.a: $(MBEDTLS)/.done src/common/mbedtls/mbedtls_config.h
-	$(call MBEDTLS_BUILD,gcc,ar)
 
 sdk:
 	rm -rf build/fwlibs && mkdir -p build/fwlibs && cp $(FWLIBS) build/fwlibs/
@@ -366,9 +61,7 @@ sdk:
 	    --build-context fwlibs=build/fwlibs \
 	    .
 
-# Every app is C++ (main and the quit module at least): the C files as C,
-# the rest as C++, plus any prebuilt objects. g++'s driver takes a -x c for
-# the next .c file only, so each gets its own.
+# g++'s -x c applies to the next file only, so each .c file gets its own.
 $(addprefix build/,$(APPS)):
 	mkdir -p build
 	$(RUN) shle-nto-g++ $(CXXFLAGS) $(CXXFLAGS_$(@F)) -o $@ \
@@ -377,40 +70,19 @@ $(addprefix build/,$(APPS)):
 check: build/$(APP)
 	$(RUN) sh -c 'file build/$(APP); sh4-linux-gnu-readelf -h -l -d build/$(APP) | grep -E "Type:|Entry|interpreter|LOAD|NEEDED|HASH|FLAGS|Flags"'
 
-# What each app needs on the card besides its binary.
-#   CLIPS_<app>    test videos from build/clips/ (media/mkclips.sh), to
-#                  card:/clips. The set is generated whole, once, when any
-#                  SD app has clips.
-#   FWTOOLS_<app>  the unit's own efs tools it starts, to card:/bin. The
-#                  apps prefer the unit's copies and fall back to these:
-#                  the unit's files, inflated from efs-system
-#                  (tools/qnx_inflator.c) into $(FWEFS)/bin.
-#   FILES_<app>    other files, to the card root.
-# hello6's clips 9 and 10 are c7 and c8, written to the card while they play.
-CLIPS_hello6   := c1_mpeg2_576.mpg c2_mpeg4_480.avi c3_h264_480.mp4 c4_h264_800.mp4 \
-                  c5_h264_336.mp4 c6_h264_336_na.mp4 c7_h264_336_frag.mp4 c8_h264_336.mpg
-CLIPS_hello9   := c5_h264_336.mp4 c9_h264_336_cs.mp4 c11_h264_336.h264 \
-                  v1_av_aac.mp4 v2_av_mp3.mp4 v3_cs_aac.mp4 v4_cs_mp3.mp4
-CLIPS_hello10  := c3_h264_480.mp4
-CLIPS_hello12  := a1_sbc_ping.sbc a2_sbc_sweep.sbc
-CLIPS_hello13  := c13_h264_480.h264
-FWTOOLS_hello5 := testapp-file
-FWTOOLS_hello6 := testapp-file testapp-cmdline mmecli ShowVideoMemory memusage hbhogs
-FWTOOLS_hello9 := testapp-cmdline
-FWTOOLS_hello10 := testapp-cmdline
-FILES_hello5   := src/hello5/beep.wav
+# The apps are ET_EXEC at a fixed base: slog/core addresses map straight to build/x.
+addr: build/$(APP)
+	$(RUN) sh4-linux-gnu-addr2line -f -i -p -e build/$(APP) $(ADDR)
 
-# The card always gets every app (in apps/; the runner only in bin/) and
-# everything they need.
-SD_MENU   := $(filter-out runner,$(APPS))
-per_app   = $(sort $(foreach a,$(APPS),$($(1)_$(a))))
-SD_CLIPS  := $(call per_app,CLIPS)
+# The card: the runner in bin/, every other app in apps/, plus what the apps
+# declare in their app.mk: CLIPS_<app> (build/clips/ -> clips/), FWTOOLS_<app>
+# (the unit's efs tools -> bin/), FILES_<app> (-> card root). cp -p keeps
+# times, so tools/sync_sd.sh copies only what changed.
+SD_MENU    := $(filter-out runner,$(APPS))
+per_app     = $(sort $(foreach a,$(APPS),$($(1)_$(a))))
+SD_CLIPS   := $(call per_app,CLIPS)
 SD_FWTOOLS := $(wildcard $(addprefix $(FWEFS)/bin/,$(call per_app,FWTOOLS)))
-SD_FILES  := $(call per_app,FILES)
-
-# Every app is built and copied. cp -p keeps each file's time, so an rsync of
-# build/sd/ to the card (size + time) copies only what changed; copie_scr.sh
-# is written anew every time (tiny).
+SD_FILES   := $(call per_app,FILES)
 sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	rm -rf build/sd && mkdir -p build/sd/bin build/sd/apps build/sd/var
 	cp -p build/runner $(SD_FWTOOLS) build/sd/bin/
@@ -418,51 +90,35 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	cp -p sd/apps.conf sd/run.sh $(SD_FILES) build/sd/
 	$(if $(SD_CLIPS),mkdir -p build/sd/clips && cp -p $(addprefix build/clips/,$(SD_CLIPS)) build/sd/clips/)
 	mkdir -p build/sd/aa && cp -p $(AA_CERT)/headunit.crt $(AA_CERT)/headunit.key build/sd/aa/
-	$(RUN) python3 -I /toolkit-builder/encoder.py encode \
-	    /toolkit-core/copie_scr_plain.sh build/sd/copie_scr.sh
-	@echo "SD card layout ready in build/sd/ - copy its contents to the card root:"
-	@echo "  tools/sync_sd.sh <card mount point>   (rsync: only changes, deletes the card's var/ after asking)"
-	@echo "  in apps/ (the runner's menu): $(SD_MENU)"
+	$(RUN) python3 -I /toolkit-builder/encoder.py encode /toolkit-core/copie_scr_plain.sh build/sd/copie_scr.sh
+	@echo "SD card layout ready in build/sd/: tools/sync_sd.sh <card mount point>"
+	@echo "  apps: $(SD_MENU)"
 	@echo "  clips: $(or $(SD_CLIPS),none)"
 	@echo "  unit tools: $(or $(notdir $(SD_FWTOOLS)),none)"
 	@du -sh build/sd | sed 's/\t.*/ on the card/; s/^/  /'
 
-# hello6's, hello9's, hello10's and hello13's test videos: media/mkclips.sh in the mmi-media image (ffmpeg).
-MEDIA_IMAGE := mmi-media
 build/.media-image: media/Dockerfile
-	docker build -t $(MEDIA_IMAGE) media
+	docker build -t mmi-media media
 	mkdir -p build && touch $@
 build/clips/.done: media/mkclips.sh media/csmp4.py media/csav.py build/.media-image
 	rm -rf build/clips && mkdir -p build/clips
-	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
-	    $(MEDIA_IMAGE) bash media/mkclips.sh build/clips
+	$(MEDIA_RUN) bash media/mkclips.sh build/clips
 	touch $@
 clips: build/clips/.done
 
-# Our binaries are ET_EXEC at a fixed base, so an ip/BT address from the
-# dumper's slog line or core file maps straight to the unstripped build/x.
-addr: build/$(APP)
-	$(RUN) sh4-linux-gnu-addr2line -f -i -p -e build/$(APP) $(ADDR)
+# Host tests: ASan/UBSan, include dirs = the directories of the listed headers.
+# test_live and test_android_auto are also checked against ffmpeg and Google's
+# protobuf (tests/check_live.py, tests/check_aa_proto.py).
+TESTBIN := $(addprefix build/,$(TESTS))
+$(TESTBIN): tests/check.h
+	mkdir -p build
+	$(RUN) g++ -O1 -g -Wall -Wextra -fsanitize=address,undefined -Isrc/common \
+	    $(addprefix -I,$(sort $(patsubst %/,%,$(dir $(filter %.h,$^))))) $(TESTFLAGS_$(@F)) -o $@ \
+	    $(foreach f,$(filter %.c,$^),-x c $(f)) -x none $(filter %.cpp,$^) $(filter %.a,$^) $(TESTLIBS_$(@F))
 
-# Host-side unit tests of the pure parts (protocol, UTF-8/wrap/draw), built
-# with the SDK image's native gcc + ASan/UBSan. First tools/check_types.sh:
-# our code uses src/common/types.h's names only.
-TESTBIN := build/test_proto build/test_cpustat build/test_text build/test_lz4 \
-           build/test_pulse build/test_svcid build/test_pidscan build/test_ducklink build/test_keys build/test_guide build/test_tpad build/test_hbdsi build/test_vfbcopy build/test_lmstate build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_camera build/test_carsig build/test_hello12 build/test_sbc build/test_android_auto build/test_hello11 build/test_hello10_mapinfo build/test_hello10_iomcopy build/test_hello13 \
-           build/test_buttons build/test_runner build/test_quit
-# test_live also checks the live stream against a real clip: check_live.py
-# (mmi-media: ffmpeg) makes it and media/csmp4.py's MP4 of it first, and
-# decodes the stream with a filled gap test_live writes afterwards.
-MEDIA_RUN = docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src $(MEDIA_IMAGE)
-# test_android_auto also runs against Google's protobuf: check_aa_proto.py
-# (mmi-aa-proto: protobuf + protoc, versions and hashes locked in
-# tests/aa_proto/) encodes the phone's messages from aasdk's .proto files
-# first, and decodes every message the head unit sent afterwards.
-AA_PROTO_IMAGE := mmi-aa-proto
-AA_PROTO_RUN = docker run --rm -u $(shell id -u):$(shell id -g) -e UV_CACHE_DIR=/tmp/uv -v $(CURDIR):/src \
-    -w /src $(AA_PROTO_IMAGE) uv run --no-project python -I tests/check_aa_proto.py
+AA_PROTO_RUN = $(DOCKER) -e UV_CACHE_DIR=/tmp/uv mmi-aa-proto uv run --no-project python -I tests/check_aa_proto.py
 build/.aa-proto-image: tests/aa_proto/Dockerfile tests/aa_proto/requirements.txt
-	docker build -q -t $(AA_PROTO_IMAGE) tests/aa_proto
+	docker build -q -t mmi-aa-proto tests/aa_proto
 	mkdir -p build && touch $@
 test: $(TESTBIN) build/.media-image build/.aa-proto-image $(AA_PROTO)/.done
 	$(RUN) bash tools/check_types.sh
@@ -474,140 +130,8 @@ test: $(TESTBIN) build/.media-image build/.aa-proto-image $(AA_PROTO)/.done
 	$(RUN) ./build/test_android_auto --pb build/test_aa_proto.d
 	$(MEDIA_RUN) python3 -I tests/check_live.py check build/test_live.d
 	$(AA_PROTO_RUN) check build/test_aa_proto.d $(AA_PROTO)
-# audi_stream_receiver's wire protocol, picture reassembly and ack batches (C++, below)
-build/test_proto: tests/test_proto.cpp tests/check.h src/audi_stream_receiver/proto.h \
-                  src/audi_stream_receiver/vasm.h src/audi_stream_receiver/ack_batch.h
-# our SBC parser + CRC against BlueZ's encoder
-build/test_sbc: tests/test_sbc.cpp tests/check.h src/common/sbc.cpp src/common/sbc.h $(SBC)/.done
-	mkdir -p build
-	mkdir -p build/sbc-host
-	$(RUN) sh -c 'cd build/sbc-host && gcc -O1 -g -w -fsanitize=address,undefined -c $(addprefix /src/,$(SBC_SRC))'
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -I$(SBC) -o $@ $(filter %.cpp,$^) build/sbc-host/*.o
-build/test_cpustat: tests/test_cpustat.c tests/check.h $(call common,cpustat)
-build/test_text:  tests/test_text.c tests/check.h $(call common,text)
-# lz4mini against the reference liblz4 (liblz4-dev in the SDK image)
-build/test_lz4:   tests/test_lz4.c tests/check.h src/hello6/lz4mini.c src/hello6/lz4mini.h
-TESTLIBS_test_lz4 := -llz4
-# quit's timer, first-reason-wins and the once-only cleanup (ipc.c: quit
-# subscribes ch8 only for a stop key, so it is linked, not used)
-build/test_quit: tests/test_quit.cpp tests/check.h $(call common,log) \
-                 $(wildcard src/common/quit/*.cpp src/common/quit/*.h src/common/ipc/*.c src/common/ipc/*.h)
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/common/quit -Isrc/common/ipc -o $@ -x c src/common/log.c -x c src/common/ipc/ipc.c \
-	    -x none $(filter %.cpp,$^) -lpthread
-# screen.c's full / changed-span VFB copy
-build/test_vfbcopy: tests/test_vfbcopy.c tests/check.h src/common/vfbcopy.c src/common/vfbcopy.h
-# the layer manager's state dump (common/lmstate.c), lmprobe logs it
-build/test_lmstate: tests/test_lmstate.c tests/check.h src/common/lmstate.c src/common/lmstate.h
-# hello5's ping train and WAV header
-build/test_pulse:  tests/test_pulse.c tests/check.h src/hello5/pulse.c src/hello5/pulse.h
-# hello5's server-id guesses (src/hello5/svcid.c)
-build/test_svcid:  tests/test_svcid.c tests/check.h src/hello5/svcid.c src/hello5/svcid.h
-# hello5's pid fallback: sloginfo / pidin lines (src/hello5/pidscan.c)
-build/test_pidscan: tests/test_pidscan.c tests/check.h src/hello5/pidscan.c src/hello5/pidscan.h
-# step d's helper link (src/hello5/ducklink.c), with shell-script helpers
-build/test_ducklink: tests/test_ducklink.c tests/check.h src/hello5/ducklink.c src/hello5/ducklink.h \
-                     src/common/log.c src/common/log.h
-# the HBDSI wire format (common/hbdsi_wire.c): broker attach, messages, listing
-build/test_hbdsi:  tests/test_hbdsi.c tests/check.h src/common/hbdsi_wire.c src/common/hbdsi_wire.h
-# hello7's ch8 decoding, on messages logged from the car
-build/test_keys:   tests/test_keys.c tests/check.h src/hello7/keys.c src/hello7/keys.h
-# hello7's guided run: prompt ends, signatures, duplicates
-build/test_guide:  tests/test_guide.c tests/check.h src/hello7/guide.c src/hello7/guide.h \
-                   src/hello7/keys.c src/hello7/keys.h src/hello7/tpad.c src/hello7/tpad.h
-# hello7's touch pad and steering wheel decoding (MMI3GApplication's KeyPanel layouts)
-build/test_tpad:   tests/test_tpad.c tests/check.h src/hello7/tpad.c src/hello7/tpad.h
-# hello8's checks with the host's own libstdc++ (C++, so its own rule)
-build/test_hello8: tests/test_hello8.cpp tests/check.h src/hello8/checks.cpp src/hello8/llcs.cpp src/hello8/gusa.cpp \
-    src/hello8/checks.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/hello8 -Isrc/common \
-	    -o $@ $(filter %.cpp,$^)
-# VIDEO's pure part (H.264 bits, CS-MP4 header, the live stream with gap
-# fill) and hello9's release schedule and paced A/V file
-build/test_live: tests/test_live.cpp tests/check.h \
-    $(foreach f,h264 csmp4 live_stream,src/common/video/$(f).cpp src/common/video/$(f).h) \
-    src/common/video/stream_source.h src/hello9/schedule.cpp src/hello9/schedule.h \
-    src/hello9/paced.cpp src/hello9/paced.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/common/video -Isrc/hello9 -o $@ $(filter %.cpp,$^)
-# audi_stream_receiver: which H264_CONFIGs restart the stream
-build/test_config_gate: tests/test_config_gate.cpp tests/check.h src/audi_stream_receiver/config_gate.h
-# the warnings' rate limit
-build/test_rate_limit: tests/test_rate_limit.cpp tests/check.h src/common/rate_limit.h
-# android_auto's protocol core against a fake phone (TLS server included)
-build/test_android_auto: tests/test_android_auto.cpp tests/check.h $(AA_CORE) $(call common,log) \
-    build/mbedtls-host/libmbedtls.a $(AA_CERT)/.done
-	mkdir -p build
-	$(RUN) g++ -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common $(AA_INC) \
-	    -o $@ -x c src/common/log.c -x none $(filter %.cpp,$^) -Lbuild/mbedtls-host -lmbedtls
-# hello11's ch4 telegram parser, ch5 / slog parsers and step bookkeeping
-# hello10's naming of QNX mapping flags (src/hello10/mapinfo.cpp)
-build/test_hello10_mapinfo: tests/test_hello10_mapinfo.cpp tests/check.h src/hello10/mapinfo.cpp src/hello10/mapinfo.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/hello10 -o $@ $(filter %.cpp,$^)
-# hello13's pure parts: PCI device info, DSP image records, register notes,
-# asinfo RAM ranges, page search, io-media's width words (src/hello13/pure.cpp)
-build/test_hello13: tests/test_hello13.cpp tests/check.h src/hello13/pure.cpp src/hello13/pure.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/hello13 -o $@ $(filter %.cpp,$^)
-# hello10's io-media copy: config mountpoint, width patch (src/hello10/iomcopy_cfg.h)
-build/test_hello10_iomcopy: tests/test_hello10_iomcopy.cpp tests/check.h src/hello10/iomcopy_cfg.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/hello10 -o $@ $(filter %.cpp,$^)
-build/test_hello11: tests/test_hello11.cpp tests/check.h src/common/camera/ipc4.cpp \
-    src/common/camera/ipc4.h src/hello11/sources.cpp src/hello11/sources.h src/hello11/watch.cpp \
-    src/hello11/watch.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/common/camera -Isrc/hello11 -o $@ $(filter %.cpp,$^)
-# hello12's SBC headers, frame index, live release and read answers; the
-# /dev/wms stand-in's devctl answers and looped stream
-build/test_hello12: tests/test_hello12.cpp tests/check.h src/common/sbc.cpp src/common/sbc.h \
-                    src/hello12/wms.cpp src/hello12/wms.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/hello12 -o $@ $(filter %.cpp,$^)
-# src/common/buttons: ch8 decoding on the car's messages, the hub and its queue
-# (Hub::listen subscribes through ipc.c, which logs through log.c)
-build/test_buttons: tests/test_buttons.cpp tests/check.h $(BUTTONS) $(call common,log) \
-    src/common/ipc/ipc.c src/common/ipc/ipc.h src/common/ipc/ch8.h
-	mkdir -p build
-	$(RUN) g++ -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/common/buttons -Isrc/common/ipc -o $@ -x c src/common/log.c -x c src/common/ipc/ipc.c \
-	    -x none $(filter %.cpp,$^)
-# the runner's apps.conf parsing, verdicts and menu
-build/test_runner: tests/test_runner.cpp tests/check.h src/runner/conf.cpp src/runner/conf.h \
-    src/runner/menu.cpp src/runner/menu.h src/common/buttons/buttons.h src/common/ipc/ch8.h
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
-	    -Isrc/common/buttons -Isrc/common/ipc -Isrc/runner -o $@ $(filter %.cpp,$^)
-# CAMERA's pure parts: the slog tracker, the BAP decode on ch4 telegrams
-# logged on the car, the combiner and the takeover
-build/test_camera: tests/test_camera.cpp tests/check.h src/common/camera/vcap.h \
-    src/common/camera/bap.h src/common/camera/state.h src/common/camera/takeover.h \
-    src/common/camera/ipc4.cpp src/common/camera/ipc4.h
-# CAMERA's car-signal change log and night state (carsig.h)
-build/test_carsig: tests/test_carsig.cpp tests/check.h src/common/camera/carsig.h \
-    src/common/camera/ipc4.cpp src/common/camera/ipc4.h
-build/test_proto build/test_config_gate build/test_rate_limit build/test_camera build/test_carsig:
-	mkdir -p build
-	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/audi_stream_receiver -Isrc/common \
-	    -Isrc/common/camera -o $@ $(filter %.cpp,$^)
-$(filter-out build/test_quit build/test_hello11 build/test_hello12 build/test_sbc build/test_hello10_mapinfo build/test_hello10_iomcopy build/test_hello13 build/test_buttons build/test_runner build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_proto build/test_camera build/test_carsig build/test_android_auto,$(TESTBIN)):
-	mkdir -p build
-	$(RUN) gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/audi_stream_receiver \
-	    -Isrc/hello6 -Isrc/hello5 -Isrc/hello7 -Isrc/common -Ibuild/gen -o $@ $(filter %.c,$^) $(TESTLIBS_$(@F))
 
-# gUSA atomic sequences left in the built apps (tools/gusa-scan.awk): the
-# SDK builds with LL/SC, so only what is precompiled into libstdc++.a /
-# libgcc_eh.a (C++ apps) and hello8's deliberate gusa.cpp should show.
+# Only libstdc++.a / libgcc_eh.a and hello8's gusa.cpp should show.
 gusa-scan: $(addprefix build/,$(APPS))
 	@$(RUN) sh -c 'for a in $(APPS); do \
 	    n=$$(sh4-linux-gnu-objdump -d --no-show-raw-insn build/$$a | awk -f tools/gusa-scan.awk | wc -l); \
@@ -616,10 +140,6 @@ gusa-scan: $(addprefix build/,$(APPS))
 	        sort | uniq -c | sed "s/^/    /"; \
 	done' | c++filt
 
-# Android sender: its own Makefile (android/Makefile), everything in Docker.
-# Its Android Auto mode needs mbedTLS and the head unit certificate:
-# android/Makefile asks for them with aa-sources.
-aa-sources: $(MBEDTLS)/.done $(AA_CERT)/.done
 apk:
 	$(MAKE) -C android
 apk-test:
@@ -627,46 +147,21 @@ apk-test:
 apk-install:
 	$(MAKE) -C android install
 
-# Desk test of the phone app without the car: tools/aoa_host.py plays the
-# MMI (AOA handshake + protocol) over the PC's USB. Stop adb first.
-# The window goes through the X11 socket: xhost lets the container's root in.
+# tools/aoa_host.py plays the MMI over the PC's USB (stop adb first); the
+# window goes through X11, xhost lets the container's root in.
 aoa-host:
 	docker build -q -t mmi-aoa-host -f tools/Dockerfile.aoa-host tools
 	mkdir -p build/aoa-host
 	-xhost +si:localuser:root >/dev/null 2>&1
 	docker run --rm -it --privileged -v /dev/bus/usb:/dev/bus/usb \
-	    -e DISPLAY=$(DISPLAY) -v /tmp/.X11-unix:/tmp/.X11-unix \
-	    -v /etc/localtime:/etc/localtime:ro \
+	    -e DISPLAY=$(DISPLAY) -v /tmp/.X11-unix:/tmp/.X11-unix -v /etc/localtime:/etc/localtime:ro \
 	    -v $(CURDIR)/build/aoa-host:/out mmi-aoa-host --save /out
-
 aoa-host-test:
 	docker build -q -t mmi-aoa-host -f tools/Dockerfile.aoa-host tools
 	docker run --rm -e SDL_VIDEODRIVER=dummy -e PYTHONPATH=/tools -e PYTHONDONTWRITEBYTECODE=1 \
 	    -v $(CURDIR)/tools:/tools:ro -w /tools --entrypoint uv mmi-aoa-host run --no-project \
 	    --with pyusb==1.3.1 --with av==19.0.2 --with pygame==2.6.1 --with pytest==9.2.0 \
 	    pytest -q -p no:cacheprovider tests/test_aoa_host.py tests/test_aoa_screen.py tests/test_aoa_sim.py
-
-# android_auto's desk test: this PC plays the head unit for the phone
-# (src/android_auto/README.md). Stop adb first. Writes the video, audio and
-# log to build/aa-host/; AA_HOST_ARGS="--play" also shows the video live.
-AA_HOST_IMAGE := mmi-aa-host
-AA_HOST_ARGS  ?= --play
-build/.aa-host-image: tools/Dockerfile.aa-host
-	docker build -q -t $(AA_HOST_IMAGE) -f tools/Dockerfile.aa-host tools
-	mkdir -p build && touch $@
-build/aa_host: src/android_auto/host/main.cpp $(AA_CORE) $(call common,log) src/common/mono_cond.h \
-    build/mbedtls-host/libmbedtls.a $(AA_CERT)/.done build/.aa-host-image
-	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src $(AA_HOST_IMAGE) \
-	    g++ -O2 -g -Wall -Wextra -Isrc/common $(AA_INC) -o $@ -x c src/common/log.c -x none \
-	    src/android_auto/host/main.cpp src/android_auto/session.cpp src/android_auto/tls.cpp \
-	    -Lbuild/mbedtls-host -lmbedtls -lusb-1.0 -lpthread
-aa-host: build/aa_host
-	mkdir -p build/aa-host
-	-xhost +si:localuser:root >/dev/null 2>&1
-	docker run --rm -it --privileged -v /dev/bus/usb:/dev/bus/usb \
-	    -e DISPLAY=$(DISPLAY) -v /tmp/.X11-unix:/tmp/.X11-unix \
-	    -v $(CURDIR):/src -w /src $(AA_HOST_IMAGE) \
-	    ./build/aa_host --out build/aa-host --cert $(AA_CERT) $(AA_HOST_ARGS)
 
 shell:
 	docker run --rm -it -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src $(IMAGE) bash
