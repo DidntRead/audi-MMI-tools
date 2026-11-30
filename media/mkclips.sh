@@ -1,5 +1,5 @@
 #!/bin/bash
-# mkclips.sh <outdir> - hello6's, hello9's and hello10's test videos and hello12's
+# mkclips.sh <outdir> - hello6's, hello9's, hello10's and hello13's test videos and hello12's
 # SBC audio (runs in the mmi-media image).
 #
 # Every clip is D seconds of ffmpeg's moving testsrc2 pattern with its own
@@ -80,6 +80,19 @@ ff -f lavfi -i "$(vf 720 336 'c9 H.264 720x336 const-size MP4')" "${CS264[@]}" "
 python3 media/csmp4.py "$OUT/c9.h264" "$OUT/c9_h264_336_cs.mp4" "$FPS"
 rm -f "$OUT/c9.h264"
 ff -f lavfi -i "$(vf 720 336 'c11 live H.264, MMI-built stream')" "${CS264[@]}" "$OUT/c11_h264_336.h264"
+
+# c13: hello13's 720x480 raw H.264 (Annex-B) at 30 frames a second, fed
+# live at 25 and at 30 (Level 3's maximum, 40 500 macroblocks/s). A green
+# stripe at the left edge, a red one at the right edge and an 80-pixel grid,
+# so a capture that cuts, stretches or slants the picture shows.
+C13_VF="testsrc2=size=720x480:rate=30:duration=$D,\
+drawgrid=w=80:h=80:t=1:c=white@0.6,\
+drawbox=x=0:y=0:w=12:h=ih:color=green:t=fill,drawbox=x=iw-12:y=0:w=12:h=ih:color=red:t=fill,\
+drawtext=fontfile=$FONT:text='c13 720x480 edges':x=(w-tw)/2:y=h/10:fontsize=h/12:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6,\
+drawtext=fontfile=$FONT:text='%{n}':x=(w-tw)/2:y=(h-th)/2:fontsize=h/4:fontcolor=yellow:box=1:boxcolor=black@0.7:boxborderw=8"
+ff -f lavfi -i "$C13_VF" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
+  -preset veryfast -b:v 1800k -maxrate 1800k -bufsize 480k -g 30 -keyint_min 30 -sc_threshold 0 \
+  -bf 0 -refs 1 -an -f h264 "$OUT/c13_h264_480.h264"
 
 # v1-v4: hello9's sound tests. Each second starts with a white flash (3
 # frames) and a 1 kHz beep (120 ms, -12 dBFS), so a film shows whether

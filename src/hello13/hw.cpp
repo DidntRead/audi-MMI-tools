@@ -1,0 +1,428 @@
+// hw.cpp - see hw.h.
+extern "C" {
+#include "log.h"
+#include "proc.h"
+}
+#include "types.h"
+
+#include "hw.h"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+// The unit's libc (lib/c/services/pci.c in openqnx); no <hw/pci.h> in the sysroot.
+extern "C" {
+int pci_attach(unsigned flags);
+int pci_detach(unsigned handle);
+void *pci_attach_device(void *handle, u32 flags, u16 idx, void *info);
+int pci_detach_device(void *handle);
+}
+
+namespace hw {
+namespace {
+
+// What NvElfLoader passes (0x08044a60, 0x080454c0): PCI_SHARE |
+// PCI_SEARCH_VENDEV and the INIT_* bits; devg-NVTS attaches the same way.
+constexpr u32 kAttachFlags = 0xfd0021;
+constexpr u16 kNvVendor = 0x10de;
+// NvElfLoader's list of the GPU's device ids (0x08046f6c)
+constexpr u16 kNvDevices[] = {0x170, 0x171, 0x172, 0x173, 0x178, 0x17a, 0x17c, 0x180};
+constexpr u16 kTiVendor = 0x104c, kDm642 = 0x9065;
+
+constexpr u32 kDsppOff = 0x41fff8;             // BAR1: DSPP (NvElfLoader 0x080433fe)
+constexpr u32 kVp2Off = 0x01cc0000 - 0x01800000;  // BAR1 starts at the DSP's 0x01800000
+constexpr u32 kPmeOff = 0x200000;
+
+const char *const kIomFile = "/mnt/efs-system/sbin/io-media-nvidia";
+
+int g_pci = -1;
+volatile u32 g_sink;   // keeps thrash_cache's reads
+
+std::string errstr(const char *what)
+{
+	return std::string(what) + ": " + std::strerror(errno);
+}
+
+std::string pci_open()
+{
+	if (g_pci >= 0)
+		return "";
+	g_pci = pci_attach(0);
+	return g_pci < 0 ? errstr("pci_attach") : "";
+}
+
+void *attach(u16 vendor, u16 device, pure::PciDev &d)
+{
+	u8 raw[pure::kPciInfoSize] = {};
+	pure::put_pci_ids(raw, vendor, device);
+	void *h = pci_attach_device(nullptr, kAttachFlags, 0, raw);
+	if (h != nullptr)
+		d = pure::parse_pci_info(raw);
+	return h;
+}
+
+void log_dev(const char *who, const pure::PciDev &d)
+{
+	log_msg("%s: pci %04x:%04x bus %u devfunc 0x%02x, mem translation 0x%llx", who, d.vendor,
+	        d.device, d.bus, d.devfunc, (unsigned long long)d.mem_translation);
+	for (int i = 0; i < 6; i++)
+		if (d.size[i] != 0)
+			log_msg("%s:   BAR%d pci 0x%08llx cpu 0x%08llx size 0x%x", who, i,
+			        (unsigned long long)d.pci_base[i], (unsigned long long)d.cpu_base[i], d.size[i]);
+}
+
+void *map_phys(u64 phys, usize len, int prot)
+{
+	void *p = mmap_device_memory(nullptr, len, prot, MAP_SHARED, phys);
+	return p == MAP_FAILED ? nullptr : p;
+}
+
+// Read 256 KB of our own: evicts every line of the 32 KB operand cache, so
+// nobody's cached copy of a page we wrote uncached survives.
+void thrash_cache()
+{
+	static u8 buf[256 * 1024];
+	u32 sum = 0;
+	for (usize i = 0; i < sizeof(buf); i += 32)
+		sum += buf[i];
+	g_sink = sum;
+}
+
+} // namespace
+
+int find_pid(const char *name, const char *out_path)
+{
+	char cmd[96];
+	std::snprintf(cmd, sizeof(cmd), "pidin | grep %s", name);
+	if (proc_shell(out_path, 5, cmd) < 0)
+		return -1;
+	FILE *f = std::fopen(out_path, "r");
+	if (f == nullptr)
+		return -1;
+	char line[256];
+	int pid = -1;
+	while (pid < 0 && std::fgets(line, sizeof(line), f) != nullptr) {
+		if (std::strncmp(line, "###", 3) == 0 || std::strstr(line, name) == nullptr ||
+		    std::strstr(line, "grep") != nullptr)
+			continue;
+		int p = -1;
+		if (std::sscanf(line, " %d", &p) == 1 && p > 0)
+			pid = p;
+	}
+	std::fclose(f);
+	return pid;
+}
+
+// ---- Gpu ----
+
+std::string Gpu::open()
+{
+	if (pme_ != nullptr)
+		return "";
+	std::string err = pci_open();
+	if (!err.empty())
+		return err;
+	pure::PciDev d;
+	for (u16 dev : kNvDevices)
+		if ((handle_ = attach(kNvVendor, dev, d)) != nullptr)
+			break;
+	if (handle_ == nullptr)
+		return "no NVIDIA GPU (10de:017x/0180) attached";
+	log_dev("gpu", d);
+	// NvElfLoader maps the GPU at PciBaseAddress + CpuMemTranslation (0x08045184)
+	u64 bar0 = pure::bar_addr(d.pci_base[0] + d.mem_translation);
+	if (d.size[0] < kPmeOff + pure::kPage)
+		return "BAR0 too small";
+	pme_ = (volatile u32 *)map_phys(bar0 + kPmeOff, pure::kPage, PROT_READ | PROT_NOCACHE);
+	if (pme_ == nullptr)
+		return errstr("mmap_device_memory BAR0 + 0x200000");
+	log_msg("gpu: BAR0 0x%08llx (cpu_base says 0x%08llx), media port page mapped",
+	        (unsigned long long)bar0, (unsigned long long)pure::bar_addr(d.cpu_base[0]));
+	return "";
+}
+
+void Gpu::close()
+{
+	if (pme_ != nullptr)
+		munmap_device_memory((void *)pme_, pure::kPage);
+	pme_ = nullptr;
+	if (handle_ != nullptr)
+		pci_detach_device(handle_);
+	handle_ = nullptr;
+}
+
+void Gpu::dump(u32 out[64]) const
+{
+	for (usize i = 0; i < kPmeWords; i++)
+		out[i] = pme_ != nullptr ? pme_[(kPmeFirst - kPmeOff) / 4 + i] : 0;
+}
+
+// ---- Dm642 ----
+
+std::atomic<int> Dm642::stopped_pid{-1};
+
+std::string Dm642::open()
+{
+	if (regs_ != nullptr)
+		return "";
+	std::string err = pci_open();
+	if (!err.empty())
+		return err;
+	pure::PciDev d;
+	handle_ = attach(kTiVendor, kDm642, d);
+	if (handle_ == nullptr)
+		return "no DM642 (104c:9065) attached";
+	log_dev("dsp", d);
+	// NvElfLoader maps CpuBaseAddress[0] (memory window) and [1] (registers)
+	u64 bar0 = pure::bar_addr(d.cpu_base[0]), bar1 = pure::bar_addr(d.cpu_base[1]);
+	if (d.size[1] < kVp2Off + pure::kPage || d.size[0] == 0)
+		return "BAR sizes unexpected";
+	regs_ = (volatile u32 *)map_phys(bar1 + (kDsppOff & ~(u32)0xfff), pure::kPage,
+	                                 PROT_READ | PROT_WRITE | PROT_NOCACHE);
+	if (regs_ == nullptr)
+		return errstr("mmap_device_memory BAR1 (DSPP)");
+	vp2_ = (volatile u32 *)map_phys(bar1 + kVp2Off, pure::kPage, PROT_READ | PROT_NOCACHE);
+	if (vp2_ == nullptr)
+		return errstr("mmap_device_memory BAR1 (VP2)");
+	win_size_ = d.size[0] < kWindow ? d.size[0] : kWindow;
+	win_ = (volatile u8 *)map_phys(bar0, win_size_, PROT_READ | PROT_NOCACHE);
+	if (win_ == nullptr)
+		return errstr("mmap_device_memory BAR0");
+	log_msg("dsp: BAR0 window 0x%08llx (0x%x bytes), BAR1 0x%08llx; DSPP now 0x%03x",
+	        (unsigned long long)bar0, win_size_, (unsigned long long)bar1, dspp());
+	return "";
+}
+
+void Dm642::close()
+{
+	resume_nvts();
+	if (regs_ != nullptr)
+		munmap_device_memory((void *)regs_, pure::kPage);
+	if (vp2_ != nullptr)
+		munmap_device_memory((void *)vp2_, pure::kPage);
+	if (win_ != nullptr)
+		munmap_device_memory((void *)win_, win_size_);
+	regs_ = nullptr;
+	vp2_ = nullptr;
+	win_ = nullptr;
+	if (handle_ != nullptr)
+		pci_detach_device(handle_);
+	handle_ = nullptr;
+}
+
+u32 Dm642::dspp() const
+{
+	return regs_ != nullptr ? regs_[(kDsppOff & 0xfff) / 4] : 0;
+}
+
+void Dm642::dump_vp2(u32 *out, usize n) const
+{
+	for (usize i = 0; i < n && i < pure::kPage / 4; i++)
+		out[i] = vp2_ != nullptr ? vp2_[i] : 0;
+}
+
+void Dm642::read_window(u32 off, u8 *out, u32 n) const
+{
+	for (u32 i = 0; i + 4 <= n && off + i + 4 <= win_size_; i += 4) {
+		u32 v = *(volatile u32 *)(win_ + off + i);
+		std::memcpy(out + i, &v, 4);
+	}
+}
+
+std::string Dm642::paged_read(int nvts_pid, std::vector<DspReq> &reqs, unsigned *held_us)
+{
+	if (regs_ == nullptr || win_ == nullptr)
+		return "not open";
+	for (const DspReq &r : reqs)
+		if ((r.addr & (kWindow - 1)) + r.n > win_size_ || (r.n & 3) != 0)
+			return "a request crosses the window";
+	if (nvts_pid <= 0)
+		return "no devg-NVTS pid";
+	volatile u32 &dspp_reg = regs_[(kDsppOff & 0xfff) / 4];
+	stopped_pid = nvts_pid;
+	if (kill(nvts_pid, SIGSTOP) != 0) {
+		stopped_pid = -1;
+		return errstr("SIGSTOP devg-NVTS");
+	}
+	unsigned t0 = log_us();
+	u32 saved = dspp_reg;
+	for (DspReq &r : reqs) {
+		dspp_reg = (r.addr >> 22) & 0x3ff;
+		u32 rb = dspp_reg;   // read back: the posted write is done
+		(void)rb;
+		r.got.resize(r.n);
+		read_window(r.addr & (kWindow - 1), r.got.data(), r.n);
+	}
+	dspp_reg = saved;
+	u32 back = dspp_reg;
+	unsigned held = log_us() - t0;
+	resume_nvts();
+	if (held_us != nullptr)
+		*held_us = held;
+	if (back != saved)
+		return "DSPP did not go back";
+	return "";
+}
+
+void resume_nvts()
+{
+	int p = Dm642::stopped_pid.exchange(-1);
+	if (p > 0)
+		kill(p, SIGCONT);
+}
+
+// ---- IomPage ----
+
+IomPage *IomPage::active_page = nullptr;
+
+std::string IomPage::find(int iom_pid, unsigned *scan_ms)
+{
+	pid_ = iom_pid;
+	matches_.clear();
+	page_.assign(pure::kPage, 0);
+	int fd = ::open(kIomFile, O_RDONLY);
+	if (fd < 0)
+		return errstr(kIomFile);
+	isize got = pread(fd, page_.data(), pure::kPage, pure::kIomPageFileOff);
+	::close(fd);
+	if (got != (isize)pure::kPage)
+		return "short read of io-media's page";
+	if (!pure::iom_words_are(page_.data(), 720))
+		return "io-media's file doesn't hold 720 at the three words";
+
+	std::vector<pure::Range> ram;
+	std::string asinfo = std::string("/tmp/hello13_asinfo.txt");
+	if (proc_shell(asinfo.c_str(), 5, "pidin syspage=asinfo") >= 0) {
+		if (FILE *f = std::fopen(asinfo.c_str(), "r")) {
+			std::string text;
+			char b[256];
+			while (std::fgets(b, sizeof(b), f) != nullptr)
+				text += b;
+			std::fclose(f);
+			ram = pure::parse_asinfo(text);
+		}
+		unlink(asinfo.c_str());
+	}
+	if (ram.empty()) {
+		log_msg("page: no RAM ranges from pidin, using the unit's known ones");
+		ram = pure::default_ram();
+	}
+	unsigned t0 = log_ms();
+	constexpr u64 kChunk = 1u << 20;
+	u64 bytes = 0;
+	unsigned failed = 0;
+	for (const pure::Range &r : ram) {
+		log_msg("page: scanning RAM 0x%08llx-0x%08llx", (unsigned long long)r.start,
+		        (unsigned long long)r.end);
+		for (u64 a = r.start & ~(u64)(pure::kPage - 1); a <= r.end; a += kChunk) {
+			u64 len = r.end + 1 - a < kChunk ? r.end + 1 - a : kChunk;
+			len &= ~(u64)(pure::kPage - 1);
+			if (len == 0)
+				break;
+			const u8 *p = (const u8 *)map_phys(a, (usize)len, PROT_READ);
+			if (p == nullptr) {
+				if (failed++ < 3)
+					log_msg("page:   0x%08llx: map failed: %s", (unsigned long long)a,
+					        std::strerror(errno));
+				continue;
+			}
+			for (usize off : pure::find_page(p, (usize)len, page_.data()))
+				matches_.push_back(a + off);
+			munmap_device_memory((void *)p, (usize)len);
+			bytes += len;
+		}
+	}
+	if (scan_ms != nullptr)
+		*scan_ms = log_ms() - t0;
+	log_msg("page: %llu MB scanned in %u ms (%u MB chunks failed to map), %u page(s) equal "
+	        "io-media's", (unsigned long long)(bytes >> 20), log_ms() - t0, failed,
+	        (unsigned)matches_.size());
+	for (u64 m : matches_)
+		log_msg("page:   at 0x%08llx", (unsigned long long)m);
+	return matches_.empty() ? "no RAM page equals io-media's" : "";
+}
+
+std::string IomPage::read_live(u16 out[3]) const
+{
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/%d/as", pid_);
+	int fd = ::open(path, O_RDONLY);
+	if (fd < 0)
+		return errstr(path);
+	std::string err;
+	for (int i = 0; i < 3 && err.empty(); i++) {
+		u8 b[2];
+		if (pread(fd, b, 2, (off_t)(pure::kIomPageVaddr + pure::kIomWordOff[i])) != 2)
+			err = errstr("read /proc");
+		out[i] = (u16)(b[0] | (b[1] << 8));
+	}
+	::close(fd);
+	return err;
+}
+
+std::string IomPage::write_phys(u64 phys, u16 v)
+{
+	u8 *p = (u8 *)map_phys(phys, pure::kPage, PROT_READ | PROT_WRITE | PROT_NOCACHE);
+	if (p == nullptr)
+		return errstr("mmap_device_memory page");
+	u16 before[3];
+	pure::iom_words(p, before);
+	bool ours = true;
+	for (u16 w : before)
+		ours = ours && (w == 720 || w == 800);
+	if (!ours) {
+		munmap_device_memory(p, pure::kPage);
+		return "the page changed since the scan";
+	}
+	for (u32 off : pure::kIomWordOff)
+		*(volatile u16 *)(p + off) = v;
+	bool ok = pure::iom_words_are(p, v);
+	munmap_device_memory(p, pure::kPage);
+	thrash_cache();
+	return ok ? "" : "the write did not stick";
+}
+
+std::string IomPage::set(u16 v)
+{
+	for (u64 m : matches_) {
+		std::string err = write_phys(m, v);
+		u16 live[3] = {};
+		std::string rerr = err.empty() ? read_live(live) : "";
+		log_msg("patch: 0x%08llx -> %u: %s; io-media now reads %u %u %u%s%s", (unsigned long long)m, v,
+		        err.empty() ? "written" : err.c_str(), live[0], live[1], live[2],
+		        rerr.empty() ? "" : " ", rerr.c_str());
+		if (err.empty() && live[0] == v && live[1] == v && live[2] == v) {
+			active_phys_ = m;
+			active_ = true;
+			active_page = this;
+			return "";
+		}
+		if (err.empty())
+			write_phys(m, 720);   // not io-media's copy: put it back at once
+	}
+	return "no RAM copy changed what io-media reads";
+}
+
+std::string IomPage::revert()
+{
+	if (!active_.exchange(false))
+		return "";
+	std::string err = write_phys(active_phys_, 720);
+	u16 live[3] = {};
+	std::string rerr = read_live(live);
+	log_msg("patch: back to 720 at 0x%08llx: %s; io-media reads %u %u %u%s%s",
+	        (unsigned long long)active_phys_, err.empty() ? "ok" : err.c_str(), live[0], live[1],
+	        live[2], rerr.empty() ? "" : " ", rerr.c_str());
+	if (err.empty() && !(live[0] == 720 && live[1] == 720 && live[2] == 720))
+		err = "io-media still reads another width";
+	if (!err.empty())
+		active_ = true;   // still patched: cleanup tries again
+	return err;
+}
+
+} // namespace hw

@@ -50,6 +50,7 @@ the rear camera library (is the camera up; ch4's telegrams) in
 | [hello10](src/hello10/README.md) | 800×480 video: io-media capture-width probe, a second io-media |
 | [hello11](src/hello11/README.md) | read only: rear-camera, light (night map) and light-sensor / dimming signals on `/dev/ipc/ch4`, `/dev/ipc/ch5`, ndr and slog |
 | [hello12](src/hello12/README.md) | live SBC audio through io-media's Bluetooth reader (DSP decode, own resource manager); a stand-in for the Bluetooth stack's `/dev/wms/player1` |
+| [hello13](src/hello13/README.md) | 800×480 through the DSP: GPU media port and DM642 over PCI, io-media's capture width patched in RAM, 720×480 at 25 / 30 fps |
 | [audi_stream_receiver](src/audi_stream_receiver/README.md) | Android Auto from the phone over USB (AOA) as hardware H.264; phone app in [android/](android/) ([docs/android-auto.md](docs/android-auto.md) §4.3) |
 | [android_auto](src/android_auto/README.md) | Android Auto head unit, proof of connectivity: AOA, TLS, services; the phone's video counted, not shown |
 | [runner](src/runner/README.md) | test menu: lists every binary in the card's `apps/` by file name; the main knob chooses, its press runs it (run.sh starts it) |

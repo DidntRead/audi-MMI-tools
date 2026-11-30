@@ -1,0 +1,130 @@
+/*
+ * hw.h - hello13's hardware access, all through the unit's own PCI server
+ * and mmap_device_memory (as NvElfLoader does), nothing written to flash.
+ *
+ *  Gpu    the NV17/18's BAR0, the media port (PME) registers at
+ *         0x200400-0x2004ff that capture the DSP's video signal. Read only.
+ *  Dm642  the DSP (PCI 104c:9065). BAR1 maps the DSP's registers
+ *         (0x01800000-0x01ffffff): the video port VP2 (0x01cc0000), read
+ *         only, and the page register DSPP (BAR1 + 0x41fff8). BAR0 is a
+ *         4 MB window into DSP memory; DSPP picks which 4 MB.
+ *         devg-NVTS sets DSPP before each of its own accesses and has no
+ *         lock shared with other processes (devg-NVTS 0x08044c4c), so
+ *         paged_read() stops devg-NVTS (SIGSTOP) for the few ms it needs,
+ *         puts DSPP back and lets it go on (SIGCONT).
+ *  IomPage io-media-nvidia's capture-width page in physical RAM: found by
+ *         comparing every RAM page with the file's page, patched through an
+ *         uncached mapping and checked through /proc/<pid>/as. revert() is
+ *         safe to call any time (also from quit's hard path).
+ */
+#ifndef HELLO13_HW_H
+#define HELLO13_HW_H
+
+#include "pure.h"
+#include "types.h"
+
+#include <atomic>
+#include <string>
+#include <vector>
+
+namespace hw {
+
+// pidin's first pid of a process whose line contains name; -1 if none.
+// out_path keeps pidin's output.
+int find_pid(const char *name, const char *out_path);
+
+// ---- the GPU's media port ----
+
+class Gpu {
+public:
+	~Gpu() { close(); }
+	std::string open();               // "" or what failed; logs the device
+	void close();
+	bool is_open() const { return pme_ != nullptr; }
+	// 64 words: 0x200400..0x2004ff
+	void dump(u32 out[64]) const;
+
+private:
+	void *handle_ = nullptr;
+	volatile u32 *pme_ = nullptr;     // BAR0 + 0x200000, one page
+};
+
+constexpr u32 kPmeFirst = 0x200400;
+constexpr usize kPmeWords = 64;
+
+// ---- the DSP ----
+
+struct DspReq {
+	u32 addr;                 // DSP address
+	u32 n;                    // bytes, multiple of 4
+	std::vector<u8> got;      // filled by paged_read
+};
+
+class Dm642 {
+public:
+	~Dm642() { close(); }
+	std::string open();               // "" or what failed; logs the device and BARs
+	void close();
+	bool is_open() const { return regs_ != nullptr; }
+
+	u32 dspp() const;                 // the page register now
+	// VP2's registers 0x01cc0000 + [0, 4 * n)
+	void dump_vp2(u32 *out, usize n) const;
+	// n bytes (multiple of 4) at window offset off of the page DSPP holds now
+	void read_window(u32 off, u8 *out, u32 n) const;
+
+	// Each request read through DSPP, with devg-NVTS (pid) stopped. DSPP is
+	// put back before devg-NVTS goes on. *held_us: how long it was stopped.
+	std::string paged_read(int nvts_pid, std::vector<DspReq> &reqs, unsigned *held_us);
+
+	// devg-NVTS is stopped right now (only inside paged_read); for cleanup
+	static std::atomic<int> stopped_pid;
+
+private:
+	void *handle_ = nullptr;
+	volatile u32 *regs_ = nullptr;    // BAR1 + 0x41f000, one page (DSPP at +0xff8)
+	volatile u32 *vp2_ = nullptr;     // BAR1 + 0x4c0000, one page
+	volatile u8 *win_ = nullptr;      // BAR0, kWindow bytes
+	u32 win_size_ = 0;
+};
+
+constexpr u32 kWindow = 0x400000;     // 4 MB per DSPP page
+constexpr usize kVp2Words = 256;      // 1 KB of VP2's registers
+
+// SIGCONT to a devg-NVTS paged_read left stopped (quit's cleanup).
+void resume_nvts();
+
+// ---- io-media's capture-width page ----
+
+class IomPage {
+public:
+	// Reads the page from io-media's file, finds every RAM page equal to it
+	// (*scan_ms: how long), logs them. "" or what failed.
+	std::string find(int iom_pid, unsigned *scan_ms);
+	const std::vector<u64> &matches() const { return matches_; }
+	u64 patched_at() const { return active_ ? active_phys_ : 0; }
+
+	// The three words through /proc/<pid>/as.
+	std::string read_live(u16 out[3]) const;
+
+	// Write v into each match in turn until /proc/<pid>/as shows v; other
+	// matches are put back at once. "" or what failed.
+	std::string set(u16 v);
+	// Back to 720 where set() wrote. Safe to repeat; logs.
+	std::string revert();
+
+	// for quit's cleanup (any thread)
+	static IomPage *active_page;
+
+private:
+	std::string write_phys(u64 phys, u16 v);
+	int pid_ = -1;
+	std::vector<u8> page_;
+	std::vector<u64> matches_;
+	u64 active_phys_ = 0;                 // physical address patched (when active_)
+	std::atomic<bool> active_{false};
+};
+
+} // namespace hw
+
+#endif

@@ -1,0 +1,253 @@
+// test_hello13.cpp - hello13's pure parts (src/hello13/pure.h): the PCI
+// driver's device info, the DSP image's records and cinit tables, register
+// notes, RAM ranges from pidin, the page search and io-media's width words.
+#include "types.h"
+#include "check.h"
+#include "pure.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+void put32(u8 *p, u32 v)
+{
+	for (int i = 0; i < 4; i++)
+		p[i] = (u8)(v >> (8 * i));
+}
+void put64(u8 *p, u64 v)
+{
+	put32(p, (u32)v);
+	put32(p + 4, (u32)(v >> 32));
+}
+
+void test_pci_info()
+{
+	u8 raw[pure::kPciInfoSize] = {};
+	pure::put_pci_ids(raw, 0x104c, 0x9065);
+	raw[pure::kPciOffBus] = 2;
+	raw[pure::kPciOffDevFunc] = 0x08;
+	put64(raw + pure::kPciOffMemTrans, 0x10000000);
+	put64(raw + pure::kPciOffPciBase, 0xd0000008);        // prefetchable flag bit
+	put64(raw + pure::kPciOffPciBase + 8, 0xd1000000);
+	put64(raw + pure::kPciOffCpuBase, 0xe0000008);
+	put64(raw + pure::kPciOffCpuBase + 8, 0xe1000000);
+	put32(raw + pure::kPciOffSize, 0x400000);
+	put32(raw + pure::kPciOffSize + 4, 0x800000);
+	pure::PciDev d = pure::parse_pci_info(raw);
+	CHECK_EQ(d.vendor, 0x104c);
+	CHECK_EQ(d.device, 0x9065);
+	CHECK_EQ(d.bus, 2);
+	CHECK_EQ(d.devfunc, 0x08);
+	CHECK_EQ(d.mem_translation, 0x10000000);
+	CHECK_EQ(pure::bar_addr(d.cpu_base[0]), 0xe0000000);
+	CHECK_EQ(d.cpu_base[1], 0xe1000000);
+	CHECK_EQ(d.size[0], 0x400000);
+	CHECK_EQ(d.size[1], 0x800000);
+	CHECK_EQ(d.size[2], 0);
+	// the GPU's address as NvElfLoader computes it
+	CHECK_EQ(pure::bar_addr(d.pci_base[0] + d.mem_translation), 0xe0000000);
+}
+
+// A minimal ELF: header, .nvidia.dspcode, .shstrtab, section table.
+std::vector<u8> make_elf(const std::vector<std::pair<u32, std::vector<u8>>> &records)
+{
+	std::vector<u8> code;
+	for (const auto &r : records) {
+		u8 h[8];
+		put32(h, r.first);
+		put32(h + 4, (u32)r.second.size());
+		code.insert(code.end(), h, h + 8);
+		code.insert(code.end(), r.second.begin(), r.second.end());
+	}
+	const char names[] = "\0.nvidia.dspcode\0.shstrtab";   // offsets 1, 17
+	std::vector<u8> elf(0x34, 0);
+	std::memcpy(elf.data(), "\x7f" "ELF", 4);
+	elf[4] = 1;
+	elf[5] = 1;
+	u32 code_off = (u32)elf.size();
+	elf.insert(elf.end(), code.begin(), code.end());
+	u32 str_off = (u32)elf.size();
+	elf.insert(elf.end(), names, names + sizeof(names));
+	while (elf.size() % 4)
+		elf.push_back(0);
+	u32 shoff = (u32)elf.size();
+	elf.resize(elf.size() + 3 * 40, 0);
+	u8 *sh = &elf[shoff];
+	put32(sh + 40 + 0, 1);                 // .nvidia.dspcode
+	put32(sh + 40 + 16, code_off);
+	put32(sh + 40 + 20, (u32)code.size());
+	put32(sh + 80 + 0, 17);                // .shstrtab
+	put32(sh + 80 + 16, str_off);
+	put32(sh + 80 + 20, (u32)sizeof(names));
+	put32(&elf[0x20], shoff);
+	elf[0x2e] = 40;
+	elf[0x30] = 3;
+	elf[0x32] = 2;
+	return elf;
+}
+
+void test_dsp_image()
+{
+	// a cinit record like the NTSC table: {size 0x10, dest 0x808f3bb0, data}
+	std::vector<u8> cinit(8 + 16, 0);
+	put32(&cinit[0], 16);
+	put32(&cinit[4], 0x808f3bb0);
+	put32(&cinit[8], 0x020d035a);            // 858 x 525
+	put32(&cinit[12], 0);
+	put32(&cinit[16], 0x00f002d0);           // 720 x 240
+	put32(&cinit[20], 0x035802d0);
+	std::vector<u8> text = {0x2a, 0x68, 0x01, 0x02};
+	std::vector<u8> elf = make_elf({{0x8096f900, cinit}, {0x80861b58, text}});
+	std::vector<pure::DspRecord> recs;
+	std::string err = pure::parse_dsp_image(elf, recs);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(recs.size(), 2);
+	CHECK_EQ(recs[1].addr, 0x80861b58);
+	u8 w[4];
+	CHECK(pure::dsp_read(elf, recs, 0x80861b58, w, 4));
+	CHECK_EQ(w[0], 0x2a);
+	CHECK(!pure::dsp_read(elf, recs, 0x80861b5a, w, 4));   // runs past the record
+	pure::Cinit c;
+	CHECK(pure::dsp_cinit(elf, recs, 0x8096f908, c));
+	CHECK_EQ(c.dest, 0x808f3bb0);
+	CHECK_EQ(c.size, 16);
+	std::vector<pure::Known> known;
+	pure::add_known_words(c, "ntsc", known);
+	CHECK_EQ(known.size(), 3);                 // the zero word is left out
+	CHECK_STR(known[1].name.c_str(), "ntsc+0x08");
+
+	std::vector<u8> bad(10, 0);
+	CHECK(!pure::parse_dsp_image(bad, recs).empty());
+}
+
+// The unit's own image, when the extracted firmware is on this machine.
+void test_unit_image()
+{
+	const char *path = "third_party/decomp/P1001_rev51/work/config_survey/efs/mnt/efs-system/etc/NvDspCodecs.elf";
+	FILE *f = std::fopen(path, "rb");
+	if (f == nullptr) {
+		std::printf("test_hello13: %s not here, unit image checks skipped\n", path);
+		return;
+	}
+	std::vector<u8> elf;
+	u8 buf[65536];
+	usize n;
+	while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+		elf.insert(elf.end(), buf, buf + n);
+	std::fclose(f);
+	std::vector<pure::DspRecord> recs;
+	std::string err = pure::parse_dsp_image(elf, recs);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(recs.size(), 86);
+	pure::Cinit ntsc, pal;
+	CHECK(pure::dsp_cinit(elf, recs, 0x8096f908, ntsc));
+	CHECK(pure::dsp_cinit(elf, recs, 0x8096f9a8, pal));
+	CHECK_EQ(ntsc.dest, 0x808f3bb0);
+	CHECK_EQ(pal.dest, 0x808f3c4c);
+	CHECK_EQ(ntsc.size, 0x98);
+	// the decoder words of the 800 patch (docs/phone-mirroring.md 7.14)
+	const u32 want[][2] = {{0x80861b58, 0x0201682a}, {0x80861b44, 0x0201202a},
+	                       {0x809c0300, 0x03001728}, {0x8093c568, 0x000002d0}};
+	for (const auto &wv : want) {
+		u8 b[4];
+		CHECK(pure::dsp_read(elf, recs, wv[0], b, 4));
+		u32 v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+		CHECK_EQ(v, wv[1]);
+	}
+}
+
+void test_annotate()
+{
+	std::vector<pure::Known> known = {{0x020d035a, "ntsc+0x30"}, {0x00f002d0, "ntsc+0x38"},
+	                                  {0x00f002d0, "ntsc+0x40"}};
+	u32 words[4] = {0, 0x020d035a, 0x00f002d0, 0x80000001};
+	std::vector<std::string> l = pure::annotate(words, 4, 0x200, known);
+	CHECK_EQ(l.size(), 3);
+	CHECK_STR(l[0].c_str(), "+0x204 = 0x020d035a  (858 x 525)  = ntsc+0x30");
+	CHECK_STR(l[1].c_str(), "+0x208 = 0x00f002d0  (720 x 240)  = ntsc+0x38, ntsc+0x40");
+	CHECK_STR(l[2].c_str(), "+0x20c = 0x80000001");
+	CHECK_EQ(pure::annotate(words, 4, 0, {}, true).size(), 4);
+	std::string sz = pure::size_str(0x035802d0);
+	CHECK_STR(sz.c_str(), "720 x 856");
+}
+
+void test_asinfo()
+{
+	// hello10 probe on the car (pidin syspage=asinfo)
+	const std::string text =
+	    "### $ pidin syspage=asinfo\n"
+	    "Section:asinfo offset:0x00000368 size:0x000002e0\n"
+	    "    0)                0-ffffffff         o:ffff a:0010 p:100 n:memory\n"
+	    "   20)          4000000-7ffffff          o:0000 a:0013 p:100 n:memory/device\n"
+	    "   e0)          8000000-fffffff          o:0000 a:0017 p:100 n:memory/ram\n"
+	    "  240)          8000000-8007fff          o:00e0 a:0007 p:100 n:memory/ram/sysram\n"
+	    "  100)         40000000-47ffffff         o:0000 a:0017 p:100 n:memory/ram\n"
+	    "  1e0)          801d108-e383003          o:0000 a:0005 p:100 n:memory/imagefs\n"
+	    "  180)         50000000-5dbfffff         o:0120 a:0017 p:100 n:memory/ram\r\n"
+	    "  1c0)                0-7ffffff          o:01a0 a:0005 p:100 n:memory/flash\n";
+	std::vector<pure::Range> r = pure::parse_asinfo(text);
+	CHECK_EQ(r.size(), 3);
+	CHECK_EQ(r[0].start, 0x8000000);
+	CHECK_EQ(r[0].end, 0xfffffff);
+	CHECK_EQ(r[1].start, 0x40000000);
+	CHECK_EQ(r[2].end, 0x5dbfffff);
+	std::vector<pure::Range> d = pure::default_ram();
+	CHECK_EQ(d.size(), r.size());
+	for (usize i = 0; i < d.size() && i < r.size(); i++) {
+		CHECK_EQ(d[i].start, r[i].start);
+		CHECK_EQ(d[i].end, r[i].end);
+	}
+	CHECK_EQ(pure::parse_asinfo("garbage\n").size(), 0);
+}
+
+void test_pages()
+{
+	std::vector<u8> page(pure::kPage);
+	for (usize i = 0; i < page.size(); i++)
+		page[i] = (u8)(i * 7 + 3);
+	std::vector<u8> ram(pure::kPage * 5, 0);
+	std::memcpy(&ram[pure::kPage * 1], page.data(), pure::kPage);
+	std::memcpy(&ram[pure::kPage * 4], page.data(), pure::kPage);
+	std::memcpy(&ram[pure::kPage * 2], page.data(), pure::kPage);
+	ram[pure::kPage * 2 + 4000] ^= 1;           // same start, differs later
+	std::vector<usize> m = pure::find_page(ram.data(), ram.size(), page.data());
+	CHECK_EQ(m.size(), 2);
+	CHECK_EQ(m[0], pure::kPage);
+	CHECK_EQ(m[1], pure::kPage * 4);
+}
+
+void test_iom_words()
+{
+	std::vector<u8> page(pure::kPage, 0xaa);
+	pure::iom_set_words(page.data(), 720);
+	CHECK(pure::iom_words_are(page.data(), 720));
+	CHECK_EQ(page[0x190], 0xd0);
+	CHECK_EQ(page[0x191], 0x02);
+	CHECK_EQ(page[0x26e], 0xd0);
+	CHECK_EQ(page[0xd21], 0x02);
+	pure::iom_set_words(page.data(), 800);
+	CHECK_EQ(page[0xd20], 0x20);
+	CHECK_EQ(page[0xd21], 0x03);
+	CHECK(pure::iom_words_are(page.data(), 800));
+	CHECK_EQ(page[0x192], 0xaa);               // neighbours untouched
+	page[0x26e] = 0;
+	CHECK(!pure::iom_words_are(page.data(), 800));
+	CHECK_EQ(pure::kIomPageVaddr - pure::kIomPageFileOff, 0x08040000);
+}
+
+} // namespace
+
+int main()
+{
+	test_pci_info();
+	test_dsp_image();
+	test_unit_image();
+	test_annotate();
+	test_asinfo();
+	test_pages();
+	test_iom_words();
+	CHECK_DONE();
+}

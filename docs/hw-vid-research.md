@@ -129,15 +129,54 @@ run time, and both binaries resist that [confirmed unless marked]:
 | Target | Tried / known | Result |
 |---|---|---|
 | io-media, in place via `/proc/<pid>/as` | `pwrite` to the width words | `ESRVRFAULT`: procnto never makes a private copy of a read-only page |
-| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash) → `mmap_device_memory` would work | physical address unknown: `posix_mem_offset64` returns the file offset |
+| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | the page can be found by comparing every RAM page with the file's page 0x14a000 (all three width words are in it) and written through `mmap_device_memory`; built in hello13 `page` / `cap800`, not yet run on the car |
 | A second, patched io-media beside the original | own `mountpoint`, `-B`, same env | dies at start: `Failed to open m_pNvmZlibEncoder` (8000000B), SIGSEGV; the DSP side serves one io-media |
 | A patched io-media instead of the original | slay the original, start a copy from the card | not tried; srv-starter won't restart either one (`IGNORE_ALL`, `MaxProcessRestarts 0`), but io-display and mmelauncher keep dead connections, so the HMI's media likely stays broken until reboot [inferred] |
-| DSP image | NvElfLoader loads it once at boot | no reload command known. Options: `ln -sP` over `/etc/NvDspCodecs.elf` + rerunning NvElfLoader, or poking words into DSP SDRAM over NvElfLoader's PCI window (caches!) [unverified]. Whether NvElfLoader checks the image is unknown |
+| DSP image | NvElfLoader loads it once at boot, before anything on the SD card runs, so a path link can't redirect it [inferred] | no reload command known. Words can be written into the running DSP's memory over PCI instead (§3.4) [inferred]. Whether NvElfLoader checks the image is unknown |
 
-So a full 800×480 session would mean: slay the HMI's io-media, reload
-the DSP with a patched image, run a patched io-media from the card, and
-accept broken HMI media playback until the next reboot. That is a test
-setup, not something for daily use.
+Without the RAM routes, a full 800×480 session would mean: slay the HMI's
+io-media, reload the DSP with a patched image, run a patched io-media from
+the card, and accept broken HMI media playback until the next reboot. With
+them (§3.4), both binaries are patched where they run, and putting the old
+words back undoes it [inferred].
+
+### 3.4 Reaching the DSP and io-media in RAM
+
+From NvElfLoader and devg-NVTS [confirmed in the binaries]:
+
+- **The DM642 is PCI device 104c:9065.** NvElfLoader attaches it with
+  `pci_attach_device` (flags `0xfd0021`: shared, search by vendor and
+  device) and maps `CpuBaseAddress[0]` (a 4 MB window into DSP memory)
+  and `CpuBaseAddress[1]` (the DSP's registers, 0x01800000–0x01ffffff)
+  with `mmap_device_memory` (0x08044ad4). It finds the GPU as 10de:0170–
+  0180 the same way (0x0804540c).
+- **The page register DSPP** is at BAR1 + 0x41fff8. Each access writes
+  `(addr >> 22) & 0x3ff` there, then reads or writes `addr & 0x3fffff` in
+  the window (NvElfLoader 0x0804339c, devg-NVTS 0x08044c4c).
+- **devg-NVTS has no lock shared with other processes** around DSPP: its
+  lock is a semaphore of its own (0x0804b5c8), and the shared `/dm642sem`
+  only signals. Another process that moves DSPP must stop devg-NVTS
+  (`SIGSTOP`) for that time and put DSPP back before it resumes.
+- **The video port's tables** (NTSC and PAL, §2) are `.cinit` data: at
+  boot they are copied to 0x808f3bb0 and 0x808f3c4c, the addresses their
+  record headers name. VP2's register base 0x01cc0000 is in the DSP code
+  (0x809472fc), so VP2 shows up in BAR1 at + 0x4c0000 and can be read
+  with no paging at all.
+- **The physical RAM** is 0x08000000–0x0fffffff, 0x40000000–0x47ffffff and
+  0x50000000–0x5dbfffff (`pidin syspage=asinfo` on the car).
+
+What this gives, still to be confirmed on the car (hello13):
+
+- the running video port's frame and picture sizes, read from VP2's
+  registers: PAL or NTSC, and which register an 800 patch must change;
+- the decoder words of §3.1 change 2, read in the running DSP;
+- io-media's capture width changed in RAM, so question 1 of §3.2 can be
+  asked with no second io-media and no reboot.
+
+Writing DSP code this way has a catch: the DSP's L1P/L2 caches may hold
+the old instruction words, so a word written over PCI takes effect only
+once its line is reloaded [inferred]. Table data the DSP reads at stream
+start is the safer first target.
 
 ---
 
@@ -201,11 +240,9 @@ receiver's catch-up logic already handles the latter.
 1. **720×480 anamorphic at 30 fps** (phone side only). Answers whether
    the DSP keeps up at Level 3's maximum and whether the result looks
    good enough that 800 isn't worth it.
-2. If it disappoints: **the read-only BAR0 look** at the media port's
-   registers during playback (§3.2 question 1).
-3. Only then, and only with an explicit exception to the "no system
-   processes" rule: the **media-port probe** with a patched io-media
-   replacing the original (capture 800, today's 720 signal), accepting a
-   reboot afterwards.
-4. If the port captures 800: patch and reload the DSP image (§3.1
-   changes 1–2) and test 800×480 at 30 fps end to end.
+2. **hello13** (src/hello13/README.md): the GPU's media-port registers,
+   the DSP's VP2 registers and memory, io-media's page in RAM, 720×480 at
+   25 and 30 fps, and the media-port probe (capture 800 in RAM, today's
+   720 signal, put back afterwards).
+3. If the port captures 800: patch the DSP's port table and decoder in
+   RAM (§3.1 changes 1–2, §3.4) and test 800×480 at 30 fps end to end.

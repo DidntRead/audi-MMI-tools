@@ -189,7 +189,7 @@ VIDEO  := $(wildcard src/common/video/*.cpp src/common/video/*.h) $(CAMERA) $(IO
 #
 # runner (src/runner/README.md) is the menu of apps/, chosen with the main
 # knob; run.sh starts it, and it is the only app in the card's bin/.
-APPS    := hello lmprobe hello2 hello3 hello4 hello5 hello6 hello7 hello8 hello9 hello10 hello11 hello12 \
+APPS    := hello lmprobe hello2 hello3 hello4 hello5 hello6 hello7 hello8 hello9 hello10 hello11 hello12 hello13 \
            audi_stream_receiver android_auto runner
 
 .PHONY: all sdk check sd addr shell clean test apk apk-test apk-install aoa-host aoa-host-test aa-host clips gusa-scan aa-sources
@@ -254,6 +254,12 @@ LIBS_hello10 := -lgf
 # pure). The pure parts: tests/test_hello11.cpp.
 build/hello11: $(wildcard src/hello11/*.cpp src/hello11/*.h) $(CAMERA) $(BASE) $(SCREEN) $(UI)
 LIBS_hello11 := -lgf
+# hello13: C++. 800 wide through the DSP? (docs/hw-vid-research.md): the
+# GPU's media port and the DM642 over PCI, io-media's capture width found
+# and patched in RAM, a live 720x480 stream at 25 and 30 fps through VIDEO.
+# pure.cpp is host-tested (tests/test_hello13.cpp).
+build/hello13: $(wildcard src/hello13/*.cpp src/hello13/*.h) $(BASE) $(SCREEN) $(UI) $(PROC) $(VIDEO)
+LIBS_hello13 := -lgf
 # hello12: C++. Live SBC audio through io-media's Bluetooth reader on the DSP
 # (docs/bt-audio-path.md): io-media's "sbc:" input, fed by hello12's own
 # resource manager (sbcsrv.cpp), plus a read-only look at the Bluetooth
@@ -387,6 +393,7 @@ CLIPS_hello9   := c5_h264_336.mp4 c9_h264_336_cs.mp4 c11_h264_336.h264 \
                   v1_av_aac.mp4 v2_av_mp3.mp4 v3_cs_aac.mp4 v4_cs_mp3.mp4
 CLIPS_hello10  := c3_h264_480.mp4
 CLIPS_hello12  := a1_sbc_ping.sbc a2_sbc_sweep.sbc
+CLIPS_hello13  := c13_h264_480.h264
 FWTOOLS_hello5 := testapp-file
 FWTOOLS_hello6 := testapp-file testapp-cmdline mmecli ShowVideoMemory memusage hbhogs
 FWTOOLS_hello9 := testapp-cmdline
@@ -420,7 +427,7 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	@echo "  unit tools: $(or $(notdir $(SD_FWTOOLS)),none)"
 	@du -sh build/sd | sed 's/\t.*/ on the card/; s/^/  /'
 
-# hello6's, hello9's and hello10's test videos: media/mkclips.sh in the mmi-media image (ffmpeg).
+# hello6's, hello9's, hello10's and hello13's test videos: media/mkclips.sh in the mmi-media image (ffmpeg).
 MEDIA_IMAGE := mmi-media
 build/.media-image: media/Dockerfile
 	docker build -t $(MEDIA_IMAGE) media
@@ -441,7 +448,7 @@ addr: build/$(APP)
 # with the SDK image's native gcc + ASan/UBSan. First tools/check_types.sh:
 # our code uses src/common/types.h's names only.
 TESTBIN := build/test_proto build/test_cpustat build/test_text build/test_lz4 \
-           build/test_pulse build/test_svcid build/test_pidscan build/test_ducklink build/test_keys build/test_guide build/test_tpad build/test_hbdsi build/test_vfbcopy build/test_lmstate build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_camera build/test_carsig build/test_hello12 build/test_sbc build/test_android_auto build/test_hello11 build/test_hello10_mapinfo build/test_hello10_iomcopy \
+           build/test_pulse build/test_svcid build/test_pidscan build/test_ducklink build/test_keys build/test_guide build/test_tpad build/test_hbdsi build/test_vfbcopy build/test_lmstate build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_camera build/test_carsig build/test_hello12 build/test_sbc build/test_android_auto build/test_hello11 build/test_hello10_mapinfo build/test_hello10_iomcopy build/test_hello13 \
            build/test_buttons build/test_runner build/test_quit
 # test_live also checks the live stream against a real clip: check_live.py
 # (mmi-media: ffmpeg) makes it and media/csmp4.py's MP4 of it first, and
@@ -543,6 +550,12 @@ build/test_hello10_mapinfo: tests/test_hello10_mapinfo.cpp tests/check.h src/hel
 	mkdir -p build
 	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
 	    -Isrc/hello10 -o $@ $(filter %.cpp,$^)
+# hello13's pure parts: PCI device info, DSP image records, register notes,
+# asinfo RAM ranges, page search, io-media's width words (src/hello13/pure.cpp)
+build/test_hello13: tests/test_hello13.cpp tests/check.h src/hello13/pure.cpp src/hello13/pure.h
+	mkdir -p build
+	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/common \
+	    -Isrc/hello13 -o $@ $(filter %.cpp,$^)
 # hello10's io-media copy: config mountpoint, width patch (src/hello10/iomcopy_cfg.h)
 build/test_hello10_iomcopy: tests/test_hello10_iomcopy.cpp tests/check.h src/hello10/iomcopy_cfg.h
 	mkdir -p build
@@ -587,7 +600,7 @@ build/test_proto build/test_config_gate build/test_rate_limit build/test_camera 
 	mkdir -p build
 	$(RUN) g++ -std=gnu++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/audi_stream_receiver -Isrc/common \
 	    -Isrc/common/camera -o $@ $(filter %.cpp,$^)
-$(filter-out build/test_quit build/test_hello11 build/test_hello12 build/test_sbc build/test_hello10_mapinfo build/test_hello10_iomcopy build/test_buttons build/test_runner build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_proto build/test_camera build/test_carsig build/test_android_auto,$(TESTBIN)):
+$(filter-out build/test_quit build/test_hello11 build/test_hello12 build/test_sbc build/test_hello10_mapinfo build/test_hello10_iomcopy build/test_hello13 build/test_buttons build/test_runner build/test_hello8 build/test_live build/test_config_gate build/test_rate_limit build/test_proto build/test_camera build/test_carsig build/test_android_auto,$(TESTBIN)):
 	mkdir -p build
 	$(RUN) gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -Itests -Isrc/audi_stream_receiver \
 	    -Isrc/hello6 -Isrc/hello5 -Isrc/hello7 -Isrc/common -Ibuild/gen -o $@ $(filter %.c,$^) $(TESTLIBS_$(@F))
