@@ -93,6 +93,7 @@ What is built but not yet confirmed is listed in each app's README and in
 | [qnx-sh-fpu-div0.md](docs/qnx-sh-fpu-div0.md) | why a divide by zero is a fatal SIGFPE |
 | [usb-stack.md](docs/usb-stack.md) | io-usb / libusbdi behaviour, AOA |
 | [phone-mirroring.md](docs/phone-mirroring.md) | phone video as hardware H.264: decoder, display path, live stream, options and results |
+| [hw-vid-research.md](docs/hw-vid-research.md) | can the unit show 800×480 at 30 fps: every video path, its blocker, what 800 wide would take |
 | [android-auto.md](docs/android-auto.md) | what an Android Auto receiver would need |
 | [rear-camera.md](docs/rear-camera.md) | how the HMI shows the rear camera; what apps must not do |
 | [bt-audio-path.md](docs/bt-audio-path.md) | how Bluetooth music reaches the speakers (BT stack, `/dev/wms`, io-media's `a2dp_player`); feeding that path from an app |
