@@ -31,7 +31,8 @@ namespace {
 constexpr u32 kAttachFlags = 0xfd0021;
 constexpr u16 kNvVendor = 0x10de;
 // NvElfLoader's list of the GPU's device ids (0x08046f6c)
-constexpr u16 kNvDevices[] = {0x170, 0x171, 0x172, 0x173, 0x178, 0x17a, 0x17c, 0x180};
+constexpr u16 kNvDevices[] = {0x170, 0x171, 0x172, 0x173, 0x178, 0x17a, 0x17c,
+                               0x180, 0x181, 0x182, 0x183, 0x186, 0x187, 0x18a};
 constexpr u16 kTiVendor = 0x104c, kDm642 = 0x9065;
 
 constexpr u32 kDsppOff = 0x41fff8;             // BAR1: DSPP (NvElfLoader 0x080433fe)
@@ -280,7 +281,7 @@ void resume_nvts()
 
 IomPage *IomPage::active_page = nullptr;
 
-std::string IomPage::find(int iom_pid, unsigned *scan_ms)
+std::string IomPage::find(int iom_pid)
 {
 	pid_ = iom_pid;
 	matches_.clear();
@@ -289,11 +290,36 @@ std::string IomPage::find(int iom_pid, unsigned *scan_ms)
 	if (fd < 0)
 		return errstr(kIomFile);
 	isize got = pread(fd, page_.data(), pure::kPage, pure::kIomPageFileOff);
-	::close(fd);
-	if (got != (isize)pure::kPage)
+	if (got != (isize)pure::kPage) {
+		::close(fd);
 		return "short read of io-media's page";
-	if (!pure::iom_words_are(page_.data(), 720))
+	}
+	if (!pure::iom_words_are(page_.data(), 720)) {
+		::close(fd);
 		return "io-media's file doesn't hold 720 at the three words";
+	}
+
+	// Our own shared mapping of the file's page: procnto keeps one copy of
+	// the file's code for every process, so its physical address should be
+	// io-media's. mem_offset64 with NOFD gives the physical address
+	// (posix_mem_offset64 gives the file offset). No RAM scan: a cached
+	// read of all RAM froze the unit.
+	void *m = mmap(nullptr, pure::kPage, PROT_READ, MAP_SHARED, fd, pure::kIomPageFileOff);
+	::close(fd);
+	if (m == MAP_FAILED)
+		return errstr("mmap io-media's page");
+	g_sink = *(volatile const u8 *)m;   // fault it in
+	off64_t phys = 0;
+	usize contig = 0;
+	int rc = mem_offset64(m, NOFD, pure::kPage, &phys, &contig);
+	int e = errno;
+	bool same_file = std::memcmp(m, page_.data(), pure::kPage) == 0;
+	munmap(m, pure::kPage);
+	log_msg("page: mem_offset64 rc=%d (%s) phys 0x%08llx contig %u; mapping %s the file", rc,
+	        rc == 0 ? "ok" : std::strerror(e), (unsigned long long)phys, (unsigned)contig,
+	        same_file ? "equals" : "DIFFERS FROM");
+	if (rc != 0)
+		return std::string("mem_offset64: ") + std::strerror(e);
 
 	std::vector<pure::Range> ram;
 	std::string asinfo = std::string("/tmp/hello13_asinfo.txt");
@@ -308,43 +334,23 @@ std::string IomPage::find(int iom_pid, unsigned *scan_ms)
 		}
 		unlink(asinfo.c_str());
 	}
-	if (ram.empty()) {
-		log_msg("page: no RAM ranges from pidin, using the unit's known ones");
+	if (ram.empty())
 		ram = pure::default_ram();
-	}
-	unsigned t0 = log_ms();
-	constexpr u64 kChunk = 1u << 20;
-	u64 bytes = 0;
-	unsigned failed = 0;
-	for (const pure::Range &r : ram) {
-		log_msg("page: scanning RAM 0x%08llx-0x%08llx", (unsigned long long)r.start,
-		        (unsigned long long)r.end);
-		for (u64 a = r.start & ~(u64)(pure::kPage - 1); a <= r.end; a += kChunk) {
-			u64 len = r.end + 1 - a < kChunk ? r.end + 1 - a : kChunk;
-			len &= ~(u64)(pure::kPage - 1);
-			if (len == 0)
-				break;
-			const u8 *p = (const u8 *)map_phys(a, (usize)len, PROT_READ);
-			if (p == nullptr) {
-				if (failed++ < 3)
-					log_msg("page:   0x%08llx: map failed: %s", (unsigned long long)a,
-					        std::strerror(errno));
-				continue;
-			}
-			for (usize off : pure::find_page(p, (usize)len, page_.data()))
-				matches_.push_back(a + off);
-			munmap_device_memory((void *)p, (usize)len);
-			bytes += len;
-		}
-	}
-	if (scan_ms != nullptr)
-		*scan_ms = log_ms() - t0;
-	log_msg("page: %llu MB scanned in %u ms (%u MB chunks failed to map), %u page(s) equal "
-	        "io-media's", (unsigned long long)(bytes >> 20), log_ms() - t0, failed,
-	        (unsigned)matches_.size());
-	for (u64 m : matches_)
-		log_msg("page:   at 0x%08llx", (unsigned long long)m);
-	return matches_.empty() ? "no RAM page equals io-media's" : "";
+	if ((phys & (pure::kPage - 1)) != 0 || !pure::in_ranges(ram, (u64)phys, pure::kPage))
+		return "mem_offset64 gave an address outside RAM";
+
+	// The one page, uncached (no cache lines of ours left behind)
+	const u8 *p = (const u8 *)map_phys((u64)phys, pure::kPage, PROT_READ | PROT_NOCACHE);
+	if (p == nullptr)
+		return errstr("mmap_device_memory page");
+	bool same = std::memcmp(p, page_.data(), pure::kPage) == 0;
+	munmap_device_memory((void *)p, pure::kPage);
+	log_msg("page: 0x%08llx uncached %s io-media's file page", (unsigned long long)phys,
+	        same ? "equals" : "DIFFERS FROM");
+	if (!same)
+		return "the physical page differs from the file";
+	matches_.push_back((u64)phys);
+	return "";
 }
 
 std::string IomPage::read_live(u16 out[3]) const

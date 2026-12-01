@@ -9,8 +9,9 @@
 //           switched: the code page, the four decoder words of the 800
 //           patch and the live NTSC / PAL port tables, each compared with
 //           /etc/NvDspCodecs.elf
-//   page    read only: every RAM page compared with io-media-nvidia's
-//           capture-width page; where it is, and how long the scan takes
+//   page    read only: where io-media-nvidia's capture-width page is in
+//           physical RAM (mem_offset64 of our own mapping of the file),
+//           that one page compared with the file
 //   fps     a live 720x480 stream at 25, then 30 frames a second (Level
 //           3's maximum: 40 500 macroblocks/s); lag, and the GPU's and VP2's
 //           registers during each (PAL at 25, NTSC at 30?)
@@ -96,7 +97,7 @@ const Test kTests[] = {
 	 "Reads the DSP's video port and part of its memory. The media service pauses for a few "
 	 "milliseconds. Nothing to do."},
 	{"page", "Find the media service's capture width in RAM (read only)",
-	 "Compares all RAM with one page of the media service (a few seconds). Nothing to do."},
+	 "Looks up one page of the media service. Nothing to do."},
 	{"fps", "720x480 video at 25, then 30 frames a second (about 1.5 min)",
 	 "Two test videos, 30 s each. Turn the main knob ONE click when the moving picture appears. "
 	 "Say out loud if one of them stutters, jumps or lags behind its counter."},
@@ -366,8 +367,7 @@ std::string ensure_page()
 	iom_pid = hw::find_pid("io-media-nvidia", out_path("pidin_iom.txt").c_str());
 	if (iom_pid <= 0)
 		return "no io-media-nvidia";
-	unsigned ms = 0;
-	return iom_page.find(iom_pid, &ms);
+	return iom_page.find(iom_pid);
 }
 
 bool run_page()

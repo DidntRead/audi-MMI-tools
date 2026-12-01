@@ -185,16 +185,12 @@ std::vector<Range> default_ram()
 	return {{0x08000000, 0x0fffffff}, {0x40000000, 0x47ffffff}, {0x50000000, 0x5dbfffff}};
 }
 
-std::vector<usize> find_page(const u8 *buf, usize n, const u8 *page)
+bool in_ranges(const std::vector<Range> &ranges, u64 a, u64 n)
 {
-	std::vector<usize> out;
-	for (usize off = 0; off + kPage <= n; off += kPage) {
-		if (std::memcmp(buf + off, page, 32) != 0)
-			continue;
-		if (std::memcmp(buf + off, page, kPage) == 0)
-			out.push_back(off);
-	}
-	return out;
+	for (const Range &r : ranges)
+		if (n != 0 && a >= r.start && a + n - 1 <= r.end && a + n - 1 >= a)
+			return true;
+	return false;
 }
 
 void iom_words(const u8 *page, u16 out[3])

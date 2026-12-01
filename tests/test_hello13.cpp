@@ -203,20 +203,17 @@ void test_asinfo()
 	CHECK_EQ(pure::parse_asinfo("garbage\n").size(), 0);
 }
 
-void test_pages()
+void test_in_ranges()
 {
-	std::vector<u8> page(pure::kPage);
-	for (usize i = 0; i < page.size(); i++)
-		page[i] = (u8)(i * 7 + 3);
-	std::vector<u8> ram(pure::kPage * 5, 0);
-	std::memcpy(&ram[pure::kPage * 1], page.data(), pure::kPage);
-	std::memcpy(&ram[pure::kPage * 4], page.data(), pure::kPage);
-	std::memcpy(&ram[pure::kPage * 2], page.data(), pure::kPage);
-	ram[pure::kPage * 2 + 4000] ^= 1;           // same start, differs later
-	std::vector<usize> m = pure::find_page(ram.data(), ram.size(), page.data());
-	CHECK_EQ(m.size(), 2);
-	CHECK_EQ(m[0], pure::kPage);
-	CHECK_EQ(m[1], pure::kPage * 4);
+	std::vector<pure::Range> r = pure::default_ram();
+	CHECK(pure::in_ranges(r, 0x08000000, pure::kPage));
+	CHECK(pure::in_ranges(r, 0x0ffff000, pure::kPage));
+	CHECK(!pure::in_ranges(r, 0x0ffff800, pure::kPage));   // runs past the end
+	CHECK(pure::in_ranges(r, 0x5dbff000, pure::kPage));
+	CHECK(!pure::in_ranges(r, 0x48000000, pure::kPage));
+	CHECK(!pure::in_ranges(r, 0x00001000, pure::kPage));    // flash
+	CHECK(!pure::in_ranges(r, 0x08000000, 0));
+	CHECK(!pure::in_ranges({}, 0x08000000, pure::kPage));
 }
 
 void test_iom_words()
@@ -247,7 +244,7 @@ int main()
 	test_unit_image();
 	test_annotate();
 	test_asinfo();
-	test_pages();
+	test_in_ranges();
 	test_iom_words();
 	CHECK_DONE();
 }

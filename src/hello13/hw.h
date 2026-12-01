@@ -12,9 +12,10 @@
  *         lock shared with other processes (devg-NVTS 0x08044c4c), so
  *         paged_read() stops devg-NVTS (SIGSTOP) for the few ms it needs,
  *         puts DSPP back and lets it go on (SIGCONT).
- *  IomPage io-media-nvidia's capture-width page in physical RAM: found by
- *         comparing every RAM page with the file's page, patched through an
- *         uncached mapping and checked through /proc/<pid>/as. revert() is
+ *  IomPage io-media-nvidia's capture-width page in physical RAM: our own
+ *         shared mapping of the file's page, its physical address from
+ *         mem_offset64(NOFD), checked uncached against the file; patched
+ *         through an uncached mapping and checked through /proc/<pid>/as. revert() is
  *         safe to call any time (also from quit's hard path).
  */
 #ifndef HELLO13_HW_H
@@ -98,9 +99,9 @@ void resume_nvts();
 
 class IomPage {
 public:
-	// Reads the page from io-media's file, finds every RAM page equal to it
-	// (*scan_ms: how long), logs them. "" or what failed.
-	std::string find(int iom_pid, unsigned *scan_ms);
+	// Reads the page from io-media's file, finds its physical address
+	// (mem_offset64 of our own shared mapping), checks it. "" or what failed.
+	std::string find(int iom_pid);
 	const std::vector<u64> &matches() const { return matches_; }
 	u64 patched_at() const { return active_ ? active_phys_ : 0; }
 

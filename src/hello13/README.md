@@ -10,7 +10,7 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 |---|---|---|
 | `gpu` | read only: the GPU's media-port registers 0x200400–0x2004ff (BAR0) | what io-media programs for the DSP's capture |
 | `dsp` | read only: the DM642's VP2 registers (BAR1, 0x01cc0000); the memory window at the page devg-NVTS left; then, devg-NVTS paused, the code page, the four decoder words of the 800 patch and the live NTSC / PAL port tables, each compared with `/etc/NvDspCodecs.elf` | can an app read (and so patch) the DSP? which signal does the DSP send? |
-| `page` | read only: every RAM page compared with io-media-nvidia's capture-width page (file offset 0x14a000) | where is io-media's code page in physical RAM? |
+| `page` | read only: the physical address of io-media-nvidia's capture-width page (file offset 0x14a000), from `mem_offset64` of our own mapping of the file; that one page read uncached and compared with the file | where is io-media's code page in physical RAM? |
 | `fps` | a live 720×480 stream at 25, then at 30 frames a second, 30 s each; registers sampled at 12 s | does the DSP keep up at Level 3's maximum (40 500 macroblocks/s)? PAL at 25, NTSC at 30? |
 | `cap800` | io-media's capture width set to 800 in RAM (checked through `/proc`), the 720×480 stream at 30 fps for 25 s, then back to 720 and the stream again | does the media port stop at the line's end (right edge black) or count pixels (slanted)? |
 
@@ -38,8 +38,14 @@ path, and a reboot undoes it in any case.
   tables (data at 0x8096f908 / 0x8096f9a8) copy them to 0x808f3bb0 /
   0x808f3c4c at boot [confirmed in the image]. Their words name the values
   in the register dumps (`= ntsc+0x30`).
-- **io-media's page.** The scan reads RAM through cached 1 MB mappings
-  (`pidin syspage=asinfo`'s `memory/ram` ranges). `cap800` writes each
+- **io-media's page.** hello13 maps the file's page `MAP_SHARED` itself;
+  procnto keeps one copy of a file's code for every process, so
+  `mem_offset64(addr, NOFD, ...)` gives the physical page io-media runs
+  from [inferred] (`posix_mem_offset64` gives only the file offset). The
+  address must lie in a `memory/ram` range of `pidin syspage=asinfo`, and
+  the page, read uncached, must equal the file. Scanning all RAM instead
+  (cached 1 MB `mmap_device_memory` mappings from 0x08000000) froze the
+  unit, which then rebooted [confirmed]. `cap800` writes each
   match through an uncached mapping, reads 256 KB to push the old line
   out of the operand cache, and keeps the copy that `/proc/<pid>/as`
   reads back as 800; any other copy is put back at once.
@@ -78,5 +84,11 @@ moment: `idle`, `dsp_idle`, `fps25`, `fps30`, `cap800`, `cap720`),
 
 ## State
 
-Built and host-tested (`tests/test_hello13.cpp`, including the unit's own
-DSP image); not yet run on the car.
+- `dsp` works on the car [confirmed]: the window and the paged reads
+  match the image, devg-NVTS is stopped for under 1 ms, and the decoder
+  words and both port tables in the running DSP are as in the image.
+- `gpu` found no GPU: its device-id list missed NvElfLoader's 0x181–0x18a.
+  Fixed (the full list from 0x08046f6c), not yet confirmed on the car.
+- `page` froze the unit with the RAM scan. Replaced by the
+  `mem_offset64` lookup, not yet confirmed on the car. `fps` and `cap800`
+  have not run yet.

@@ -158,7 +158,7 @@ run time, and both binaries resist that [confirmed unless marked]:
 | Target | Tried / known | Result |
 |---|---|---|
 | io-media, in place via `/proc/<pid>/as` | `pwrite` to the width words | `ESRVRFAULT`: procnto never makes a private copy of a read-only page |
-| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | the page can be found by comparing every RAM page with the file's page 0x14a000 (all three width words are in it) and written through `mmap_device_memory`; built in hello13 `page` / `cap800`, not yet run on the car |
+| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | reading all RAM through cached `mmap_device_memory` mappings, to find the page, freezes the unit, which reboots [confirmed]. `mem_offset64(addr, NOFD, ...)` of an own `MAP_SHARED` mapping of the file's page 0x14a000 should name the same physical page [inferred], which `mmap_device_memory` can then write; built in hello13 `page` / `cap800`, not yet confirmed on the car |
 | A second, patched io-media beside the original | own `mountpoint`, `-B`, same env | dies at start: `Failed to open m_pNvmZlibEncoder` (8000000B), SIGSEGV; the DSP side serves one io-media |
 | A patched io-media instead of the original | slay the original, start a copy from the card | not tried; srv-starter won't restart either one (`IGNORE_ALL`, `MaxProcessRestarts 0`), but io-display and mmelauncher keep dead connections, so the HMI's media likely stays broken until reboot [inferred] |
 | DSP image | NvElfLoader loads it once at boot, before anything on the SD card runs, so a path link can't redirect it [inferred] | no reload command known. Words can be written into the running DSP's memory over PCI instead (§3.4) [inferred]. Whether NvElfLoader checks the image is unknown |
@@ -193,12 +193,21 @@ From NvElfLoader and devg-NVTS [confirmed in the binaries]:
   with no paging at all.
 - **The physical RAM** is 0x08000000–0x0fffffff, 0x40000000–0x47ffffff and
   0x50000000–0x5dbfffff (`pidin syspage=asinfo` on the car).
+- **An app can read the running DSP's memory** [confirmed, hello13 `dsp`]:
+  the window, and pages reached by switching DSPP with devg-NVTS stopped
+  (under 1 ms), match `/etc/NvDspCodecs.elf`. The decoder words of §3.1
+  change 2 (maxWidth 720, maxHeight 576, the 46-macroblock SPS limit,
+  output pitch 720) and both port tables at 0x808f3bb0 / 0x808f3c4c are
+  as in the image. With no video playing, VP2 shows only +0x1e8 / +0x1ec
+  = 0x0fff0001.
+- **The GPU's device ids** in NvElfLoader's list (0x08046f6c) are 10de:
+  0170–0173, 0178, 017a, 017c, 0180–0183, 0186, 0187 and 018a. The unit's
+  GPU is none of 0170–0180 [confirmed: hello13 `gpu` failed to attach].
 
 What this gives, still to be confirmed on the car (hello13):
 
 - the running video port's frame and picture sizes, read from VP2's
   registers: PAL or NTSC, and which register an 800 patch must change;
-- the decoder words of §3.1 change 2, read in the running DSP;
 - io-media's capture width changed in RAM, so question 1 of §3.2 can be
   asked with no second io-media and no reboot.
 

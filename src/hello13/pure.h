@@ -98,8 +98,8 @@ std::vector<Range> default_ram();
 
 constexpr usize kPage = 4096;
 
-// Offsets (page aligned) in buf where all kPage bytes equal page.
-std::vector<usize> find_page(const u8 *buf, usize n, const u8 *page);
+// [a, a + n) lies inside one of the ranges.
+bool in_ranges(const std::vector<Range> &ranges, u64 a, u64 n);
 
 // ---- io-media-nvidia's capture width (docs/phone-mirroring.md 7.14, step 5) ----
 //
