@@ -107,7 +107,7 @@ Details and the NTSC table fields: phone-mirroring.md §7.14.
 | # | Where | Change | State |
 |---|---|---|---|
 | 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | fields located [confirmed]; words not written yet |
-| 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | words checked against the unit's image [confirmed]; `algAlloc` run in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
+| 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | words checked against the unit's image and read in the running DSP over PCI, unchanged [confirmed]; `algAlloc` run in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
 | 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | bytes checked [confirmed] |
 | 4 | io-media, capture width | file offsets 0x14a190, 0x14a26e, 0x14ad20 `d0 02` → `20 03` | bytes checked [confirmed] |
 
@@ -161,7 +161,7 @@ run time, and both binaries resist that [confirmed unless marked]:
 | io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | reading all RAM through cached `mmap_device_memory` mappings, to find the page, freezes the unit, which reboots [confirmed]. `mem_offset64(addr, NOFD, ...)` of an own `MAP_SHARED` mapping of the file's page 0x14a000 should name the same physical page [inferred], which `mmap_device_memory` can then write; built in hello13 `page` / `cap800`, not yet confirmed on the car |
 | A second, patched io-media beside the original | own `mountpoint`, `-B`, same env | dies at start: `Failed to open m_pNvmZlibEncoder` (8000000B), SIGSEGV; the DSP side serves one io-media |
 | A patched io-media instead of the original | slay the original, start a copy from the card | not tried; srv-starter won't restart either one (`IGNORE_ALL`, `MaxProcessRestarts 0`), but io-display and mmelauncher keep dead connections, so the HMI's media likely stays broken until reboot [inferred] |
-| DSP image | NvElfLoader loads it once at boot, before anything on the SD card runs, so a path link can't redirect it [inferred] | no reload command known. Words can be written into the running DSP's memory over PCI instead (§3.4) [inferred]. Whether NvElfLoader checks the image is unknown |
+| DSP image | NvElfLoader loads it once at boot, before anything on the SD card runs, so a path link can't redirect it [inferred] | no reload command known. An app can read the running DSP's memory over PCI (§3.4) [confirmed]; writing it the same way is [inferred]. Whether NvElfLoader checks the image is unknown |
 
 Without the RAM routes, a full 800×480 session would mean: slay the HMI's
 io-media, reload the DSP with a patched image, run a patched io-media from
@@ -177,15 +177,16 @@ From NvElfLoader and devg-NVTS [confirmed in the binaries]:
   `pci_attach_device` (flags `0xfd0021`: shared, search by vendor and
   device) and maps `CpuBaseAddress[0]` (a 4 MB window into DSP memory)
   and `CpuBaseAddress[1]` (the DSP's registers, 0x01800000–0x01ffffff)
-  with `mmap_device_memory` (0x08044ad4). It finds the GPU as 10de:0170–
-  0180 the same way (0x0804540c).
+  with `mmap_device_memory` (0x08044ad4). It finds the GPU the same way
+  (0x0804540c), from a list of device ids (below).
 - **The page register DSPP** is at BAR1 + 0x41fff8. Each access writes
   `(addr >> 22) & 0x3ff` there, then reads or writes `addr & 0x3fffff` in
   the window (NvElfLoader 0x0804339c, devg-NVTS 0x08044c4c).
 - **devg-NVTS has no lock shared with other processes** around DSPP: its
   lock is a semaphore of its own (0x0804b5c8), and the shared `/dm642sem`
   only signals. Another process that moves DSPP must stop devg-NVTS
-  (`SIGSTOP`) for that time and put DSPP back before it resumes.
+  (`SIGSTOP`) for that time and put DSPP back before it resumes. Doing so
+  for a few reads holds devg-NVTS under 1 ms [confirmed, hello13 `dsp`].
 - **The video port's tables** (NTSC and PAL, §2) are `.cinit` data: at
   boot they are copied to 0x808f3bb0 and 0x808f3c4c, the addresses their
   record headers name. VP2's register base 0x01cc0000 is in the DSP code
@@ -279,8 +280,8 @@ receiver's catch-up logic already handles the latter.
    the DSP keeps up at Level 3's maximum and whether the result looks
    good enough that 800 isn't worth it.
 2. **hello13** (src/hello13/README.md): the GPU's media-port registers,
-   the DSP's VP2 registers and memory, io-media's page in RAM, 720×480 at
-   25 and 30 fps, and the media-port probe (capture 800 in RAM, today's
-   720 signal, put back afterwards).
+   io-media's page in RAM, 720×480 at 25 and 30 fps, VP2 while streaming,
+   and the media-port probe (capture 800 in RAM, today's 720 signal, put
+   back afterwards). Reading the DSP's memory is done (§3.4).
 3. If the port captures 800: patch the DSP's port table and decoder in
    RAM (§3.1 changes 1–2, §3.4) and test 800×480 at 30 fps end to end.
