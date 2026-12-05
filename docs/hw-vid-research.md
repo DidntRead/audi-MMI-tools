@@ -92,6 +92,13 @@ The DSP has **no scaler** anywhere: the decoder writes straight into the
 video-port frame, the port's own scaler is off, and the only re-pitch
 function (`NvMixer_Video.c`, 0x8086073c) is dead code [confirmed].
 
+VideoStart (0x8085fd3c) rebuilds the video port on every stream: it
+deletes the last channel and creates `/VP2DISPLAY` again (0x8081f2a4)
+from the NTSC or PAL table, so a changed table takes effect at the next
+stream. It then clears the six frames of the mixer's pool with the pool
+pitch (0x80860324 / 0x80860330) × 480 or 576 lines [confirmed in the
+code].
+
 Video-port standard choice (VideoStart, 0x8085fd3c): **24 or 30 fps →
 NTSC, 25 fps → PAL** [confirmed in code and on the car: the GPU's media
 port is set for 488 lines at 30 fps and 576 lines at 25 fps, §3.4]. A
@@ -110,7 +117,7 @@ Details and the NTSC table fields: phone-mirroring.md §7.14.
 | 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | fields located [confirmed]; words not written yet |
 | 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | words checked against the unit's image and read in the running DSP over PCI, unchanged [confirmed]; `algAlloc` run in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
 | 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | bytes checked [confirmed] |
-| 4 | io-media, capture width | the running renderer's literal, file offset 0x139d86 `d0 02` → `20 03` (§3.5) | byte checked [confirmed]; changing it in RAM after io-media started has no effect [inferred, §3.5] |
+| 4 | io-media, capture width | the capture config's size +0x34 (heap) and the literal 0x14a26e it is copied from on a standard change; at io-media's start, 0x139d86 (§3.5) | bytes checked [confirmed]; in RAM through a PAL→NTSC restart: built in hello13 `cap800`, not yet run |
 
 The stream must be **30 fps** (or 24) so the NTSC table is used, with
 `avc1` saying 800×480. 800×480 is 1500 macroblocks, under the decoder's
@@ -254,10 +261,22 @@ io-media-nvidia makes its capture renderer once, as a process-wide object
 
 srv-starter starts io-media with `NMSDK_DSP_PD=1` ("PartialDecode",
 mmi3g-srv-starter.cfg), so **the unit runs the 0x08179840 renderer**
-[confirmed in the config]. Because the object is made once, a width
-changed in the code after io-media started likely never reaches it
-[inferred]. The value then has to be changed in the object itself, in
-io-media's writable heap (`/proc/<pid>/as`), or before io-media starts.
+[confirmed in the config].
+
+The renderer keeps its capture configs at +0x614, 0x5c bytes each, and
++0x728 points at the one in use. In a config, +0x08 is the TV standard,
++0x18 / +0x1c the capture rectangle and +0x34 / +0x38 the capture size
+[confirmed in the binary: 0x0818a100, 0x0818a1c0, 0x08182220]. The capture
+start (0x08181f00 → 0x0817f240) makes six capture surfaces of +0x34 ×
++0x38. io-media's source/standard handler 0x081822e0 copies the width
+literal (0x14a26e) into config 0 through 0x0818a1c0 and restarts the
+capture **only when something changed**, e.g. the TV standard [confirmed
+in the binary]. So a 30 fps stream after a 30 fps stream reuses the old
+surfaces; this is why patching the code page between two NTSC streams
+changed nothing. A PAL stream (25 fps) in between makes the next NTSC
+stream restart the capture from the config [inferred]. The config is in
+io-media's heap, writable through `/proc/<pid>/as` [inferred; hello13
+`cap800`, not yet run].
 
 ---
 

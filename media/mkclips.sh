@@ -93,6 +93,13 @@ drawtext=fontfile=$FONT:text='%{n}':x=(w-tw)/2:y=(h-th)/2:fontsize=h/4:fontcolor
 ff -f lavfi -i "$C13_VF" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
   -preset veryfast -b:v 1800k -maxrate 1800k -bufsize 480k -g 30 -keyint_min 30 -sc_threshold 0 \
   -bf 0 -refs 1 -an -f h264 "$OUT/c13_h264_480.h264"
+# The same at 800x480 for hello13 full800 (1500 macroblocks, 45 000 a second
+# at 30 fps). level_idc stays 30: the DSP's decoder is created for Level 3.
+C13W_VF="${C13_VF//720x480:rate/800x480:rate}"
+C13W_VF="${C13W_VF//c13 720x480 edges/c13 800x480 edges}"
+ff -f lavfi -i "$C13W_VF" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
+  -preset veryfast -b:v 2000k -maxrate 2000k -bufsize 530k -g 30 -keyint_min 30 -sc_threshold 0 \
+  -bf 0 -refs 1 -an -f h264 "$OUT/c13_h264_800.h264"
 
 # v1-v4: hello9's sound tests. Each second starts with a white flash (3
 # frames) and a 1 kHz beep (120 ms, -12 dBFS), so a film shows whether

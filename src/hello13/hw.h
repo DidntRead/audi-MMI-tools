@@ -12,11 +12,15 @@
  *         lock shared with other processes (devg-NVTS 0x08044c4c), so
  *         paged_read() stops devg-NVTS (SIGSTOP) for the few ms it needs,
  *         puts DSPP back and lets it go on (SIGCONT).
- *  IomPage io-media-nvidia's capture-width page in physical RAM: our own
+ *         paged_write() changes words the same way, each checked before
+ *         and read back after.
+ *  IomPage one page of io-media-nvidia's code in physical RAM: our own
  *         shared mapping of the file's page, its physical address from
  *         mem_offset64(NOFD), checked uncached against the file; patched
- *         through an uncached mapping and checked through /proc/<pid>/as. revert() is
- *         safe to call any time (also from quit's hard path).
+ *         through an uncached mapping and checked through /proc/<pid>/as.
+ *         revert() is safe to call any time (also from quit's hard path).
+ *  IomMem io-media's own (writable) memory through /proc/<pid>/as: the
+ *         capture object's sizes.
  */
 #ifndef HELLO13_HW_H
 #define HELLO13_HW_H
@@ -78,6 +82,12 @@ public:
 	// put back before devg-NVTS goes on. *held_us: how long it was stopped.
 	std::string paged_read(int nvts_pid, std::vector<DspReq> &reqs, unsigned *held_us);
 
+	// Each patch: the word must hold old_v or new_v (else nothing at all is
+	// written), then new_v is written (old_v if back) and read back.
+	// devg-NVTS stopped as in paged_read. "" or what failed.
+	std::string paged_write(int nvts_pid, const std::vector<pure::WordPatch> &patches, bool back,
+	                        unsigned *held_us);
+
 	// devg-NVTS is stopped right now (only inside paged_read); for cleanup
 	static std::atomic<int> stopped_pid;
 
@@ -99,32 +109,40 @@ void resume_nvts();
 
 class IomPage {
 public:
+	explicit IomPage(const pure::IomWords &w) : w_(w) {}
+	const pure::IomWords &words() const { return w_; }
+
 	// Reads the page from io-media's file, finds its physical address
 	// (mem_offset64 of our own shared mapping), checks it. "" or what failed.
 	std::string find(int iom_pid);
 	const std::vector<u64> &matches() const { return matches_; }
 	u64 patched_at() const { return active_ ? active_phys_ : 0; }
 
-	// The three words through /proc/<pid>/as.
+	// The words through /proc/<pid>/as.
 	std::string read_live(u16 out[3]) const;
 
 	// Write v into each match in turn until /proc/<pid>/as shows v; other
 	// matches are put back at once. "" or what failed.
 	std::string set(u16 v);
-	// Back to 720 where set() wrote. Safe to repeat; logs.
+	// Back to the file's value where set() wrote. Safe to repeat; logs.
 	std::string revert();
-
-	// for quit's cleanup (any thread)
-	static IomPage *active_page;
+	bool active() const { return active_; }
 
 private:
 	std::string write_phys(u64 phys, u16 v);
+	bool live_is(u16 v) const;
+	const pure::IomWords &w_;
 	int pid_ = -1;
 	std::vector<u8> page_;
 	std::vector<u64> matches_;
 	u64 active_phys_ = 0;                 // physical address patched (when active_)
 	std::atomic<bool> active_{false};
 };
+
+// ---- io-media's writable memory ----
+
+std::string iom_read32(int pid, u32 addr, u32 *v);
+std::string iom_write32(int pid, u32 addr, u32 v);
 
 } // namespace hw
 

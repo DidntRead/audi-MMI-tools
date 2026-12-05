@@ -101,20 +101,74 @@ constexpr usize kPage = 4096;
 // [a, a + n) lies inside one of the ranges.
 bool in_ranges(const std::vector<Range> &ranges, u64 a, u64 n);
 
-// ---- io-media-nvidia's capture width (docs/phone-mirroring.md 7.14, step 5) ----
+// ---- io-media-nvidia's code words (docs/hw-vid-research.md 3.5) ----
 //
-// Three 16-bit constant-pool words, all in the text page at file offset
-// 0x14a000 (runtime 0x0818a000: text starts at file offset 0 = 0x08040000).
-constexpr u32 kIomPageFileOff = 0x14a000;
-constexpr u32 kIomPageVaddr = 0x0818a000;
-constexpr u32 kIomWordOff[3] = {0x190, 0x26e, 0xd20};
+// 16-bit constant-pool words in io-media's text (file offset 0 = runtime
+// 0x08040000). One IomWords set = the words of one 4 KB page.
+constexpr u32 kIomTextVaddr = 0x08040000;
 
-// The three words of a page, little endian.
-void iom_words(const u8 *page, u16 out[3]);
-// All three hold `want`?
-bool iom_words_are(const u8 *page, u16 want);
-// Set all three to v.
-void iom_set_words(u8 *page, u16 v);
+struct IomWords {
+	const char *what;
+	u32 page_off;          // file offset of the page
+	u32 offs[3];           // word offsets in the page
+	u32 n;                 // words used
+	u16 orig;              // what each holds in the file
+	u32 vaddr(u32 i) const { return kIomTextVaddr + page_off + offs[i]; }
+};
+
+// 0x0818a100 / 0x0818a1c0 / (unreferenced) 0x0818a800: the capture width
+// the renderer copies into its capture object when the TV standard changes
+// (0x081822e0 -> 0x0818a1c0).
+constexpr IomWords kIomCapWidth = {"capture width", 0x14a000, {0x190, 0x26e, 0xd20}, 3, 720};
+// FUN_080d1760, the DSP video configure: width > 720 refused.
+constexpr IomWords kIomSizeCheck = {"size check", 0x91000, {0x8ea, 0, 0}, 1, 720};
+
+// The words of a page, little endian (n of them).
+void iom_words(const IomWords &w, const u8 *page, u16 out[3]);
+// All n hold `want`?
+bool iom_words_are(const IomWords &w, const u8 *page, u16 want);
+// Set all n to v.
+void iom_set_words(const IomWords &w, u8 *page, u16 v);
+
+// ---- io-media's capture object (0x08179840's renderer, NMSDK_DSP_PD=1) ----
+//
+// The renderer is made once; its pointer sits at 0x08363644. Its capture
+// configs are 0x5c bytes each from +0x614; +0x728 points at the one in use.
+// In a config: +0x08 TV standard (1 = PAL), +0x18 / +0x1c the capture
+// rectangle's width / height, +0x34 / +0x38 the capture size (0x0818a100,
+// 0x0818a1c0). The capture surfaces are made from +0x34 x +0x38 when the
+// capture starts (0x0817f240).
+constexpr u32 kRendererPtr = 0x08363644;
+constexpr u32 kRendCapCur = 0x728, kRendCap0 = 0x614, kCapStride = 0x5c;
+constexpr u32 kCapStd = 0x08, kCapRectW = 0x18, kCapRectH = 0x1c, kCapW = 0x34, kCapH = 0x38;
+
+// cur is one of the renderer's configs (r + 0x614 + k * 0x5c, k < 4) and
+// its sizes look like a capture (w 720 or 800, h 480 or 576)?
+bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h);
+
+// ---- the DSP: 800 wide (docs/phone-mirroring.md 7.14) ----
+
+// C64x MVK: 16-bit constant in bits 7..22, bits 2..6 = 01010.
+bool is_mvk(u32 w);
+u16 mvk_get(u32 w);
+u32 mvk_set(u32 w, u16 v);
+
+struct WordPatch {
+	u32 addr;          // DSP address
+	u32 old_v, new_v;
+	std::string what;
+};
+
+// The decoder's four words and the frame pool's pitch (two MVKs), from the
+// image, each checked: "" or what doesn't match.
+std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord> &recs,
+                        std::vector<WordPatch> &out);
+
+// The NTSC port table as the DSP holds it (live words from dest), turned
+// 800 wide: picture width per field, h-blank start, the 720 / 360 / 736
+// x positions, h-sync 736..800 -> 816..856, threshold 90 -> 100. Each old
+// word checked: "" or what doesn't match.
+std::string ntsc800(const std::vector<u32> &live, u32 dest, std::vector<WordPatch> &out);
 
 } // namespace pure
 

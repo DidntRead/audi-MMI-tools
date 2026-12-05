@@ -191,7 +191,7 @@ std::string Dm642::open()
 	if (vp2_ == nullptr)
 		return errstr("mmap_device_memory BAR1 (VP2)");
 	win_size_ = d.size[0] < kWindow ? d.size[0] : kWindow;
-	win_ = (volatile u8 *)map_phys(bar0, win_size_, PROT_READ | PROT_NOCACHE);
+	win_ = (volatile u8 *)map_phys(bar0, win_size_, PROT_READ | PROT_WRITE | PROT_NOCACHE);
 	if (win_ == nullptr)
 		return errstr("mmap_device_memory BAR0");
 	log_msg("dsp: BAR0 window 0x%08llx (0x%x bytes), BAR1 0x%08llx; DSPP now 0x%03x",
@@ -270,6 +270,62 @@ std::string Dm642::paged_read(int nvts_pid, std::vector<DspReq> &reqs, unsigned 
 	return "";
 }
 
+std::string Dm642::paged_write(int nvts_pid, const std::vector<pure::WordPatch> &patches, bool back,
+                               unsigned *held_us)
+{
+	if (regs_ == nullptr || win_ == nullptr)
+		return "not open";
+	for (const pure::WordPatch &p : patches)
+		if ((p.addr & 3) != 0 || (p.addr & (kWindow - 1)) + 4 > win_size_)
+			return "a word outside the window";
+	if (nvts_pid <= 0)
+		return "no devg-NVTS pid";
+	volatile u32 &dspp_reg = regs_[(kDsppOff & 0xfff) / 4];
+	auto word = [&](u32 addr) -> volatile u32 & {
+		dspp_reg = (addr >> 22) & 0x3ff;
+		u32 rb = dspp_reg;   // read back: the posted write is done
+		(void)rb;
+		return *(volatile u32 *)(win_ + (addr & (kWindow - 1)));
+	};
+	stopped_pid = nvts_pid;
+	if (kill(nvts_pid, SIGSTOP) != 0) {
+		stopped_pid = -1;
+		return errstr("SIGSTOP devg-NVTS");
+	}
+	unsigned t0 = log_us();
+	u32 saved = dspp_reg;
+	std::string err;
+	for (const pure::WordPatch &p : patches) {   // check all first: all or nothing
+		u32 v = word(p.addr);
+		if (v != p.old_v && v != p.new_v) {
+			char b[160];
+			std::snprintf(b, sizeof(b), "0x%08x %s holds 0x%08x (want 0x%08x or 0x%08x)", p.addr,
+			              p.what.c_str(), v, p.old_v, p.new_v);
+			err = b;
+			break;
+		}
+	}
+	unsigned bad = 0;
+	if (err.empty())
+		for (const pure::WordPatch &p : patches) {
+			u32 want = back ? p.old_v : p.new_v;
+			volatile u32 &w = word(p.addr);
+			w = want;
+			bad += w != want;
+		}
+	dspp_reg = saved;
+	u32 dspp_back = dspp_reg;
+	unsigned held = log_us() - t0;
+	resume_nvts();
+	if (held_us != nullptr)
+		*held_us = held;
+	if (err.empty() && bad != 0)
+		err = std::to_string(bad) + " word(s) did not read back";
+	if (err.empty() && dspp_back != saved)
+		err = "DSPP did not go back";
+	return err;
+}
+
 void resume_nvts()
 {
 	int p = Dm642::stopped_pid.exchange(-1);
@@ -279,8 +335,6 @@ void resume_nvts()
 
 // ---- IomPage ----
 
-IomPage *IomPage::active_page = nullptr;
-
 std::string IomPage::find(int iom_pid)
 {
 	pid_ = iom_pid;
@@ -289,14 +343,15 @@ std::string IomPage::find(int iom_pid)
 	int fd = ::open(kIomFile, O_RDONLY);
 	if (fd < 0)
 		return errstr(kIomFile);
-	isize got = pread(fd, page_.data(), pure::kPage, pure::kIomPageFileOff);
+	isize got = pread(fd, page_.data(), pure::kPage, w_.page_off);
 	if (got != (isize)pure::kPage) {
 		::close(fd);
 		return "short read of io-media's page";
 	}
-	if (!pure::iom_words_are(page_.data(), 720)) {
+	if (!pure::iom_words_are(w_, page_.data(), w_.orig)) {
 		::close(fd);
-		return "io-media's file doesn't hold 720 at the three words";
+		return std::string("io-media's file doesn't hold ") + std::to_string(w_.orig) + " at the " +
+		       w_.what + " word(s)";
 	}
 
 	// Our own shared mapping of the file's page: procnto keeps one copy of
@@ -304,7 +359,7 @@ std::string IomPage::find(int iom_pid)
 	// io-media's. mem_offset64 with NOFD gives the physical address
 	// (posix_mem_offset64 gives the file offset). No RAM scan: a cached
 	// read of all RAM froze the unit.
-	void *m = mmap(nullptr, pure::kPage, PROT_READ, MAP_SHARED, fd, pure::kIomPageFileOff);
+	void *m = mmap(nullptr, pure::kPage, PROT_READ, MAP_SHARED, fd, w_.page_off);
 	::close(fd);
 	if (m == MAP_FAILED)
 		return errstr("mmap io-media's page");
@@ -315,7 +370,8 @@ std::string IomPage::find(int iom_pid)
 	int e = errno;
 	bool same_file = std::memcmp(m, page_.data(), pure::kPage) == 0;
 	munmap(m, pure::kPage);
-	log_msg("page: mem_offset64 rc=%d (%s) phys 0x%08llx contig %u; mapping %s the file", rc,
+	log_msg("page 0x%x (%s): mem_offset64 rc=%d (%s) phys 0x%08llx contig %u; mapping %s the file",
+	        w_.page_off, w_.what, rc,
 	        rc == 0 ? "ok" : std::strerror(e), (unsigned long long)phys, (unsigned)contig,
 	        same_file ? "equals" : "DIFFERS FROM");
 	if (rc != 0)
@@ -345,7 +401,7 @@ std::string IomPage::find(int iom_pid)
 		return errstr("mmap_device_memory page");
 	bool same = std::memcmp(p, page_.data(), pure::kPage) == 0;
 	munmap_device_memory((void *)p, pure::kPage);
-	log_msg("page: 0x%08llx uncached %s io-media's file page", (unsigned long long)phys,
+	log_msg("page 0x%x: 0x%08llx uncached %s io-media's file page", w_.page_off, (unsigned long long)phys,
 	        same ? "equals" : "DIFFERS FROM");
 	if (!same)
 		return "the physical page differs from the file";
@@ -361,9 +417,11 @@ std::string IomPage::read_live(u16 out[3]) const
 	if (fd < 0)
 		return errstr(path);
 	std::string err;
-	for (int i = 0; i < 3 && err.empty(); i++) {
-		u8 b[2];
-		if (pread(fd, b, 2, (off_t)(pure::kIomPageVaddr + pure::kIomWordOff[i])) != 2)
+	for (u32 i = 0; i < 3; i++)
+		out[i] = 0;
+	for (u32 i = 0; i < w_.n && err.empty(); i++) {
+		u8 b[2] = {};
+		if (pread(fd, b, 2, (off_t)w_.vaddr(i)) != 2)
 			err = errstr("read /proc");
 		out[i] = (u16)(b[0] | (b[1] << 8));
 	}
@@ -377,17 +435,17 @@ std::string IomPage::write_phys(u64 phys, u16 v)
 	if (p == nullptr)
 		return errstr("mmap_device_memory page");
 	u16 before[3];
-	pure::iom_words(p, before);
+	pure::iom_words(w_, p, before);
 	bool ours = true;
-	for (u16 w : before)
-		ours = ours && (w == 720 || w == 800);
+	for (u32 i = 0; i < w_.n; i++)
+		ours = ours && (before[i] == w_.orig || before[i] == 800);
 	if (!ours) {
 		munmap_device_memory(p, pure::kPage);
 		return "the page changed since the scan";
 	}
-	for (u32 off : pure::kIomWordOff)
-		*(volatile u16 *)(p + off) = v;
-	bool ok = pure::iom_words_are(p, v);
+	for (u32 i = 0; i < w_.n; i++)
+		*(volatile u16 *)(p + w_.offs[i]) = v;
+	bool ok = pure::iom_words_are(w_, p, v);
 	munmap_device_memory(p, pure::kPage);
 	thrash_cache();
 	return ok ? "" : "the write did not stick";
@@ -399,17 +457,16 @@ std::string IomPage::set(u16 v)
 		std::string err = write_phys(m, v);
 		u16 live[3] = {};
 		std::string rerr = err.empty() ? read_live(live) : "";
-		log_msg("patch: 0x%08llx -> %u: %s; io-media now reads %u %u %u%s%s", (unsigned long long)m, v,
-		        err.empty() ? "written" : err.c_str(), live[0], live[1], live[2],
-		        rerr.empty() ? "" : " ", rerr.c_str());
-		if (err.empty() && live[0] == v && live[1] == v && live[2] == v) {
+		log_msg("patch %s: 0x%08llx -> %u: %s; io-media now reads %u %u %u%s%s", w_.what,
+		        (unsigned long long)m, v, err.empty() ? "written" : err.c_str(), live[0], live[1],
+		        live[2], rerr.empty() ? "" : " ", rerr.c_str());
+		if (err.empty() && rerr.empty() && live_is(v)) {
 			active_phys_ = m;
 			active_ = true;
-			active_page = this;
 			return "";
 		}
 		if (err.empty())
-			write_phys(m, 720);   // not io-media's copy: put it back at once
+			write_phys(m, w_.orig);   // not io-media's copy: put it back at once
 	}
 	return "no RAM copy changed what io-media reads";
 }
@@ -418,16 +475,70 @@ std::string IomPage::revert()
 {
 	if (!active_.exchange(false))
 		return "";
-	std::string err = write_phys(active_phys_, 720);
+	std::string err = write_phys(active_phys_, w_.orig);
 	u16 live[3] = {};
 	std::string rerr = read_live(live);
-	log_msg("patch: back to 720 at 0x%08llx: %s; io-media reads %u %u %u%s%s",
+	log_msg("patch %s: back to %u at 0x%08llx: %s; io-media reads %u %u %u%s%s", w_.what, w_.orig,
 	        (unsigned long long)active_phys_, err.empty() ? "ok" : err.c_str(), live[0], live[1],
 	        live[2], rerr.empty() ? "" : " ", rerr.c_str());
-	if (err.empty() && !(live[0] == 720 && live[1] == 720 && live[2] == 720))
-		err = "io-media still reads another width";
+	if (err.empty() && !live_is(w_.orig))
+		err = "io-media still reads another value";
 	if (!err.empty())
 		active_ = true;   // still patched: cleanup tries again
+	return err;
+}
+
+bool IomPage::live_is(u16 v) const
+{
+	u16 live[3] = {};
+	if (!read_live(live).empty())
+		return false;
+	for (u32 i = 0; i < w_.n; i++)
+		if (live[i] != v)
+			return false;
+	return true;
+}
+
+// ---- io-media's writable memory ----
+
+std::string iom_read32(int pid, u32 addr, u32 *v)
+{
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/%d/as", pid);
+	int fd = ::open(path, O_RDONLY);
+	if (fd < 0)
+		return errstr(path);
+	u8 b[4] = {};
+	isize n = pread(fd, b, 4, (off_t)addr);
+	int e = errno;
+	::close(fd);
+	if (n != 4) {
+		errno = e;
+		return errstr("read /proc as");
+	}
+	*v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+	return "";
+}
+
+std::string iom_write32(int pid, u32 addr, u32 v)
+{
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/%d/as", pid);
+	int fd = ::open(path, O_RDWR);
+	if (fd < 0)
+		return errstr(path);
+	u8 b[4] = {(u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
+	isize n = pwrite(fd, b, 4, (off_t)addr);
+	int e = errno;
+	::close(fd);
+	if (n != 4) {
+		errno = e;
+		return errstr("write /proc as");
+	}
+	u32 back = 0;
+	std::string err = iom_read32(pid, addr, &back);
+	if (err.empty() && back != v)
+		err = "did not read back";
 	return err;
 }
 

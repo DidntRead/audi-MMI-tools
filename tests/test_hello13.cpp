@@ -157,6 +157,48 @@ void test_unit_image()
 		u32 v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
 		CHECK_EQ(v, wv[1]);
 	}
+
+	// the 800 patch, built from the image
+	std::vector<pure::WordPatch> code;
+	err = pure::dsp800_code(elf, recs, code);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(code.size(), 6);
+	CHECK_EQ(code[0].new_v, 0x0201902a);   // maxWidth 800 (docs/phone-mirroring.md 7.14)
+	CHECK_EQ(code[1].new_v, 0x0200f02a);   // maxHeight 480
+	CHECK_EQ(code[2].new_v, 0x030019a8);   // 51 macroblocks
+	CHECK_EQ(code[3].new_v, 0x00000320);   // pitch 800
+	CHECK_EQ(code[4].old_v, 0x0201682a);   // pool pitch 720 ...
+	CHECK_EQ(pure::mvk_get(code[4].new_v), 800);
+	CHECK_EQ(pure::mvk_get(code[5].old_v), 360);
+	CHECK_EQ(pure::mvk_get(code[5].new_v), 400);
+	for (const pure::WordPatch &p : code)   // in an MVK only the constant changes
+		if (pure::is_mvk(p.old_v))
+			CHECK_EQ(p.old_v & ~(0xffffu << 7), p.new_v & ~(0xffffu << 7));
+
+	// the live NTSC table = the cinit data (as the car's dsp test read it)
+	std::vector<u32> live(ntsc.size / 4);
+	std::memcpy(live.data(), ntsc.data.data(), ntsc.size);
+	std::vector<pure::WordPatch> tab;
+	err = pure::ntsc800(live, ntsc.dest, tab);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(tab.size(), 13);
+	CHECK_EQ(tab[0].addr, 0x808f3be0);
+	CHECK_EQ(tab[0].old_v, 0x00f002d0);
+	CHECK_EQ(tab[0].new_v, 0x00f00320);
+	CHECK_EQ(tab[9].new_v, 0x03580330);    // h-sync 816..856
+	CHECK_EQ(tab[12].addr, 0x808f3bb0 + 0x7c);
+	CHECK_EQ(tab[12].new_v, 100);
+	// already patched: accepted (a second run after a crash)
+	for (const pure::WordPatch &p : tab)
+		live[(p.addr - ntsc.dest) / 4] = p.new_v;
+	tab.clear();
+	err = pure::ntsc800(live, ntsc.dest, tab);
+	CHECK_STR(err.c_str(), "");
+	// the PAL table is not the NTSC one
+	std::vector<u32> pal_live(pal.size / 4);
+	std::memcpy(pal_live.data(), pal.data.data(), pal.size);
+	tab.clear();
+	CHECK(!pure::ntsc800(pal_live, pal.dest, tab).empty());
 }
 
 void test_annotate()
@@ -218,21 +260,68 @@ void test_in_ranges()
 
 void test_iom_words()
 {
+	const pure::IomWords &w = pure::kIomCapWidth;
 	std::vector<u8> page(pure::kPage, 0xaa);
-	pure::iom_set_words(page.data(), 720);
-	CHECK(pure::iom_words_are(page.data(), 720));
+	pure::iom_set_words(w, page.data(), 720);
+	CHECK(pure::iom_words_are(w, page.data(), 720));
 	CHECK_EQ(page[0x190], 0xd0);
 	CHECK_EQ(page[0x191], 0x02);
 	CHECK_EQ(page[0x26e], 0xd0);
 	CHECK_EQ(page[0xd21], 0x02);
-	pure::iom_set_words(page.data(), 800);
+	pure::iom_set_words(w, page.data(), 800);
 	CHECK_EQ(page[0xd20], 0x20);
 	CHECK_EQ(page[0xd21], 0x03);
-	CHECK(pure::iom_words_are(page.data(), 800));
+	CHECK(pure::iom_words_are(w, page.data(), 800));
 	CHECK_EQ(page[0x192], 0xaa);               // neighbours untouched
 	page[0x26e] = 0;
-	CHECK(!pure::iom_words_are(page.data(), 800));
-	CHECK_EQ(pure::kIomPageVaddr - pure::kIomPageFileOff, 0x08040000);
+	CHECK(!pure::iom_words_are(w, page.data(), 800));
+	CHECK_EQ(w.vaddr(0), 0x0818a190);
+
+	// one word: the others are not looked at
+	const pure::IomWords &s = pure::kIomSizeCheck;
+	std::vector<u8> p2(pure::kPage, 0);
+	pure::iom_set_words(s, p2.data(), 720);
+	CHECK(pure::iom_words_are(s, p2.data(), 720));
+	CHECK_EQ(p2[0x8ea], 0xd0);
+	CHECK_EQ(p2[0], 0);
+	CHECK_EQ(s.vaddr(0), 0x080d18ea);
+}
+
+void test_unit_iom()
+{
+	const char *path = "third_party/decomp/P1001_rev51/work/config_survey/efs/mnt/efs-system/sbin/io-media-nvidia";
+	FILE *f = std::fopen(path, "rb");
+	if (f == nullptr) {
+		std::printf("test_hello13: %s not here, io-media checks skipped\n", path);
+		return;
+	}
+	for (const pure::IomWords *w : {&pure::kIomCapWidth, &pure::kIomSizeCheck}) {
+		std::vector<u8> page(pure::kPage);
+		CHECK_EQ(std::fseek(f, (long)w->page_off, SEEK_SET), 0);
+		CHECK_EQ(std::fread(page.data(), 1, page.size(), f), page.size());
+		CHECK(pure::iom_words_are(*w, page.data(), w->orig));
+	}
+	std::fclose(f);
+}
+
+void test_cap_obj()
+{
+	const u32 r = 0x0839a000;
+	CHECK(pure::cap_obj_ok(r, r + 0x614, 720, 480));
+	CHECK(pure::cap_obj_ok(r, r + 0x614 + 0x5c, 800, 576));
+	CHECK(!pure::cap_obj_ok(r, r + 0x618, 720, 480));     // not a config
+	CHECK(!pure::cap_obj_ok(r, r + 0x614, 704, 480));
+	CHECK(!pure::cap_obj_ok(r, r + 0x614, 720, 488));
+	CHECK(!pure::cap_obj_ok(0, 0x614, 720, 480));
+}
+
+void test_mvk()
+{
+	CHECK(pure::is_mvk(0x0201682a));
+	CHECK_EQ(pure::mvk_get(0x0201682a), 720);
+	CHECK_EQ(pure::mvk_set(0x0201682a, 800), 0x0201902a);
+	CHECK_EQ(pure::mvk_set(0x03001728, 51), 0x030019a8);
+	CHECK(!pure::is_mvk(0x000002d0));
 }
 
 } // namespace
@@ -246,5 +335,8 @@ int main()
 	test_asinfo();
 	test_in_ranges();
 	test_iom_words();
+	test_unit_iom();
+	test_cap_obj();
+	test_mvk();
 	CHECK_DONE();
 }
