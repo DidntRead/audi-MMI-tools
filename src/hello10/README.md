@@ -27,7 +27,9 @@ says so on its first screen.
 - **The copy:** `/mnt/efs-system/sbin/io-media-nvidia` copied to the run
   directory as `iom-copy` (or `iom-copy800` with the three width words
   `d0 02` → `20 03` at file offsets 0x14a190, 0x14a26e, 0x14ad20; each
-  must read 720 first). It is started with the original's `/etc/iom.cfg`
+  must read 720 first). These words belong to the renderer the unit
+  doesn't run; the running one's is 0x139d86 (docs/hw-vid-research.md
+  §3.5). It is started with the original's `/etc/iom.cfg`
   plus `mountpoint = "/dev/hello10-iom"` in `global-options`
   (`iomcopy_cfg.h`, host-tested, checked on the unit's files), `-B` and
   srv-starter's `NV_*` environment. Nothing is written to flash.

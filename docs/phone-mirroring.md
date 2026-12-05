@@ -1117,11 +1117,12 @@ Four changes, all needed together:
    (800); 0x918ec `40 02` (576) can stay [confirmed bytes]. The stream
    must be **30 fps** (or 24) so the NTSC table is used; at 25 fps the PAL
    table would be picked. `avc1` must say 800×480.
-4. **io-media: the capture width.** The three 720 literals of the DSP
-   input's capture (file offsets 0x14a190, 0x14a26e, 0x14ad20, `d0 02`) →
-   800 (`20 03`). With input and output both 800 the scale ratio is
-   exactly 1. `/dev/videoctrl` input dimension and viewport do nothing for
-   input 1.
+4. **io-media: the capture width.** The 720 literal of the capture
+   renderer the unit runs (file offset 0x139d86, `d0 02`) → 800 (`20 03`);
+   hw-vid-research.md §3.5 has both renderers, and why a change in RAM
+   after io-media started isn't enough. With input and output both 800
+   the scale ratio is exactly 1. `/dev/videoctrl` input dimension and
+   viewport do nothing for input 1.
 
 How to get the patches onto a running unit (efs-system stays untouched):
 
@@ -1166,7 +1167,7 @@ How to get the patches onto a running unit (efs-system stays untouched):
   connections to it; with `IGNORE_ALL` they are not restarted either, so
   the HMI's media playback (and possibly the DSP's audio paths) likely
   stays broken until a reboot [inferred]. A patched copy is the file with
-  `d0 02` → `20 03` at file offsets 0x14a190, 0x14a26e, 0x14ad20, run from
+  `d0 02` → `20 03` at file offset 0x139d86 (hw-vid-research.md §3.5), run from
   the card with the same arguments and environment.
 
   **Beside the original instead** [confirmed not to work]: the config's

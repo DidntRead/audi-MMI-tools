@@ -84,7 +84,7 @@ MP4 avc1 w×h ─> io-media check ─> DSP config ─> H.264 decoder ─> VP2 fr
 | Output pitch | NvDspCodecs.elf | 720 | DSP 0x8093c568 |
 | Video port | NvDspCodecs.elf | fixed TI `VPORTDIS_Params`: NTSC 858×525 (720×240 per field) or PAL 864×625 (720×288 per field), 6 frames pitch 720 | cinit 0x8096f908 / 0x8096f9a8 |
 | Frame pool clear | NvDspCodecs.elf | pitch 720 / 360 hard-coded | DSP 0x80860324 / 0x80860330 |
-| Capture of input 1 | io-media-nvidia (`CNvRenderNEDL_VIP`) | literal width 720, height 480 (576 PAL); `/dev/videoctrl` sizes apply to the camera input only | file offsets 0x14a190, 0x14a26e, 0x14ad20 |
+| Capture of input 1 | io-media-nvidia, one of two renderers (§3.5) | literal width 720, height 480 (576 PAL); `/dev/videoctrl` sizes apply to the camera input only | the renderer the unit runs: file offset 0x139d86; the other one: 0x14a190, 0x14a26e, 0x14b600 |
 | Media port | NV17/18 GPU, via `devg-NVMiniRM` | gets only a scale ratio `(w_in << 16) / w_out`; cannot upscale | 0x20046c, `mpStartImage_NV10` |
 | Layer | `layermanagerV2` / `devg-nv.so` | scales the 720×480 capture to the 800×480 panel | — |
 
@@ -93,8 +93,9 @@ video-port frame, the port's own scaler is off, and the only re-pitch
 function (`NvMixer_Video.c`, 0x8086073c) is dead code [confirmed].
 
 Video-port standard choice (VideoStart, 0x8085fd3c): **24 or 30 fps →
-NTSC, 25 fps → PAL** [confirmed in code]. A 30 fps stream is therefore
-the natural fit for a 480-line picture.
+NTSC, 25 fps → PAL** [confirmed in code and on the car: the GPU's media
+port is set for 488 lines at 30 fps and 576 lines at 25 fps, §3.4]. A
+30 fps stream is therefore the natural fit for a 480-line picture.
 
 ---
 
@@ -109,7 +110,7 @@ Details and the NTSC table fields: phone-mirroring.md §7.14.
 | 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | fields located [confirmed]; words not written yet |
 | 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | words checked against the unit's image and read in the running DSP over PCI, unchanged [confirmed]; `algAlloc` run in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
 | 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | bytes checked [confirmed] |
-| 4 | io-media, capture width | file offsets 0x14a190, 0x14a26e, 0x14ad20 `d0 02` → `20 03` | bytes checked [confirmed] |
+| 4 | io-media, capture width | the running renderer's literal, file offset 0x139d86 `d0 02` → `20 03` (§3.5) | byte checked [confirmed]; changing it in RAM after io-media started has no effect [inferred, §3.5] |
 
 The stream must be **30 fps** (or 24) so the NTSC table is used, with
 `avc1` saying 800×480. 800×480 is 1500 macroblocks, under the decoder's
@@ -127,9 +128,11 @@ while the patched image is loaded [inferred].
    delimits the line by SAV/EAV [inferred]. Only a car test answers it:
    patch the capture width (change 4) and play today's 720-wide signal.
    Right 80 columns black or stale = good; sheared picture = the port
-   counts pixels, and 800 is out. A read-only look comes first: map the
-   GPU's BAR0 during playback and read 0x200448 (pitch), 0x200450
-   (buffer length), 0x200468 / 0x20046c (scale).
+   counts pixels, and 800 is out. Still open: patching io-media's
+   code page 0x14a000 in RAM (0x14a190, 0x14a26e, 0x14ad20 → 800, read
+   back as 800 through `/proc`) changed nothing: same picture, same media
+   port registers [confirmed, hello13 `cap800`]. None of those words is in
+   the renderer the unit runs (§3.5), so the question was not asked.
 2. **Can the DSP decode 800×480 at 30 fps?** That is 45 000 macroblocks
    a second, above Level 3's 40 500 (what the decoder is sized for). The
    most measured on the car is 720×464 at 25 fps (32 625 MB/s) and
@@ -138,10 +141,10 @@ while the patched image is loaded [inferred].
    MB/s) [confirmed]. The DSP also runs the audio mixer (radio, TDM
    outputs) at the same time. DM642-class parts are usually quoted for
    D1 (720×480) at 30 fps H.264 Baseline decode [unverified]; 800×480 is
-   11 % more. **Testable without any patch:** a 720×480 Baseline
-   Level 3.0 stream at 30 fps (40 500 MB/s, the Level 3 maximum),
-   live through `audi_stream_receiver`, watching for lag growth, dropped
-   frames and audio dropouts.
+   11 % more. **720×480 at 30 fps keeps up** [confirmed, hello13 `fps`]:
+   a live Baseline Level 3.0 stream (40 500 MB/s, the Level 3 maximum)
+   for 30 s, radio on: 0 refused, 0 skipped, lag median ~325 ms (25 fps:
+   ~344 ms), no growth. 800×480 at 30 is 11 % more and untested.
 
 The BMW CIC project, on the same DM642 but with different firmware,
 patched its decoder to accept 800 wide: the screen showed only the left
@@ -158,7 +161,7 @@ run time, and both binaries resist that [confirmed unless marked]:
 | Target | Tried / known | Result |
 |---|---|---|
 | io-media, in place via `/proc/<pid>/as` | `pwrite` to the width words | `ESRVRFAULT`: procnto never makes a private copy of a read-only page |
-| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | reading all RAM through cached `mmap_device_memory` mappings, to find the page, freezes the unit, which reboots [confirmed]. `mem_offset64(addr, NOFD, ...)` of an own `MAP_SHARED` mapping of the file's page 0x14a000 should name the same physical page [inferred], which `mmap_device_memory` can then write; built in hello13 `page` / `cap800`, not yet confirmed on the car |
+| io-media, the RAM page directly | code is `SHARED SYSRAM r-x` (RAM, not flash), one copy for every process; `posix_mem_offset64` returns only the file offset | reading all RAM through cached `mmap_device_memory` mappings, to find the page, freezes the unit, which reboots [confirmed]. `mem_offset64(addr, NOFD, ...)` of an own `MAP_SHARED` mapping of the file's page names the physical page io-media runs (0x14a000 → 0x5c94a000, read uncached it equals the file); words written through an uncached `mmap_device_memory` mapping are read back by `/proc/<pid>/as` at once; putting them back works, with no crash [confirmed, hello13 `page` / `cap800`] |
 | A second, patched io-media beside the original | own `mountpoint`, `-B`, same env | dies at start: `Failed to open m_pNvmZlibEncoder` (8000000B), SIGSEGV; the DSP side serves one io-media |
 | A patched io-media instead of the original | slay the original, start a copy from the card | not tried; srv-starter won't restart either one (`IGNORE_ALL`, `MaxProcessRestarts 0`), but io-display and mmelauncher keep dead connections, so the HMI's media likely stays broken until reboot [inferred] |
 | DSP image | NvElfLoader loads it once at boot, before anything on the SD card runs, so a path link can't redirect it [inferred] | no reload command known. An app can read the running DSP's memory over PCI (§3.4) [confirmed]; writing it the same way is [inferred]. Whether NvElfLoader checks the image is unknown |
@@ -203,19 +206,58 @@ From NvElfLoader and devg-NVTS [confirmed in the binaries]:
   = 0x0fff0001.
 - **The GPU's device ids** in NvElfLoader's list (0x08046f6c) are 10de:
   0170–0173, 0178, 017a, 017c, 0180–0183, 0186, 0187 and 018a. The unit's
-  GPU is none of 0170–0180 [confirmed: hello13 `gpu` failed to attach].
+  GPU is **10de:0187**, bus 0 devfunc 0x08, BAR0 0xd7000000 (16 MB), BAR1
+  0xd8000000 (128 MB) [confirmed, hello13 `gpu`].
+- **The GPU's media port** (BAR0 + 0x200400) during playback
+  [confirmed, hello13 `gpu`/`fps`; meanings inferred from the values]:
 
-What this gives, still to be confirmed on the car (hello13):
+  | Register | 30 fps (NTSC) | 25 fps (PAL) | Meaning |
+  |---|---|---|---|
+  | +0x440 / +0x444 | changes | changes | the two capture buffers' addresses |
+  | +0x448 / +0x44c | 0x00000c00 | 0x00000c00 | — (same in every dump) |
+  | +0x450 / +0x454 | 0x000ab900 | 0x000ca800 | buffer length: 1440 × 488 / 1440 × 576 bytes |
+  | +0x468 | 0x00000402 | 0x00000401 | 2 = NTSC, 1 = PAL |
+  | +0x46c | 0x80010000 | 0x80010000 | scale 1.0 |
+  | +0x4f0 | 0x000005a0 | 0x000005a0 | 1440 bytes a line = 720 pixels × 2 |
 
-- the running video port's frame and picture sizes, read from VP2's
-  registers: PAL or NTSC, and which register an 800 patch must change;
-- io-media's capture width changed in RAM, so question 1 of §3.2 can be
-  asked with no second io-media and no reboot.
+  With no video the port keeps the last stream's settings. A capture
+  width of 800 would show as +0x4f0 = 0x640 and +0x450 = 1600 × 488.
+- **VP2's registers say nothing useful** [confirmed, hello13 `dsp`/`fps`]:
+  read through BAR1 + 0x4c0000 they show a few scattered 1/2/3/7/0xf
+  values that move between dumps, and none of the port table's size
+  words. Either the DSP's video output isn't VP2, or these reads don't
+  reach its registers [inferred].
+
+So the DSP and io-media's code pages can both be read and written in
+place on the car, with no reboot.
 
 Writing DSP code this way has a catch: the DSP's L1P/L2 caches may hold
 the old instruction words, so a word written over PCI takes effect only
 once its line is reloaded [inferred]. Table data the DSP reads at stream
 start is the safer first target.
+
+### 3.5 io-media's two capture renderers
+
+io-media-nvidia makes its capture renderer once, as a process-wide object
+(pointer at 0x08363644), in the base constructor 0x0809ee60
+[confirmed in the binary]:
+
+- `NMSDK_DSP_PD` unset or not `"0"`: `new` 0xa44 bytes, constructor
+  0x08179840. Its width literal is at 0x08179d86 (file offset 0x139d86,
+  page 0x139000).
+- `NMSDK_DSP_PD` = `"0"`: `new` 0x724 bytes, constructor 0x0818b0e0
+  (`CNvRenderNEDL_VIP`), literal at file offset 0x14b600. 0x0818a800 is
+  a second copy of this constructor that nothing references (its literal
+  is 0x14ad20).
+- Both call 0x0818a100 (width literal 0x14a190); 0x0818a1c0 (0x14a26e)
+  is called from elsewhere (0x0818232e, 0x081910e8).
+
+srv-starter starts io-media with `NMSDK_DSP_PD=1` ("PartialDecode",
+mmi3g-srv-starter.cfg), so **the unit runs the 0x08179840 renderer**
+[confirmed in the config]. Because the object is made once, a width
+changed in the code after io-media started likely never reaches it
+[inferred]. The value then has to be changed in the object itself, in
+io-media's writable heap (`/proc/<pid>/as`), or before io-media starts.
 
 ---
 

@@ -82,7 +82,14 @@ connected) and `0x40100520` (answered SBC, 44.1 kHz) about every 0.5 s
 for a few seconds, sent the same `0x40600c00` (`ENOSYS`, played on), and
 read the looped sweep in 512-byte reads at real time for the whole 120 s
 (122.3 s of SBC). The film has the rising tone through the car's speakers
-for that time. No devctl went unanswered except `0x40600c00`. Not yet
-seen: whether the phone's own music comes back after the stand-in goes
-(MEDIA → another source → Bluetooth again); the run ended before that
-check.
+for that time. No devctl went unanswered except `0x40600c00`. io-media
+opens the stand-in only when the HMI switches to Bluetooth audio: with the
+phone already playing, nothing opened it until the user switched Media to
+the radio and back (then within 0.5 s, and 62.3 s of SBC read in 62 s,
+held reads up to 20 ms) [confirmed]. While the stand-in serves, the HMI
+shows the phone's track as stopped.
+
+After the stand-in goes, the HMI shows the phone's track playing again
+(the play time moves), but the car stays silent for at least 20 s
+[confirmed, the film]. Whether switching Media to another source and back
+brings the music back is not yet seen.

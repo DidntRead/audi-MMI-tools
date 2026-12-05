@@ -84,11 +84,22 @@ moment: `idle`, `dsp_idle`, `fps25`, `fps30`, `cap800`, `cap720`),
 
 ## State
 
-- `dsp` works on the car [confirmed]: the window and the paged reads
-  match the image, devg-NVTS is stopped for under 1 ms, and the decoder
-  words and both port tables in the running DSP are as in the image.
-- `gpu` found no GPU: its device-id list missed NvElfLoader's 0x181–0x18a.
-  Fixed (the full list from 0x08046f6c), not yet confirmed on the car.
-- `page` froze the unit with the RAM scan. Replaced by the
-  `mem_offset64` lookup, not yet confirmed on the car. `fps` and `cap800`
-  have not run yet.
+All five tests ran on the car with no crash [confirmed]. Findings are in
+docs/hw-vid-research.md §3.2–3.5.
+
+- `gpu`: GPU 10de:0187 attached; the media port dump names NTSC/PAL and
+  the 1440-byte line.
+- `dsp`: the window and the paged reads match the image, devg-NVTS is
+  stopped for under 1 ms, the decoder words and both port tables are as
+  in the image. The VP2 dumps are noise (no size words).
+- `page`: `mem_offset64` finds io-media's page (one match, uncached read
+  equals the file).
+- `fps`: 720×480 at 25 and at 30 fps, 30 s each: 0 refused, 0 skipped,
+  lag median ~344 / ~325 ms. The DSP keeps up at 30.
+- `cap800`: the write reached io-media (`/proc` reads 800) and was put
+  back, but the picture and the media port stayed as at 720. The words
+  it patches (page 0x14a000) are in the renderer the unit doesn't run
+  (`NMSDK_DSP_PD=1` picks the one with its literal at 0x139d86), and the
+  renderer is made once at io-media's start. So `cap800` didn't ask its
+  question; changing the width needs the renderer object in io-media's
+  heap instead (docs/hw-vid-research.md §3.5).
