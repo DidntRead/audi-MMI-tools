@@ -1210,3 +1210,69 @@ written in the running DSP, it decodes 800×480 at 30 fps
 (hw-vid-research.md §3.2) [confirmed].
 
 If the VCAP refuses, 720×480 anamorphic is the best this hardware does.
+
+### 7.15 Related work: Android Auto on the BMW CIC
+
+[bmw-cic-androidauto](https://github.com/josemalm32/bmw-cic-androidauto)
+runs Android Auto on BMW's CIC head unit: QNX 6.3 on SH4, H.264 decoded by
+a DM642 DSP, like this unit. Its findings are in `docs/HALLAZGOS.md` and
+`docs/ARQUITECTURA.md` ("Notas de ingeniería inversa del DSP"), both in
+Spanish. The hardware matches ours, but the software doesn't. The CIC talks
+to the DSP itself through `dev-dspipc` (`/dev/dspipc/dm642.0`), and the
+image is `dvd_dm642.bin`, a DVD-player firmware in TI boot-table format. Here the
+image is `NvDspCodecs.elf`, loaded by NvElfLoader and used only through
+io-media. Their file offsets don't apply here; what they found does.
+
+**Late-frame skip counter.** In their firmware, after one frame reaches
+the output late, the DSP works out how many frames it is behind and then
+silently drops that many following frames (logged as "avSync: skip frame
+at output, id=%d (%d frames to skip)", up to 39). A DVD always delivers
+new frames; Android Auto sends one only when the screen changes, so the
+picture froze until that many new frames had arrived. Their fix replaces
+the counter's store (`stw A0,*A3`) with a NOP: a late frame is shown late
+and the next ones normally [confirmed on their car]. This probably explains
+the ~10-frame jump after a pause in §7.10 [inferred]: the frames queued
+when the stream ran dry come out late, and the DSP skips that many.
+`NvDspCodecs.elf` has no debug strings, only the task name `TSK_AVSYNC`,
+so the counter would have to be found by disassembly. Loading a patched
+image runs into the problem in §7.14: NvElfLoader loads the DSP once at
+boot. The CIC firmware can reload: `dev-dspipc` keeps the image's file
+name, a procnto path link (`pathmgr_symlink`, RAM only, gone after a
+reboot) points that name at a patched copy, and devctl `DSPIPC_REBOOT`
+(0x8004050c) reloads the DSP from it. NvElfLoader has no reload command
+that we know of.
+
+**Clock drift.** The DSP shows frames on its own clock, and the phone
+delivers slightly faster: the lag grows by ~1 ms a second, about 1 s
+after 20 minutes. Shifting the time stamps did not help. What works for
+them:
+- a 50 ms video lead (150 and 300 ms were worse);
+- one "fresh start" 2.5 s into the session;
+- a watchdog on the DSP's report of the time stamp on screen (message
+  0xe7 type 1, 45 kHz, offset 20): if the lag stays above 350 ms for 2 s,
+  resync, at most every 30 s; the IDR frame is requested once the DSP's
+  queue is empty.
+
+Lag then stays around 190 ms and never goes above ~350 ms. Whether this
+explains io-media falling behind (§7.13) is open: the onset there fits a
+byte offset better than a time [inferred]. io-media keeps the DSP's
+messages to itself, so the nearest stand-in for the watchdog is the TIME
+position io-media reports.
+
+**Frames without a time stamp.** Their `avSyncShowFrame` shows a frame
+whose time stamp is −1 straight away, with no lateness check ("Show Vid no
+pts"). Their experimental `nopts` mode in `cicaalive` is built on that.
+
+**Stream ring wrap.** The CIC feeds the H.264 stream through a 1 MiB ring.
+A NAL unit that crosses the ring's end decodes badly: freezes, artefacts and
+`AVP_EVENT_ERROR` every 1–2 minutes. Padding exactly to the ring's end was not
+enough. If a frame ends in the last 60 KB, a filler NAL unit (type 12)
+that runs 4 KB past the end fixes it. Whether io-media's path to the DSP
+has the same weakness is unknown.
+
+**800 px wide.** With their decoder patched to accept an 800-wide stream
+(width check 720 → 800, SPS `pic_width_in_mbs` limit 46 → 51, the same
+`mvk 0x2e` → `0x33` change as in §7.14), the screen shows only the left 720
+columns. Their attempt to get the full 800 with more DSP patches gave line
+noise. This agrees with §7.14: every DSP picture is at most 720 wide on
+the wire.
