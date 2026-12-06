@@ -57,7 +57,9 @@ it in any case.
   (`level_idc` 30). Fed through VIDEO's `HwStream` at 25 or 30 frames a
   second.
 - **The capture object.** io-media's renderer (pointer at 0x08363644) keeps
-  its capture configs at +0x614 (0x5c bytes each, +0x728 = the one in use);
+  three capture configs at +0x614 (0x5c bytes each); +0x728 points at the
+  one in use only after io-media's first video since boot, so hello13
+  writes the configs at their fixed offsets and never follows +0x728 blind;
   in a config +0x34 / +0x38 is the capture size the surfaces are made
   from. io-media copies the width literal into it and restarts the
   capture only when the TV standard changes (0x081822e0), so each test
@@ -79,8 +81,8 @@ with `all` also `idle`, `dsp_idle`, `fps25`, `fps30`), `pidin_*.txt`,
 
 | Line | Meaning |
 |---|---|
-| `capture object before: ... size 720 x 480` | the renderer's capture object found in io-media's heap |
-| `patch capture width: ... io-media now reads 800 800 800` + `capture object: size width -> 800 ...: ok` | both width writes reached io-media |
+| `capture object before: renderer ..., +0x728 = ...; [0] ... size 720 x 480 ...` | the renderer's three configs found in io-media's heap (`*` = in use; none right after boot) |
+| `patch capture width: ... io-media now reads 800 800 800` + `capture object [k]: size width -> 800 ...: ok` | both width writes reached io-media |
 | `capture object after the 25 fps stream: ... size 800 x 576` | io-media restarted its capture with our width |
 | `RESULT cap800 port: media port line 1600 bytes (800 wide)` | the media port is set for 800 (1440 = still 720) |
 | `pme +0x4f0` / `+0x450` in `regs_cap800` | the line and buffer sizes behind that |

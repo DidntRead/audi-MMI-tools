@@ -263,8 +263,11 @@ srv-starter starts io-media with `NMSDK_DSP_PD=1` ("PartialDecode",
 mmi3g-srv-starter.cfg), so **the unit runs the 0x08179840 renderer**
 [confirmed in the config].
 
-The renderer keeps its capture configs at +0x614, 0x5c bytes each, and
-+0x728 points at the one in use. In a config, +0x08 is the TV standard,
+The renderer keeps three capture configs at +0x614, 0x5c bytes each,
+filled by its constructor (0x0818a100). +0x728 points at the one in use,
+but only the standard handler 0x081822e0 sets it: until io-media's first
+video since boot it is uninitialized heap (read as 0xfffff8ce)
+[confirmed on the car]. In a config, +0x08 is the TV standard,
 +0x18 / +0x1c the capture rectangle and +0x34 / +0x38 the capture size
 [confirmed in the binary: 0x0818a100, 0x0818a1c0, 0x08182220]. The capture
 start (0x08181f00 → 0x0817f240) makes six capture surfaces of +0x34 ×

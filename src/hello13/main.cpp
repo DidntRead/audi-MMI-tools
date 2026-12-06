@@ -136,8 +136,10 @@ bool have_pme = false;
 
 // The renderer's capture object in io-media's memory (pure.h)
 struct CapObj {
-	u32 r = 0, cur = 0;           // the renderer, the capture config in use
-	u32 w = 0, rect_w = 0;        // what +0x34 / +0x18 held before we wrote
+	u32 r = 0;                            // the renderer
+	u32 w[pure::kCapSlots] = {};          // what each config's +0x34 held before we wrote
+	u32 rect_w[pure::kCapSlots] = {};     // ... and +0x18
+	bool set[pure::kCapSlots] = {};       // written by us
 	std::atomic<bool> active{false};
 };
 CapObj cap_obj;
@@ -424,56 +426,101 @@ bool run_page()
 
 // ---- the renderer's capture object (io-media's memory) ----
 
-// Logs the object's sizes; "" or what failed. Finds it on the first call.
-std::string cap_obj_log(const char *when)
+// The renderer's address (read once).
+std::string cap_obj_find()
 {
 	std::string err = ensure_iom_pid();
 	if (err.empty() && cap_obj.r == 0) {
-		u32 r = 0, cur = 0;
+		u32 r = 0;
 		err = hw::iom_read32(iom_pid, pure::kRendererPtr, &r);
+		if (err.empty() && r == 0)
+			err = "no renderer yet";
 		if (err.empty())
-			err = hw::iom_read32(iom_pid, r + pure::kRendCapCur, &cur);
-		if (err.empty()) {
 			cap_obj.r = r;
-			cap_obj.cur = cur;
-		}
 	}
-	u32 v[5] = {};
-	const u32 offs[5] = {pure::kCapStd, pure::kCapRectW, pure::kCapRectH, pure::kCapW, pure::kCapH};
-	for (int i = 0; i < 5 && err.empty(); i++)
-		err = hw::iom_read32(iom_pid, cap_obj.cur + offs[i], &v[i]);
-	log_msg("capture object %s: renderer 0x%08x, config 0x%08x (+0x%x): standard %u, rect %u x %u, "
-	        "size %u x %u%s%s",
-	        when, cap_obj.r, cap_obj.cur, cap_obj.cur - cap_obj.r, v[0], v[1], v[2], v[3], v[4],
-	        err.empty() ? "" : "; ", err.c_str());
-	if (err.empty() && !pure::cap_obj_ok(cap_obj.r, cap_obj.cur, v[3], v[4]))
-		err = "the capture object doesn't look like one";
 	return err;
 }
 
-// +0x34 (and +0x18 when it is the same) to v; v = 0: back to what they held.
-std::string cap_obj_set(u32 v)
+// Logs the three configs and which one +0x728 points at; "" or what failed.
+// +0x728 is followed only when it points at one of them: it is heap garbage
+// until io-media's first video since boot.
+std::string cap_obj_log(const char *when)
 {
+	std::string err = cap_obj_find();
+	u32 cur = 0;
+	if (err.empty())
+		err = hw::iom_read32(iom_pid, cap_obj.r + pure::kRendCapCur, &cur);
+	if (!err.empty()) {
+		log_msg("capture object %s: %s", when, err.c_str());
+		return err;
+	}
+	int in_use = pure::cap_slot(cap_obj.r, cur);
+	std::string s;
+	for (u32 k = 0; k < pure::kCapSlots && err.empty(); k++) {
+		const u32 offs[5] = {pure::kCapStd, pure::kCapRectW, pure::kCapRectH, pure::kCapW, pure::kCapH};
+		u32 v[5] = {};
+		u32 c = cap_obj.r + pure::kRendCap0 + k * pure::kCapStride;
+		for (int i = 0; i < 5 && err.empty(); i++)
+			err = hw::iom_read32(iom_pid, c + offs[i], &v[i]);
+		char b[96];
+		std::snprintf(b, sizeof(b), "; [%u]%s std %u rect %u x %u size %u x %u", (unsigned)k,
+		              (int)k == in_use ? "*" : "", (unsigned)v[0], (unsigned)v[1], (unsigned)v[2],
+		              (unsigned)v[3], (unsigned)v[4]);
+		s += b;
+	}
+	log_msg("capture object %s: renderer 0x%08x, +0x728 = 0x%08x (%s)%s%s%s", when, cap_obj.r, cur,
+	        in_use >= 0 ? "config in use *" : "not a config: no video since boot?", s.c_str(),
+	        err.empty() ? "" : "; ", err.c_str());
+	return err;
+}
+
+// +0x34 (and +0x18 when it is the same) of every config that looks like a
+// capture to v; v = 0: back to what they held. The configs sit inside the
+// renderer at fixed offsets, so +0x728 is never needed. Returns "" or what
+// failed; *n = configs written.
+std::string cap_obj_set(u32 v, unsigned *n = nullptr)
+{
+	if (n)
+		*n = 0;
 	if (v == 0 && !cap_obj.active.exchange(false))
 		return "";
-	if (v != 0 && !cap_obj.active) {
-		std::string err = hw::iom_read32(iom_pid, cap_obj.cur + pure::kCapW, &cap_obj.w);
-		if (err.empty())
-			err = hw::iom_read32(iom_pid, cap_obj.cur + pure::kCapRectW, &cap_obj.rect_w);
-		if (!err.empty())
-			return err;
+	std::string err = v != 0 ? cap_obj_find() : "";
+	for (u32 k = 0; k < pure::kCapSlots && err.empty(); k++) {
+		u32 c = cap_obj.r + pure::kRendCap0 + k * pure::kCapStride;
+		if (v != 0 && !cap_obj.set[k]) {
+			u32 h = 0;
+			err = hw::iom_read32(iom_pid, c + pure::kCapW, &cap_obj.w[k]);
+			if (err.empty())
+				err = hw::iom_read32(iom_pid, c + pure::kCapH, &h);
+			if (err.empty())
+				err = hw::iom_read32(iom_pid, c + pure::kCapRectW, &cap_obj.rect_w[k]);
+			if (!err.empty())
+				break;
+			if (cap_obj.w[k] != 720 || !pure::cap_size_ok(cap_obj.w[k], h)) {
+				log_msg("capture object [%u]: size %u x %u, left alone", (unsigned)k,
+				        (unsigned)cap_obj.w[k], (unsigned)h);
+				continue;
+			}
+		}
+		if (v == 0 && !cap_obj.set[k])
+			continue;
+		bool rect = cap_obj.rect_w[k] == cap_obj.w[k];   // the rectangle follows the size
+		u32 w = v != 0 ? v : cap_obj.w[k], rw = v != 0 ? v : cap_obj.rect_w[k];
+		err = hw::iom_write32(iom_pid, c + pure::kCapW, w);
+		if (err.empty() && rect)
+			err = hw::iom_write32(iom_pid, c + pure::kCapRectW, rw);
+		log_msg("capture object [%u]: size width -> %u, rect width %s %u: %s", (unsigned)k, w,
+		        rect ? "->" : "stays", rect ? rw : cap_obj.rect_w[k], err.empty() ? "ok" : err.c_str());
+		if (err.empty()) {
+			cap_obj.set[k] = v != 0;
+			if (n)
+				(*n)++;
+		}
 	}
-	bool rect = cap_obj.rect_w == cap_obj.w;   // the rectangle follows the size
-	u32 w = v != 0 ? v : cap_obj.w, rw = v != 0 ? v : cap_obj.rect_w;
-	std::string err = hw::iom_write32(iom_pid, cap_obj.cur + pure::kCapW, w);
-	if (err.empty() && rect)
-		err = hw::iom_write32(iom_pid, cap_obj.cur + pure::kCapRectW, rw);
-	log_msg("capture object: size width -> %u, rect width %s %u: %s", w, rect ? "->" : "stays",
-	        rect ? rw : cap_obj.rect_w, err.empty() ? "ok" : err.c_str());
-	if (v != 0 && err.empty())
-		cap_obj.active = true;
-	if (v == 0 && !err.empty())
-		cap_obj.active = true;   // cleanup tries again
+	bool any = false;
+	for (u32 k = 0; k < pure::kCapSlots; k++)
+		any = any || cap_obj.set[k];
+	cap_obj.active = any;   // v = 0 with an error: cleanup tries again
 	return err;
 }
 
@@ -743,11 +790,14 @@ std::string capture_800()
 {
 	std::string err = ensure_page(cap_page);
 	if (err.empty())
-		err = cap_obj_log("before");
+		cap_obj_log("before");   // only logged: the kick's standard change copies the code's 800 in
 	if (err.empty())
 		err = cap_page.set(800);
-	if (err.empty())
-		err = cap_obj_set(800);
+	unsigned n = 0;
+	std::string obj = err.empty() ? cap_obj_set(800, &n) : "";
+	if (!obj.empty() || (err.empty() && n == 0))
+		log_msg("WARN capture object: %s; the code patch alone",
+		        obj.empty() ? "no config set to 800" : obj.c_str());
 	return err;
 }
 
@@ -764,7 +814,8 @@ bool run_cap800()
 		undo_capture();
 		return !quit::stopping();
 	}
-	summary.push_back("cap800: code " + hex32((u32)cap_page.patched_at()) + " + object set to 800");
+	summary.push_back("cap800: code " + hex32((u32)cap_page.patched_at()) + " set to 800" +
+	                  (cap_obj.active ? " + object" : ", object not"));
 	bool go = label("1 of 3: switching", "A few seconds of video at 25 frames a second so the media "
 	                                     "service restarts its capture. Nothing to do.") &&
 	          kick("kick25");

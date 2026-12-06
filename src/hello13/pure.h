@@ -132,18 +132,23 @@ void iom_set_words(const IomWords &w, u8 *page, u16 v);
 
 // ---- io-media's capture object (0x08179840's renderer, NMSDK_DSP_PD=1) ----
 //
-// The renderer is made once; its pointer sits at 0x08363644. Its capture
-// configs are 0x5c bytes each from +0x614; +0x728 points at the one in use.
+// The renderer is made once; its pointer sits at 0x08363644. Its ctor fills
+// three capture configs, 0x5c bytes each from +0x614 (0x0818a100). +0x728
+// points at the one in use, but only once the standard handler 0x081822e0
+// has run (the first video since boot): the ctor leaves it as heap garbage.
 // In a config: +0x08 TV standard (1 = PAL), +0x18 / +0x1c the capture
 // rectangle's width / height, +0x34 / +0x38 the capture size (0x0818a100,
 // 0x0818a1c0). The capture surfaces are made from +0x34 x +0x38 when the
 // capture starts (0x0817f240).
 constexpr u32 kRendererPtr = 0x08363644;
-constexpr u32 kRendCapCur = 0x728, kRendCap0 = 0x614, kCapStride = 0x5c;
+constexpr u32 kRendCapCur = 0x728, kRendCap0 = 0x614, kCapStride = 0x5c, kCapSlots = 3;
 constexpr u32 kCapStd = 0x08, kCapRectW = 0x18, kCapRectH = 0x1c, kCapW = 0x34, kCapH = 0x38;
 
-// cur is one of the renderer's configs (r + 0x614 + k * 0x5c, k < 4) and
-// its sizes look like a capture (w 720 or 800, h 480 or 576)?
+// Which config cur points at (r + 0x614 + k * 0x5c, k < 3), or -1.
+int cap_slot(u32 r, u32 cur);
+// Sizes that look like a capture: w 720 or 800, h 480 or 576.
+bool cap_size_ok(u32 w, u32 h);
+// cur is one of the renderer's configs and its sizes look like a capture?
 bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h);
 
 // ---- the DSP: 800 wide (docs/phone-mirroring.md 7.14) ----

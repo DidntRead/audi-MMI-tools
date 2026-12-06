@@ -313,6 +313,12 @@ void test_cap_obj()
 	CHECK(!pure::cap_obj_ok(r, r + 0x614, 704, 480));
 	CHECK(!pure::cap_obj_ok(r, r + 0x614, 720, 488));
 	CHECK(!pure::cap_obj_ok(0, 0x614, 720, 480));
+	CHECK(!pure::cap_obj_ok(r, r + 0x728, 720, 480));     // +0x728 is the pointer itself
+	CHECK(!pure::cap_obj_ok(r, 0xfffff8ce, 720, 480));    // unset after boot (5.12 v2)
+	CHECK_EQ(pure::cap_slot(r, r + 0x6cc), 2);
+	CHECK_EQ(pure::cap_slot(r, r + 0x728), -1);
+	CHECK(pure::cap_size_ok(800, 480));
+	CHECK(!pure::cap_size_ok(0, 0));
 }
 
 void test_mvk()

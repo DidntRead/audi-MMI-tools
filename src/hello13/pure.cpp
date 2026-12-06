@@ -217,13 +217,17 @@ void iom_set_words(const IomWords &w, u8 *page, u16 v)
 	}
 }
 
-bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h)
+int cap_slot(u32 r, u32 cur)
 {
-	bool cfg = false;
-	for (u32 k = 0; k < 4; k++)
-		cfg = cfg || cur == r + kRendCap0 + k * kCapStride;
-	return r != 0 && cfg && (w == 720 || w == 800) && (h == 480 || h == 576);
+	for (u32 k = 0; r != 0 && k < kCapSlots; k++)
+		if (cur == r + kRendCap0 + k * kCapStride)
+			return (int)k;
+	return -1;
 }
+
+bool cap_size_ok(u32 w, u32 h) { return (w == 720 || w == 800) && (h == 480 || h == 576); }
+
+bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h) { return cap_slot(r, cur) >= 0 && cap_size_ok(w, h); }
 
 bool is_mvk(u32 w) { return (w & 0x7c) == 0x28; }
 u16 mvk_get(u32 w) { return (u16)((w >> 7) & 0xffff); }
