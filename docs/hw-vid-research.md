@@ -47,14 +47,15 @@ dumps of io-media-nvidia, layermanagerV2 and dev-videoctrl are in
 
 ## 1. Verdict
 
-**Not with the unit's own software. Possibly with patches, but two
-hardware questions are unanswered and there is no clean way to load the
-patches.**
+**Not with the unit's own software. With patches in RAM the DSP decodes
+and sends an 800×480 picture at 30 fps, but the GPU's media port still
+captures 720 samples a line. Whether it can capture 800 is the one open
+question.**
 
 | Path | 800×480 @ 30 | Blocker |
 |---|---|---|
 | DSP H.264 through stock io-media | **No** [confirmed] | io-media refuses width > 720; the DSP decoder and its video signal are 720 wide; an SPS cropped to 720 stays black |
-| DSP H.264 with patched DSP image + io-media | **Maybe** | Does the GPU's media port capture an 800-sample line? Can the DSP decode 45 000 macroblocks/s? How to load the patches? (§3) |
+| DSP H.264 with the DSP and io-media patched in RAM | **Maybe** | The DSP decodes 800×480 at 30 fps and the picture shows, but only ~720 of its columns [confirmed]: the media port captures 720 samples a line, set by io-media through devg-NVMiniRM (§3.2, §3.4) |
 | Software H.264 on the SH4 + GL / 2D draw | **No** [confirmed] | Decode keeps up (~38 fps), getting pixels on screen doesn't (~5 fps; GL upload froze the unit) |
 | GPU "Partial Decode" (VCAP 1) | **No** [confirmed for file playback] | Nothing ever showed on VCAP 1; probably the GPU's MPEG-2 helper, never driven directly |
 | **720×480 anamorphic at 30 fps** | **Closest without patches** [inferred, untested] | 720 columns stretched ×1.11 to 800; all 480 lines kept |
@@ -85,7 +86,7 @@ MP4 avc1 w×h ─> io-media check ─> DSP config ─> H.264 decoder ─> VP2 fr
 | Video port | NvDspCodecs.elf | fixed TI `VPORTDIS_Params`: NTSC 858×525 (720×240 per field) or PAL 864×625 (720×288 per field), 6 frames pitch 720 | cinit 0x8096f908 / 0x8096f9a8 |
 | Frame pool clear | NvDspCodecs.elf | pitch 720 / 360 hard-coded | DSP 0x80860324 / 0x80860330 |
 | Capture of input 1 | io-media-nvidia, one of two renderers (§3.5) | literal width 720, height 480 (576 PAL); `/dev/videoctrl` sizes apply to the camera input only | the renderer the unit runs: file offset 0x139d86; the other one: 0x14a190, 0x14a26e, 0x14b600 |
-| Media port | NV17/18 GPU, via `devg-NVMiniRM` | gets only a scale ratio `(w_in << 16) / w_out`; cannot upscale | 0x20046c, `mpStartImage_NV10` |
+| Media port | NV17/18 GPU, via `devg-NVMiniRM` | captures `SIZE_IN` width samples a line (720), scales them to `SIZE_OUT` (720); cannot upscale | +0x4f0, +0x46c; `mpStartImage_NV10` 0x080b3148 (§3.4) |
 | Layer | `layermanagerV2` / `devg-nv.so` | scales the 720×480 capture to the 800×480 panel | — |
 
 The DSP has **no scaler** anywhere: the decoder writes straight into the
@@ -114,10 +115,10 @@ Details and the NTSC table fields: phone-mirroring.md §7.14.
 
 | # | Where | Change | State |
 |---|---|---|---|
-| 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | fields located [confirmed]; words not written yet |
-| 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | words checked against the unit's image and read in the running DSP over PCI, unchanged [confirmed]; `algAlloc` run in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
-| 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | bytes checked [confirmed] |
-| 4 | io-media, capture width | the capture config's size +0x34 (heap) and the literal 0x14a26e it is copied from on a standard change; at io-media's start, 0x139d86 (§3.5) | bytes checked [confirmed]; in RAM through a PAL→NTSC restart: built in hello13 `cap800`, not yet run |
+| 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | 15 words written in the running DSP over PCI and put back; works [confirmed, hello13 `full800`] |
+| 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | written in the running DSP over PCI and put back; the 800×480 stream decodes [confirmed, hello13 `full800`]. `algAlloc` in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
+| 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | patched in RAM (page 0x91000) and put back; the 800×480 stream is accepted [confirmed, hello13 `full800`] |
+| 4 | the media port's capture width | devg-NVMiniRM's `SIZE_IN` record: width 720 → 800 (§3.4) | built in hello13 `port720` / `port800`, not yet run. io-media's capture-width literals and its renderer's capture configs (§3.5) don't reach the port: patched to 800, nothing changed [confirmed, hello13 `cap800` / `full800`] |
 
 The stream must be **30 fps** (or 24) so the NTSC table is used, with
 `avc1` saying 800×480. 800×480 is 1500 macroblocks, under the decoder's
@@ -130,34 +131,36 @@ while the patched image is loaded [inferred].
 
 ### 3.2 Open hardware questions
 
-1. **Does the media port capture an 800-sample line?** Nothing in
-   software refuses it; the hardware only sees a ratio, so it most likely
-   delimits the line by SAV/EAV [inferred]. Only a car test answers it:
-   patch the capture width (change 4) and play today's 720-wide signal.
-   Right 80 columns black or stale = good; sheared picture = the port
-   counts pixels, and 800 is out. Still open: patching io-media's
-   code page 0x14a000 in RAM (0x14a190, 0x14a26e, 0x14ad20 → 800, read
-   back as 800 through `/proc`) changed nothing: same picture, same media
-   port registers [confirmed, hello13 `cap800`]. None of those words is in
-   the renderer the unit runs (§3.5), so the question was not asked.
-2. **Can the DSP decode 800×480 at 30 fps?** That is 45 000 macroblocks
-   a second, above Level 3's 40 500 (what the decoder is sized for). The
-   most measured on the car is 720×464 at 25 fps (32 625 MB/s) and
-   720×480 at 25 fps (33 750 MB/s) [confirmed]; 800×480 at 30 is
-   ~1.33× that. 30 fps has only run at 720×336 (hello9 `f30`, 28 350
-   MB/s) [confirmed]. The DSP also runs the audio mixer (radio, TDM
-   outputs) at the same time. DM642-class parts are usually quoted for
-   D1 (720×480) at 30 fps H.264 Baseline decode [unverified]; 800×480 is
-   11 % more. **720×480 at 30 fps keeps up** [confirmed, hello13 `fps`]:
-   a live Baseline Level 3.0 stream (40 500 MB/s, the Level 3 maximum)
-   for 30 s, radio on: 0 refused, 0 skipped, lag median ~325 ms (25 fps:
-   ~344 ms), no growth. 800×480 at 30 is 11 % more and untested.
+1. **Does the media port capture an 800-sample line?** Still open.
+   With changes 1–3 in RAM, the 800×480 clip (a 12-pixel green stripe at
+   its left edge, a 12-pixel red one at its right) plays and shows, but
+   both stripes and the right half of the cyan bar are missing: the panel
+   shows source columns ~12 to ~726, stretched to 800 [confirmed, hello13
+   `full800`, filmed]. The media port stays at 1440 bytes a line (+0x4f0
+   = 0x5a0) during that stream [confirmed]. So the DSP sends the wider
+   line and the port takes the first 720 samples of it. The port's
+   width is devg-NVMiniRM's `SIZE_IN` (§3.4), which io-media sets; neither
+   of io-media's capture-width patches reaches it (§3.5). The next test
+   sets `SIZE_IN` to 800 in devg-NVMiniRM's memory and keeps `SIZE_OUT`
+   at 720, so the port should read 800 samples and scale them into
+   today's 720-wide buffer (scale +0x46c = 0x80011c71), with no buffer
+   change at all (hello13 `port720` on today's signal, `port800` on the
+   patched DSP's). If the whole picture then shows, green to red, the
+   port takes 800. A pixel-for-pixel 800 also needs `SIZE_OUT` 800,
+   capture buffers 1600 bytes a line (the pitch is 1536, +0x448 =
+   0xc00 for two interleaved fields) and an 800-wide layer source.
+2. **Can the DSP decode 800×480 at 30 fps?** Yes [confirmed, hello13
+   `full800`]: the patched DSP decoded the 800×480 Baseline clip at 30
+   fps (45 000 macroblocks a second, above Level 3's 40 500) for 30 s,
+   radio on: 0 refused, 0 skipped, no error event, lag min / median / max
+   301 / 327 / 735 ms (the maximum is the start), no growth. 720×480 at
+   30 fps (40 500 MB/s) gives the same ~325 ms.
 
 The BMW CIC project, on the same DM642 but with different firmware,
 patched its decoder to accept 800 wide: the screen showed only the left
 720 columns, and further DSP patches for the full 800 gave line noise
-(phone-mirroring.md §7.15). That is a warning for question 1, not an
-answer: their capture path is not ours.
+(phone-mirroring.md §7.15). Our DSP patches gave a clean picture, cut
+at the capture as theirs was.
 
 ### 3.3 Getting the patches onto the unit
 
@@ -216,7 +219,8 @@ From NvElfLoader and devg-NVTS [confirmed in the binaries]:
   GPU is **10de:0187**, bus 0 devfunc 0x08, BAR0 0xd7000000 (16 MB), BAR1
   0xd8000000 (128 MB) [confirmed, hello13 `gpu`].
 - **The GPU's media port** (BAR0 + 0x200400) during playback
-  [confirmed, hello13 `gpu`/`fps`; meanings inferred from the values]:
+  [values confirmed, hello13 `gpu`/`fps`; meanings confirmed in
+  devg-NVMiniRM, below]:
 
   | Register | 30 fps (NTSC) | 25 fps (PAL) | Meaning |
   |---|---|---|---|
@@ -227,8 +231,33 @@ From NvElfLoader and devg-NVTS [confirmed in the binaries]:
   | +0x46c | 0x80010000 | 0x80010000 | scale 1.0 |
   | +0x4f0 | 0x000005a0 | 0x000005a0 | 1440 bytes a line = 720 pixels × 2 |
 
-  With no video the port keeps the last stream's settings. A capture
-  width of 800 would show as +0x4f0 = 0x640 and +0x450 = 1600 × 488.
+  With no video the port keeps the last stream's settings. +0x440 and
+  +0x444 lie one 1536-byte line apart and +0x448 is 0xc00: the two fields
+  interleave in one frame of pitch 1536.
+- **devg-NVMiniRM programs the media port** [confirmed in the binary].
+  io-media sends the NV class methods `SET_IMAGE_SIZE_IN`,
+  `SET_IMAGE_SIZE_OUT` and `SET_IMAGE_PARMS` (handler 0x080ae890, cases
+  2, 3 and 5), which fill one 0x30-byte record per capture buffer, at
+  object + 0x180 + buffer × 0x30: +0x00 / +0x04 input width / height,
+  +0x08 / +0x0c output width / height, +0x10 buffer offset, +0x14 pitch.
+  Method 0x1f, `mpStartImage_NV10` (0x080b3148), writes the port from
+  that record; it most likely runs for each buffer io-media queues, as
+  the buffer handler 0x080af174 cycles them [inferred]:
+
+  | Register | Value | Where |
+  |---|---|---|
+  | +0x440 / +0x444 | buffer address (+0x10 plus the DMA context's base) | 0x080b32fc / 0x080b33f0 |
+  | +0x448 / +0x44c | pitch, +0x14 | 0x080b3364 / 0x080b3458 |
+  | +0x450 / +0x454 | output width × 2 × output height | 0x080b338a / 0x080b347e |
+  | +0x468 | `((out_h << 10) − 1) / (in_h − 1)`, vertical scale | 0x080b3568 |
+  | +0x46c | `0x80000000 | (in_w << 16) / out_w`, horizontal scale | 0x080b364c |
+  | +0x4f0 | input width × 2: the bytes taken from each line | 0x080b39a0 |
+
+  It reprograms the scale words only when a size differs from the last
+  one it wrote (object + 0x33c + 0x24 / + 0x28). So the port takes
+  `SIZE_IN` width samples a line, and +0x468 = 0x402 means 488 lines in
+  and out. The record is in devg-NVMiniRM's heap, writable through
+  `/proc/<pid>/as` [inferred].
 - **VP2's registers say nothing useful** [confirmed, hello13 `dsp`/`fps`]:
   read through BAR1 + 0x4c0000 they show a few scattered 1/2/3/7/0xf
   values that move between dumps, and none of the port table's size
@@ -264,10 +293,15 @@ mmi3g-srv-starter.cfg), so **the unit runs the 0x08179840 renderer**
 [confirmed in the config].
 
 The renderer keeps three capture configs at +0x614, 0x5c bytes each,
-filled by its constructor (0x0818a100). +0x728 points at the one in use,
-but only the standard handler 0x081822e0 sets it: until io-media's first
-video since boot it is uninitialized heap (read as 0xfffff8ce)
-[confirmed on the car]. In a config, +0x08 is the TV standard,
+filled by its constructor (0x0818a100). +0x728 points at the one in use;
+only the standard handler 0x081822e0 sets it. On the car, the object at
+0x08363644 never gets there: +0x728 stays 0xfffff8ce and the three
+configs hold sizes 0 × 0, 1 × 1 and 0 × 0, before and after streams at
+25 fps, 30 fps and 800×480 [confirmed, hello13 `cap800` / `full800`].
+Whatever io-media sends devg-NVMiniRM as `SIZE_IN` (§3.4) doesn't come
+from these configs, and patching io-media's capture-width literal
+(0x14a26e) changed nothing either [confirmed]. Which code makes the
+720 that reaches devg-NVMiniRM is not traced. In a config, +0x08 is the TV standard,
 +0x18 / +0x1c the capture rectangle and +0x34 / +0x38 the capture size
 [confirmed in the binary: 0x0818a100, 0x0818a1c0, 0x08182220]. The capture
 start (0x08181f00 → 0x0817f240) makes six capture surfaces of +0x34 ×
@@ -275,11 +309,9 @@ start (0x08181f00 → 0x0817f240) makes six capture surfaces of +0x34 ×
 literal (0x14a26e) into config 0 through 0x0818a1c0 and restarts the
 capture **only when something changed**, e.g. the TV standard [confirmed
 in the binary]. So a 30 fps stream after a 30 fps stream reuses the old
-surfaces; this is why patching the code page between two NTSC streams
-changed nothing. A PAL stream (25 fps) in between makes the next NTSC
-stream restart the capture from the config [inferred]. The config is in
-io-media's heap, writable through `/proc/<pid>/as` [inferred; hello13
-`cap800`, not yet run].
+surfaces [confirmed in the binary]. A PAL stream (25 fps) between two
+NTSC ones did not change the media port either [confirmed, hello13
+`cap800`], so for the unit this path is a dead end.
 
 ---
 
@@ -343,9 +375,10 @@ receiver's catch-up logic already handles the latter.
 1. **720×480 anamorphic at 30 fps** (phone side only). Answers whether
    the DSP keeps up at Level 3's maximum and whether the result looks
    good enough that 800 isn't worth it.
-2. **hello13** (src/hello13/README.md): the GPU's media-port registers,
-   io-media's page in RAM, 720×480 at 25 and 30 fps, VP2 while streaming,
-   and the media-port probe (capture 800 in RAM, today's 720 signal, put
-   back afterwards). Reading the DSP's memory is done (§3.4).
-3. If the port captures 800: patch the DSP's port table and decoder in
-   RAM (§3.1 changes 1–2, §3.4) and test 800×480 at 30 fps end to end.
+2. Done: reading and writing the DSP and io-media in RAM, 720×480 and
+   800×480 at 30 fps through the patched DSP (§3.2, §3.4).
+3. **hello13 `port720` / `port800`** (src/hello13/README.md): devg-NVMiniRM's
+   `SIZE_IN` width 800, on today's 720 signal and on the patched DSP's
+   800 signal. Does the whole 800-wide picture reach the panel?
+4. If it does: `SIZE_OUT` 800 with 1600-byte capture buffers and an
+   800-wide layer source, for pixel for pixel.

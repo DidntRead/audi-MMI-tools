@@ -1038,15 +1038,16 @@ MP4 avc1 w×h ──> io-media check ──> DSP config ──> H.264 decoder �
    from io-media, not from `/dev/videoctrl`:** io-media's IPC handler
    (0x08119bc0) passes the videoctrl viewport, output size and PAL flag
    only for source 0 (the ADV7180) [confirmed, 0x08119d08–0x08119d86]. For
-   the DSP input its `CNvRenderNEDL_VIP` capture uses a literal width of
-   720 and a height of 480 (576 for PAL), at 0x0818a190, 0x0818a26e and
-   0x0818ad20 [confirmed]. So the HMI's viewport (x 6, width 708) applies
-   to the camera only. Nothing along the chain (dev-videoctrl, libgf,
+   the DSP input io-media sends devg-NVMiniRM a capture of 720 × 480 (576
+   for PAL) as `SET_IMAGE_SIZE_IN` / `SIZE_OUT`; the literals at
+   0x0818a190, 0x0818a26e and 0x0818ad20 are not where it comes from on
+   the unit (hw-vid-research.md §3.4, §3.5) [confirmed]. So the HMI's
+   viewport (x 6, width 708) applies to the camera only. Nothing along the chain (dev-videoctrl, libgf,
    io-display, devg-nv, libned, NVMiniRM) checks the width against a
-   maximum [confirmed]. The hardware gets the input width only as a scale
-   ratio (`(w_in << 16) / w_out` in 0x20046c, `mpStartImage_NV10`
-   0x080b3148), so it most likely takes the active line from the BT.656
-   SAV/EAV codes [inferred]. The port cannot upscale (the filter setup at
+   maximum [confirmed]. The port takes `SIZE_IN` width samples from each
+   line (+0x4f0) and scales them to `SIZE_OUT` (`(w_in << 16) / w_out` in
+   0x20046c, `mpStartImage_NV10` 0x080b3148) [confirmed in the binary].
+   The port cannot upscale (the filter setup at
    0x080b3bb0 fails if output > input) [confirmed]; the layer scales to
    the panel.
 
@@ -1189,23 +1190,16 @@ How to get the patches onto a running unit (efs-system stays untouched):
 
 **What is still open:**
 
-- **Whether the media port captures an 800-sample line.** Nothing in
-  software refuses it; the hardware sees only a ratio. Whether it stops at
-  EAV or counts pixels is only answered on the car. The probe needs no DSP
-  change: patch io-media's capture width to 800 and play today's
-  720-wide signal (in a patched io-media copy from the card: the in-memory
-  patch is refused, above). The right 80 columns black or stale = it stops at EAV
-  (good); garbage or a sheared picture = it counts pixels. A read-only
-  look first: with a clip playing, map the GPU's BAR0 and read 0x200448
-  (pitch), 0x200450 (buffer length), 0x200468 and 0x20046c (scale) to see
-  the sizes io-media really sends.
+- **Whether the media port captures an 800-sample line.** With the DSP
+  patched, the 800×480 picture reaches the port, which takes 720 samples
+  of each line: hw-vid-research.md §3.2.
 - What CAL does if the picture is wider than the output pitch (only
   matters if the pitch patch is left out).
 - Internal-L2 headroom with other DSP tasks running, and whether
   NvElfLoader checks the image.
 
-The decoder itself is no longer an unknown: with the four words above it
-should accept 800×480 [inferred from the code and the emulated
-allocation].
+The decoder itself is no longer an unknown: with the four words above,
+written in the running DSP, it decodes 800×480 at 30 fps
+(hw-vid-research.md §3.2) [confirmed].
 
 If the VCAP refuses, 720×480 anamorphic is the best this hardware does.
