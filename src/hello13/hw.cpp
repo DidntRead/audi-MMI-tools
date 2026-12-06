@@ -11,8 +11,10 @@ extern "C" {
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <devctl.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/procfs.h>
 #include <unistd.h>
 
 // The unit's libc (lib/c/services/pci.c in openqnx); no <hw/pci.h> in the sysroot.
@@ -499,28 +501,35 @@ bool IomPage::live_is(u16 v) const
 	return true;
 }
 
-// ---- io-media's writable memory ----
+// ---- another process's memory: /proc/<pid>/as ----
 
-std::string iom_read32(int pid, u32 addr, u32 *v)
+std::string as_read(int pid, u32 addr, u8 *out, usize n)
 {
 	char path[64];
 	std::snprintf(path, sizeof(path), "/proc/%d/as", pid);
 	int fd = ::open(path, O_RDONLY);
 	if (fd < 0)
 		return errstr(path);
-	u8 b[4] = {};
-	isize n = pread(fd, b, 4, (off_t)addr);
+	isize got = pread(fd, out, n, (off_t)addr);
 	int e = errno;
 	::close(fd);
-	if (n != 4) {
-		errno = e;
+	if (got != (isize)n) {
+		errno = got < 0 ? e : EIO;
 		return errstr("read /proc as");
 	}
-	*v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
 	return "";
 }
 
-std::string iom_write32(int pid, u32 addr, u32 v)
+std::string as_read32(int pid, u32 addr, u32 *v)
+{
+	u8 b[4] = {};
+	std::string err = as_read(pid, addr, b, 4);
+	if (err.empty())
+		*v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+	return err;
+}
+
+std::string as_write32(int pid, u32 addr, u32 v)
 {
 	char path[64];
 	std::snprintf(path, sizeof(path), "/proc/%d/as", pid);
@@ -536,10 +545,30 @@ std::string iom_write32(int pid, u32 addr, u32 v)
 		return errstr("write /proc as");
 	}
 	u32 back = 0;
-	std::string err = iom_read32(pid, addr, &back);
+	std::string err = as_read32(pid, addr, &back);
 	if (err.empty() && back != v)
 		err = "did not read back";
 	return err;
+}
+
+std::string as_maps(int pid, std::vector<Seg> &out)
+{
+	constexpr int kMax = 512;
+	static procfs_mapinfo raw[kMax];
+	char path[64];
+	std::snprintf(path, sizeof(path), "/proc/%d/as", pid);
+	int fd = ::open(path, O_RDONLY);
+	if (fd < 0)
+		return errstr(path);
+	int n = 0;
+	int rc = devctl(fd, DCMD_PROC_MAPINFO, raw, sizeof(raw), &n);
+	::close(fd);
+	if (rc != EOK)
+		return std::string(path) + ": MAPINFO: " + std::strerror(rc);
+	out.clear();
+	for (int i = 0; i < n && i < kMax; i++)
+		out.push_back({(u64)raw[i].vaddr, (u64)raw[i].size, (u32)raw[i].flags});
+	return "";
 }
 
 } // namespace hw

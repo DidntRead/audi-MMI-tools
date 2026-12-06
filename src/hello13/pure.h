@@ -2,8 +2,8 @@
  * pure.h - hello13's parts that touch no hardware (host-tested in
  * tests/test_hello13.cpp): the PCI driver's device info, the DSP image's
  * load records, register dumps annotated with known values, the RAM ranges
- * from `pidin syspage=asinfo`, the page search and io-media's capture-width
- * page.
+ * from `pidin syspage=asinfo`, the page search, io-media's size check and
+ * devg-NVMiniRM's capture records.
  */
 #ifndef HELLO13_PURE_H
 #define HELLO13_PURE_H
@@ -116,10 +116,6 @@ struct IomWords {
 	u32 vaddr(u32 i) const { return kIomTextVaddr + page_off + offs[i]; }
 };
 
-// 0x0818a100 / 0x0818a1c0 / (unreferenced) 0x0818a800: the capture width
-// the renderer copies into its capture object when the TV standard changes
-// (0x081822e0 -> 0x0818a1c0).
-constexpr IomWords kIomCapWidth = {"capture width", 0x14a000, {0x190, 0x26e, 0xd20}, 3, 720};
 // FUN_080d1760, the DSP video configure: width > 720 refused.
 constexpr IomWords kIomSizeCheck = {"size check", 0x91000, {0x8ea, 0, 0}, 1, 720};
 
@@ -130,26 +126,32 @@ bool iom_words_are(const IomWords &w, const u8 *page, u16 want);
 // Set all n to v.
 void iom_set_words(const IomWords &w, u8 *page, u16 v);
 
-// ---- io-media's capture object (0x08179840's renderer, NMSDK_DSP_PD=1) ----
+// ---- devg-NVMiniRM's capture records (docs/hw-vid-research.md 3.4) ----
 //
-// The renderer is made once; its pointer sits at 0x08363644. Its ctor fills
-// three capture configs, 0x5c bytes each from +0x614 (0x0818a100). +0x728
-// points at the one in use, but only once the standard handler 0x081822e0
-// has run (the first video since boot): the ctor leaves it as heap garbage.
-// In a config: +0x08 TV standard (1 = PAL), +0x18 / +0x1c the capture
-// rectangle's width / height, +0x34 / +0x38 the capture size (0x0818a100,
-// 0x0818a1c0). The capture surfaces are made from +0x34 x +0x38 when the
-// capture starts (0x0817f240).
-constexpr u32 kRendererPtr = 0x08363644;
-constexpr u32 kRendCapCur = 0x728, kRendCap0 = 0x614, kCapStride = 0x5c, kCapSlots = 3;
-constexpr u32 kCapStd = 0x08, kCapRectW = 0x18, kCapRectH = 0x1c, kCapW = 0x34, kCapH = 0x38;
+// io-media's SET_IMAGE_SIZE_IN / SIZE_OUT / PARMS (handler 0x080ae890) fill
+// one record per capture buffer, 0x30 apart from object + 0x180.
+// mpStartImage_NV10 (0x080b3148) writes the GPU's media port from it:
+// +0x4f0 = in_w * 2 (bytes taken from each line), +0x46c = 0x80000000 |
+// (in_w << 16) / out_w, +0x450 = out_w * 2 * out_h, +0x448 = pitch.
+constexpr u32 kRecInW = 0x00, kRecInH = 0x04, kRecOutW = 0x08, kRecOutH = 0x0c, kRecOffset = 0x10,
+              kRecPitch = 0x14, kRecWords = 6, kRecStride = 0x30;
+constexpr usize kRecMax = 16;
 
-// Which config cur points at (r + 0x614 + k * 0x5c, k < 3), or -1.
-int cap_slot(u32 r, u32 cur);
-// Sizes that look like a capture: w 720 or 800, h 480 or 576.
-bool cap_size_ok(u32 w, u32 h);
-// cur is one of the renderer's configs and its sizes look like a capture?
-bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h);
+// w = kRecWords words of a record. A capture of the DSP's signal: input
+// width 720 (or 800, ours), output 720 wide, input and output 480, 488 or
+// 576 lines, and the pitch the media port shows (+0x448).
+bool rm_rec_ok(const u32 *w, u32 pitch);
+// Addresses (base + offset, 4-aligned) of the records in buf.
+std::vector<u32> rm_find_recs(const u8 *buf, usize n, u32 base, u32 pitch);
+// What +0x46c holds for these widths (0 if out_w is 0).
+u32 pme_hscale(u32 in_w, u32 out_w);
+
+// QNX 6.3.2 <sys/mman.h> mapping flags (DCMD_PROC_MAPINFO)
+constexpr u32 kMapShareMask = 0x0000000f, kMapPrivate = 0x00000002, kMapProtWrite = 0x00000200,
+              kMapPhys = 0x00010000;
+// A segment worth scanning: private, writable, RAM (not device memory:
+// reading the GPU's registers through /proc could disturb it), at most 16 MB.
+bool rm_seg_ok(u32 flags, u64 size);
 
 // ---- the DSP: 800 wide (docs/phone-mirroring.md 7.14) ----
 

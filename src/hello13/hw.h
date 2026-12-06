@@ -19,8 +19,8 @@
  *         mem_offset64(NOFD), checked uncached against the file; patched
  *         through an uncached mapping and checked through /proc/<pid>/as.
  *         revert() is safe to call any time (also from quit's hard path).
- *  IomMem io-media's own (writable) memory through /proc/<pid>/as: the
- *         capture object's sizes.
+ *  as_*   another process's memory through /proc/<pid>/as (devg-NVMiniRM's
+ *         capture records) and its list of mappings.
  */
 #ifndef HELLO13_HW_H
 #define HELLO13_HW_H
@@ -105,7 +105,7 @@ constexpr usize kVp2Words = 256;      // 1 KB of VP2's registers
 // SIGCONT to a devg-NVTS paged_read left stopped (quit's cleanup).
 void resume_nvts();
 
-// ---- io-media's capture-width page ----
+// ---- one page of io-media's code (the size check) ----
 
 class IomPage {
 public:
@@ -139,10 +139,19 @@ private:
 	std::atomic<bool> active_{false};
 };
 
-// ---- io-media's writable memory ----
+// ---- another process's memory ----
 
-std::string iom_read32(int pid, u32 addr, u32 *v);
-std::string iom_write32(int pid, u32 addr, u32 v);
+std::string as_read(int pid, u32 addr, u8 *out, usize n);
+std::string as_read32(int pid, u32 addr, u32 *v);
+// Written, then read back.
+std::string as_write32(int pid, u32 addr, u32 v);
+
+struct Seg {
+	u64 vaddr = 0, size = 0;
+	u32 flags = 0;            // QNX MAP_* / PROT_* bits (pure.h kMap*)
+};
+// DCMD_PROC_MAPINFO of /proc/<pid>/as
+std::string as_maps(int pid, std::vector<Seg> &out);
 
 } // namespace hw
 

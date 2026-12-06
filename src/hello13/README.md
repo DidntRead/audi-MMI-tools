@@ -8,17 +8,16 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 
 | Test | What | Question |
 |---|---|---|
-| `gpu` | read only: the GPU's media-port registers 0x200400–0x2004ff (BAR0) | what io-media programs for the DSP's capture |
-| `dsp` | read only: the DM642's VP2 registers (BAR1, 0x01cc0000); the memory window at the page devg-NVTS left; then, devg-NVTS paused, the code page, the four decoder words of the 800 patch and the live NTSC / PAL port tables, each compared with `/etc/NvDspCodecs.elf` | can an app read (and so patch) the DSP? which signal does the DSP send? |
-| `page` | read only: the physical address of io-media-nvidia's capture-width page (file offset 0x14a000), from `mem_offset64` of our own mapping of the file; that one page read uncached and compared with the file | where is io-media's code page in physical RAM? |
-| `fps` | a live 720×480 stream at 25, then at 30 frames a second, 30 s each; registers sampled at 12 s | does the DSP keep up at Level 3's maximum (40 500 macroblocks/s)? PAL at 25, NTSC at 30? |
-| `cap800` | io-media's capture width set to 800 in its code (page 0x14a000) and in the running renderer's capture object (its heap, through `/proc`); 6 s at 25 fps so io-media restarts its capture, then the 720×480 stream at 30 fps for 25 s; all back to 720 and the stream again | does the media port take 800 (`+0x4f0` = 1600 bytes a line)? right edge black (stops at EAV) or picture slanted (counts pixels)? |
-| `full800` | all four changes of docs/phone-mirroring.md §7.14: io-media's size check (page 0x91000) and capture width; after a 25 fps kick, the DSP's decoder words, frame-pool pitch and live NTSC port table written over PCI; the 800×480 stream at 30 fps for 30 s; all back, then 720 again | does an 800×480 picture reach the panel pixel for pixel? |
+| `port720` | the 720×480 stream at 30 fps; 9 s in, devg-NVMiniRM's capture records get input width 800 (output stays 720), 15 s later 720 again | does the media port take 800 samples a line (`+0x4f0` = 1600 bytes, `+0x46c` = 0x80011c71)? What does today's 720 signal look like then: squeezed with a dark strip on the right, slanted, unchanged? |
+| `port800` | io-media's size check and the DSP set for 800 (decoder words, frame-pool pitch, live NTSC port table, after a 25 fps kick); the 800×480 stream at 30 fps; 10 s in the same record change, 16 s later back; then all back and 720 again | does the whole 800-wide picture (green left edge, red right edge) reach the panel? |
 
-`cap800,full800` run by default (about 4 minutes); `all` runs every test.
-`cap800` and `full800` change io-media and the DSP in RAM; every change is
-put back at the end of its test and on every exit path, and a reboot undoes
-it in any case.
+Both run by default (about 4 minutes); `all` is the same. Every change is
+in RAM, put back at the end of its stream and on every exit path, and a
+reboot undoes it in any case.
+
+Retired (answered, see [State](#state)): `gpu`, `dsp`, `page`, `fps`,
+`cap800`, `full800`. `port800` keeps full800's patches as its first
+step.
 
 ## How it works
 
@@ -43,89 +42,94 @@ it in any case.
 - **io-media's page.** hello13 maps the file's page `MAP_SHARED` itself;
   procnto keeps one copy of a file's code for every process, so
   `mem_offset64(addr, NOFD, ...)` gives the physical page io-media runs
-  from [inferred] (`posix_mem_offset64` gives only the file offset). The
-  address must lie in a `memory/ram` range of `pidin syspage=asinfo`, and
-  the page, read uncached, must equal the file. Scanning all RAM instead
-  (cached 1 MB `mmap_device_memory` mappings from 0x08000000) froze the
-  unit, which then rebooted [confirmed]. `cap800` writes each
-  match through an uncached mapping, reads 256 KB to push the old line
-  out of the operand cache, and keeps the copy that `/proc/<pid>/as`
-  reads back as 800; any other copy is put back at once.
+  from [confirmed]. The address must lie in a `memory/ram` range of
+  `pidin syspage=asinfo`, and the page, read uncached, must equal the
+  file. Scanning all RAM instead (cached 1 MB `mmap_device_memory`
+  mappings from 0x08000000) froze the unit, which then rebooted
+  [confirmed]. The size check (page 0x91000) is written through an
+  uncached mapping, 256 KB are read to push the old line out of the
+  operand cache, and `/proc/<pid>/as` must read the new value back.
 - **The stream.** `c13_h264_480.h264` (`make sd`): 720×480 Baseline
   Level 3.0, green stripe at the left edge, red at the right, an 80-pixel
   grid and a frame counter. `c13_h264_800.h264` is the same at 800×480
   (`level_idc` 30). Fed through VIDEO's `HwStream` at 25 or 30 frames a
   second.
-- **The capture object.** io-media's renderer (pointer at 0x08363644) keeps
-  three capture configs at +0x614 (0x5c bytes each); +0x728 points at the
-  one in use only after io-media's first video since boot, so hello13
-  writes the configs at their fixed offsets and never follows +0x728 blind;
-  in a config +0x34 / +0x38 is the capture size the surfaces are made
-  from. io-media copies the width literal into it and restarts the
-  capture only when the TV standard changes (0x081822e0), so each test
-  plays 6 s at 25 fps (PAL) before the 30 fps (NTSC) stream.
-  docs/hw-vid-research.md §3.5.
+- **devg-NVMiniRM's capture records.** One 0x30-byte record per capture
+  buffer: +0x00 / +0x04 input width / height, +0x08 / +0x0c output, +0x14
+  pitch; `mpStartImage_NV10` writes the media port from it
+  (docs/hw-vid-research.md §3.4). hello13 lists devg-NVMiniRM's mappings
+  (`DCMD_PROC_MAPINFO`, saved as `rm_maps.txt`), reads only its private
+  writable RAM (no device memory) through `/proc/<pid>/as`, and takes the
+  records that read 720 or 800 in, 720 out, the same 480 / 488 / 576
+  lines in and out and the pitch the port shows (+0x448); more than 16
+  matches and it writes nothing. Only the input width is written (720 →
+  800), so the buffers and their length stay as they are. It is checked
+  once a second while set (io-media may send `SIZE_IN` again) and put
+  back to 720 15 s later.
 - **DSP writes.** As the paged reads, with devg-NVTS stopped; every word
   is checked (old or new value) before any is written and read back
   after. VideoStart rebuilds the video port from the table on every
   stream, but the frame pool is cleared with the pool pitch × 576 lines
-  for PAL: so `full800` writes the DSP only after its 25 fps kick, and
+  for PAL: so `port800` writes the DSP only after its 25 fps kick, and
   puts it back before the next one.
 
 ## Reading the results
 
 `var/hello13.log`, and in `var/hello13/`: `regs_<tag>.txt` (one dump per
-stream: `kick25`, `cap800`, `back25`, `cap720`, `full800`, `after720`;
-with `all` also `idle`, `dsp_idle`, `fps25`, `fps30`), `pidin_*.txt`,
-`slog.txt`.
+sample: `port720` before, `port720_on`, `port720_off`, the same for
+`port800`, plus `kick25`, `back25`, `after720`), `rm_maps.txt`,
+`pidin_*.txt`, `slog.txt`.
 
 | Line | Meaning |
 |---|---|
-| `capture object before: renderer ..., +0x728 = ...; [0] ... size 720 x 480 ...` | the renderer's three configs found in io-media's heap (`*` = in use; none right after boot) |
-| `patch capture width: ... io-media now reads 800 800 800` + `capture object [k]: size width -> 800 ...: ok` | both width writes reached io-media |
-| `capture object after the 25 fps stream: ... size 800 x 576` | io-media restarted its capture with our width |
-| `RESULT cap800 port: media port line 1600 bytes (800 wide)` | the media port is set for 800 (1440 = still 720) |
-| `pme +0x4f0` / `+0x450` in `regs_cap800` | the line and buffer sizes behind that |
-| `RESULT dsp 800: written (19 words ...)` | the DSP's decoder, frame pool and NTSC table set for 800 |
-| `RESULT full800: ... TIME n ... refused 0`, `lag=` | the 800×480 stream played; `errors` or no TIME = the DSP refused it |
-| `RESULT dsp revert: back`, `RESULT capture width revert: back to 720` | everything put back |
+| `devg-NVMiniRM pid N: ... K record(s) with pitch 0xc00` + `record 0x...: in 720 x 488, out 720 x 488, ...` | the capture records found (one per capture buffer expected) |
+| `RESULT rm 800: K of K record(s) set to 800 in` | written |
+| `rm: ... back at 720 (io-media sent SIZE_IN again?)` | io-media rewrote them; hello13 sets them again |
+| `RESULT <test> port: the port took the 800 (line 1600 bytes)` | the media port is programmed for 800 samples a line |
+| `RESULT <test> port with 800 in: line 1600 bytes (800 wide), scale 0x80011c71` | the register values behind that |
+| `RESULT rm revert: K record(s) back to 720`, `RESULT dsp revert: back`, `patch size check: back to 720` | everything put back |
 | `restore: NOT everything is back` | restart the MMI |
 
-| Seen in `cap800` | Meaning |
+| Seen in `port720` while set | Meaning |
 |---|---|
-| right ~80 columns black or frozen, the rest as before | the port stops at the line's end: an 800-wide signal from a patched DSP would be captured |
-| picture slanted or torn | the port counts pixels: 800 needs a matching signal or is out |
-| nothing changes, `pme` the same | the media port's width doesn't come from the capture object |
+| picture ~90 % wide, a dark strip at the right | the port counts 800 samples past the 720 picture into the blanking: it takes 800 |
+| picture as before | the port stops at EAV, or the record change didn't reach it (`port` line) |
+| slanted, torn, rolling | the port lost the line structure: the wider line breaks the capture |
 
-| Seen in `full800` | Meaning |
+| Seen in `port800` while set | Meaning |
 |---|---|
-| the whole 800×480 picture, green left edge and red right edge, square grid | 800×480 works pixel for pixel |
-| left 720 columns only, or a dark strip on the right | the capture or the signal still stops at 720 |
-| skewed, torn, line noise | a pitch doesn't match (decoder, frame pool, port table) |
-| black, no TIME events | io-media or the DSP refused the stream (see `errors`) |
+| the whole picture, green left and red right edge, ~90 % detail | 800 wide reaches the panel (through a 720-wide buffer) |
+| still cut at the right | the port stops at 720 whatever `SIZE_IN` says |
+| skewed, torn, line noise | the 800-sample line doesn't fit what the port expects |
 
 ## Running
 
-`hello13 <sd_path> [test,test,...]`, e.g. `hello13 /fs/sd0 gpu,dsp,page`
-(read only).
+`hello13 <sd_path> [test,test,...]`, e.g. `hello13 /fs/sd0 port720`.
 
 ## State
 
-All five tests ran on the car with no crash [confirmed]. Findings are in
-docs/hw-vid-research.md §3.2–3.5.
+`port720` and `port800`: built, not yet run on the car.
 
-- `gpu`: GPU 10de:0187 attached; the media port dump names NTSC/PAL and
-  the 1440-byte line.
-- `dsp`: the window and the paged reads match the image, devg-NVTS is
-  stopped for under 1 ms, the decoder words and both port tables are as
-  in the image. The VP2 dumps are noise (no size words).
+What the retired tests found [confirmed on the car; details in
+docs/hw-vid-research.md §3]:
+
+- `gpu`: GPU 10de:0187; the media port dump names NTSC/PAL and the
+  1440-byte line.
+- `dsp`: the DSP's memory can be read over PCI with devg-NVTS stopped for
+  under 1 ms; the decoder words and both port tables are as in the
+  image. The VP2 dumps are noise (no size words).
 - `page`: `mem_offset64` finds io-media's page (one match, uncached read
   equals the file).
 - `fps`: 720×480 at 25 and at 30 fps, 30 s each: 0 refused, 0 skipped,
-  lag median ~344 / ~325 ms. The DSP keeps up at 30.
-- `cap800` (first version, code page only, 30 fps after 30 fps): the
-  write reached io-media (`/proc` reads 800) and was put back, but the
-  picture and the media port stayed as at 720: io-media never restarted
-  its capture. Rebuilt with the object write and the 25 fps kick; not yet
-  run on the car.
-- `full800`: built, not yet run on the car.
+  lag median ~344 / ~325 ms.
+- `cap800`: io-media's capture-width literal (page 0x14a000) and its
+  renderer's capture configs (0x08363644) don't reach the media port: the
+  literal patched to 800 changed nothing through a PAL→NTSC restart, and
+  the renderer's +0x728 is never set on the unit (its configs hold 0 × 0
+  / 1 × 1).
+- `full800`: with io-media's size check, the four decoder words, the
+  frame-pool pitch and 15 NTSC table words set for 800, the 800×480 clip
+  plays at 30 fps for 30 s (0 refused, no error, lag median ~327 ms) and
+  shows, but only source columns ~12 to ~726, stretched to the panel;
+  the media port stays at 1440 bytes a line. Everything went back, and
+  720 played normally after it.

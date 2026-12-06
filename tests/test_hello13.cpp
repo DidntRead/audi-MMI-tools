@@ -1,6 +1,7 @@
 // test_hello13.cpp - hello13's pure parts (src/hello13/pure.h): the PCI
 // driver's device info, the DSP image's records and cinit tables, register
-// notes, RAM ranges from pidin, the page search and io-media's width words.
+// notes, RAM ranges from pidin, the page search, io-media's size check and
+// devg-NVMiniRM's capture records.
 #include "types.h"
 #include "check.h"
 #include "pure.h"
@@ -260,7 +261,8 @@ void test_in_ranges()
 
 void test_iom_words()
 {
-	const pure::IomWords &w = pure::kIomCapWidth;
+	// three words in a page (io-media's old capture-width page)
+	const pure::IomWords w = {"three", 0x14a000, {0x190, 0x26e, 0xd20}, 3, 720};
 	std::vector<u8> page(pure::kPage, 0xaa);
 	pure::iom_set_words(w, page.data(), 720);
 	CHECK(pure::iom_words_are(w, page.data(), 720));
@@ -295,7 +297,7 @@ void test_unit_iom()
 		std::printf("test_hello13: %s not here, io-media checks skipped\n", path);
 		return;
 	}
-	for (const pure::IomWords *w : {&pure::kIomCapWidth, &pure::kIomSizeCheck}) {
+	for (const pure::IomWords *w : {&pure::kIomSizeCheck}) {
 		std::vector<u8> page(pure::kPage);
 		CHECK_EQ(std::fseek(f, (long)w->page_off, SEEK_SET), 0);
 		CHECK_EQ(std::fread(page.data(), 1, page.size(), f), page.size());
@@ -304,21 +306,79 @@ void test_unit_iom()
 	std::fclose(f);
 }
 
-void test_cap_obj()
+void test_rm_recs()
 {
-	const u32 r = 0x0839a000;
-	CHECK(pure::cap_obj_ok(r, r + 0x614, 720, 480));
-	CHECK(pure::cap_obj_ok(r, r + 0x614 + 0x5c, 800, 576));
-	CHECK(!pure::cap_obj_ok(r, r + 0x618, 720, 480));     // not a config
-	CHECK(!pure::cap_obj_ok(r, r + 0x614, 704, 480));
-	CHECK(!pure::cap_obj_ok(r, r + 0x614, 720, 488));
-	CHECK(!pure::cap_obj_ok(0, 0x614, 720, 480));
-	CHECK(!pure::cap_obj_ok(r, r + 0x728, 720, 480));     // +0x728 is the pointer itself
-	CHECK(!pure::cap_obj_ok(r, 0xfffff8ce, 720, 480));    // unset after boot (5.12 v2)
-	CHECK_EQ(pure::cap_slot(r, r + 0x6cc), 2);
-	CHECK_EQ(pure::cap_slot(r, r + 0x728), -1);
-	CHECK(pure::cap_size_ok(800, 480));
-	CHECK(!pure::cap_size_ok(0, 0));
+	// the unit's record during a 30 fps stream: 720 x 488 in and out, pitch 0xc00
+	const u32 rec[pure::kRecWords] = {720, 488, 720, 488, 0x01512000, 0xc00};
+	CHECK(pure::rm_rec_ok(rec, 0xc00));
+	CHECK(!pure::rm_rec_ok(rec, 0xa00));                   // another pitch
+	CHECK(!pure::rm_rec_ok(rec, 0));
+	u32 r[pure::kRecWords];
+	std::memcpy(r, rec, sizeof(r));
+	r[0] = 800;
+	CHECK(pure::rm_rec_ok(r, 0xc00));                       // ours, for the way back
+	r[2] = 800;
+	CHECK(!pure::rm_rec_ok(r, 0xc00));                      // output 800: not ours
+	std::memcpy(r, rec, sizeof(r));
+	r[1] = r[3] = 576;
+	CHECK(pure::rm_rec_ok(r, 0xc00));                       // PAL
+	r[3] = 488;
+	CHECK(!pure::rm_rec_ok(r, 0xc00));                      // lines in != out
+	r[1] = r[3] = 708;
+	CHECK(!pure::rm_rec_ok(r, 0xc00));
+	std::memcpy(r, rec, sizeof(r));
+	r[0] = 708;
+	CHECK(!pure::rm_rec_ok(r, 0xc00));                      // the camera's viewport
+
+	// two records 0x30 apart, one 2 bytes off alignment, junk around
+	std::vector<u8> buf(0x200, 0x11);
+	std::memcpy(buf.data() + 0x40, rec, sizeof(rec));
+	std::memcpy(buf.data() + 0x70, rec, sizeof(rec));
+	std::memcpy(buf.data() + 0x102, rec, sizeof(rec));
+	std::memcpy(buf.data() + 0x1e8, rec, sizeof(rec));     // ends exactly at the buffer's end
+	std::vector<u32> at = pure::rm_find_recs(buf.data(), buf.size(), 0x08100000, 0xc00);
+	CHECK_EQ(at.size(), 3u);
+	if (at.size() == 3) {
+		CHECK_EQ(at[0], 0x08100040u);
+		CHECK_EQ(at[1], 0x08100070u);
+		CHECK_EQ(at[2], 0x081001e8u);
+	}
+	CHECK(pure::rm_find_recs(buf.data(), 0x1ff, 0, 0xc00).size() == 2);
+
+	// +0x46c as the unit shows it, and what 800 in makes of it
+	CHECK_EQ(pure::pme_hscale(720, 720), 0x80010000u);
+	CHECK_EQ(pure::pme_hscale(800, 720), 0x80011c71u);
+	CHECK_EQ(pure::pme_hscale(800, 0), 0u);
+
+	CHECK(pure::rm_seg_ok(0x00080302, 0x10000));            // MAP_PRIVATE|MAP_ANON, rw
+	CHECK(!pure::rm_seg_ok(0x00080301, 0x10000));           // shared
+	CHECK(!pure::rm_seg_ok(0x00000102, 0x10000));           // read only
+	CHECK(!pure::rm_seg_ok(0x00010302, 0x1000));            // device memory
+	CHECK(!pure::rm_seg_ok(0x00080302, 64u << 20));         // too big
+	CHECK(!pure::rm_seg_ok(0x00080302, 0));
+}
+
+// The literal-pool words behind the register table of hw-vid-research.md 3.4.
+void test_unit_rm()
+{
+	const char *path = "third_party/HN+R_EU_AU_P1001/extracted/MU9411/ifs-root/51/mnt/ifs-root/usr/bin/devg-NVMiniRM";
+	FILE *f = std::fopen(path, "rb");
+	if (f == nullptr) {
+		std::printf("test_hello13: %s not here, devg-NVMiniRM checks skipped\n", path);
+		return;
+	}
+	const u32 spots[][2] = {
+		{0x080b33dc, 0x200440}, {0x080b33e0, 0x200448}, {0x080b33e4, 0x200450},
+		{0x080b35d4, 0x200468}, {0x080b36ec, 0x20046c}, {0x080b3a50, 0x2004f0},
+	};
+	for (const auto &sp : spots) {
+		u8 b[4] = {};
+		CHECK_EQ(std::fseek(f, (long)(sp[0] - 0x08040000), SEEK_SET), 0);   // text at file offset 0
+		CHECK_EQ(std::fread(b, 1, 4, f), 4u);
+		u32 v = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+		CHECK_EQ(v, sp[1]);
+	}
+	std::fclose(f);
 }
 
 void test_mvk()
@@ -342,7 +402,8 @@ int main()
 	test_in_ranges();
 	test_iom_words();
 	test_unit_iom();
-	test_cap_obj();
+	test_rm_recs();
+	test_unit_rm();
 	test_mvk();
 	CHECK_DONE();
 }

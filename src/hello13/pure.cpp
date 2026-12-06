@@ -217,17 +217,38 @@ void iom_set_words(const IomWords &w, u8 *page, u16 v)
 	}
 }
 
-int cap_slot(u32 r, u32 cur)
+bool rm_rec_ok(const u32 *w, u32 pitch)
 {
-	for (u32 k = 0; r != 0 && k < kCapSlots; k++)
-		if (cur == r + kRendCap0 + k * kCapStride)
-			return (int)k;
-	return -1;
+	u32 h = w[kRecInH / 4];
+	return (w[kRecInW / 4] == 720 || w[kRecInW / 4] == 800) && w[kRecOutW / 4] == 720 &&
+	       w[kRecOutH / 4] == h && (h == 480 || h == 488 || h == 576) && pitch != 0 &&
+	       w[kRecPitch / 4] == pitch;
 }
 
-bool cap_size_ok(u32 w, u32 h) { return (w == 720 || w == 800) && (h == 480 || h == 576); }
+std::vector<u32> rm_find_recs(const u8 *buf, usize n, u32 base, u32 pitch)
+{
+	std::vector<u32> out;
+	for (usize off = 0; off + kRecWords * 4 <= n; off += 4) {
+		u32 w[kRecWords];
+		std::memcpy(w, buf + off, sizeof(w));
+		if (rm_rec_ok(w, pitch))
+			out.push_back(base + (u32)off);
+	}
+	return out;
+}
 
-bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h) { return cap_slot(r, cur) >= 0 && cap_size_ok(w, h); }
+u32 pme_hscale(u32 in_w, u32 out_w)
+{
+	if (out_w == 0)
+		return 0;
+	return 0x80000000u | (((in_w << 16) / out_w) & 0x0fffffffu);
+}
+
+bool rm_seg_ok(u32 flags, u64 size)
+{
+	return (flags & kMapShareMask) == kMapPrivate && (flags & kMapProtWrite) != 0 &&
+	       (flags & kMapPhys) == 0 && size > 0 && size <= (16u << 20);
+}
 
 bool is_mvk(u32 w) { return (w & 0x7c) == 0x28; }
 u16 mvk_get(u32 w) { return (u16)((w >> 7) & 0xffff); }
