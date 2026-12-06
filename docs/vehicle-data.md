@@ -322,7 +322,7 @@ So an app copying the stock behaviour needs exactly one rule:
 **night = `0x0C0D` byte 0 != 0** (with an Auto / Day / Night setting of
 its own if wanted).
 
-**What byte 0 is** [confirmed: receiver `_ch4.txt`, hello11 `ch4.txt`]:
+**What byte 0 is** [confirmed: the car logger's and hello11's ch4 logs]:
 an illumination level in percent, non-zero only while the lights are on;
 byte 1 is a second percentage. The function is sent only when a value
 changes, never repeated.
@@ -354,8 +354,8 @@ arrives another way; its source is not traced. The map does not use it.
 ### 5.3 Decoded ch4 functions
 
 What the car sent on ch4 during town driving with two reversing
-manoeuvres, read with `audi_stream_receiver`'s car logger
-(`src/common/camera/carsig.h`). Payloads are the bytes after the `FF`
+manoeuvres, read with a ch4 car logger that audi_stream_receiver used to carry
+(removed; it is in git history). Payloads are the bytes after the `FF`
 of §5.1; BAP payloads are `lsg.fid: payload`.
 
 | Function | Rate | Meaning |

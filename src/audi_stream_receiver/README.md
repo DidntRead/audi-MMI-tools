@@ -93,12 +93,6 @@ test session only.
 | `h264: at the error:` | on an io-media ERROR: last 32 reads, last 16 events, slog snapshot |
 | `h264: tx H264_STATUS REFUSED (reason)` | why H.264 was refused |
 | `camera:` / `videoctrl` | rear camera on/off, VCAP changes |
-| `car: night: day -> NIGHT (DA01.0C0D byte 0 = N)` | the HMI's night state changed (`carlog.h`, `common/camera/carsig.h`); unknown until the first change after the start |
-| `car: <function> first / [a] -> [b]` | every ch4 function: first value and changes, the changes held back counted. Light functions `0x0C0C` / `0x0C0D`: every change. Car-service blocks `DA01` / `D901` / `FB01` (clamp/energy, driving state, fuel, oil, offroad, …): at most one line per function per 1 s. Cluster, unknown blocks and BAP functions (`BAP 0B.1A`): per 5 s; the BAP clock `11.11` and counter `0F.2A` are left out |
-| `car: 60.0 s:` | night state, changes per function, the ch4 reader's state and gaps (`stopped: gaps` = no camera BAP and no car lines from then on) |
-
-`var/audi_stream_receiver_ch4.txt` has every ch4 telegram, decoded and named, BAP streams one line
-per function (the previous run's is `*.prev.txt`).
 
 `lag` is MMI-side only (io-media's queue); the phone's decoder, GL copy, encoder and USB are not in it.
 It comes from io-media's TIME position while that clock matches the stream. After a catch-up
