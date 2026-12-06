@@ -359,7 +359,7 @@ u32 max_frames(u32 sample_size, u32 hdr_max)
 
 std::string build_header(const std::vector<u8> &sps, const std::vector<u8> &pps,
                          unsigned fps, u32 sample_size, u32 declared,
-                         std::vector<u8> &out, bool exact_mdat)
+                         std::vector<u8> &out, bool exact_mdat, u32 data_gap)
 {
 	out.clear();
 	h264::Sps s;
@@ -396,12 +396,13 @@ std::string build_header(const std::vector<u8> &sps, const std::vector<u8> &pps,
 	f.close(ftyp);
 	usize head = f.b.size();
 	moov(f, sps, pps, l, 0);                // once to learn its size
-	u32 chunk_offset = (u32)(f.b.size() + 8);
+	u64 chunk_off64 = (u64)f.b.size() + 8 + data_gap;
+	if (chunk_off64 + (u64)declared * sample_size > kMaxStreamBytes)
+		return "the declared stream is 2 GiB or more; declare fewer frames";
+	u32 chunk_offset = (u32)chunk_off64;
 	f.b.resize(head);
 	moov(f, sps, pps, l, chunk_offset);
-	if ((u64)chunk_offset + (u64)declared * sample_size > kMaxStreamBytes)
-		return "the declared stream is 2 GiB or more; declare fewer frames";
-	f.put32(exact_mdat ? 8 + declared * sample_size : 0);
+	f.put32(exact_mdat ? 8 + data_gap + declared * sample_size : 0);
 	f.tag("mdat");
 	out.swap(f.b);
 	return "";

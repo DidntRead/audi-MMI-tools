@@ -62,6 +62,10 @@ std::string Stream::configure(const Config &c)
 	frames_ = 0;
 	started_ = need_idr_ = finished_ = sync_ = filling_ = shedding_ = false;
 	catching_ = caught_ = false;
+	over_ = 0;
+	drop_target_ = 0;
+	cu_t0_ms_ = 0;
+	cu_ = Stats::CatchUp();
 	t0_ms_ = last_push_ms_ = 0;
 	prev_ref_frame_num_ = last_poc_lsb_ = 0;
 	st_ = Stats();
@@ -82,14 +86,17 @@ std::string Stream::configure(const Config &c)
 		return "sample size must be 4 KB..1 MB";
 	skip_ok_ = h264::skip_supported(sps_, pps_).empty();
 
-	u32 most = csmp4::max_frames(c.sample_size);
+	if (c.data_gap > csmp4::kMaxStreamBytes / 2)
+		return "data gap over 1 GiB";
+	u32 most = csmp4::max_frames(c.sample_size, 4096 + c.data_gap);
 	declared_ = c.declared == 0 || c.declared > most ? most : c.declared;
-	err = csmp4::build_header(c.sps, c.pps, c.fps, c.sample_size, declared_, header_);
+	err = csmp4::build_header(c.sps, c.pps, c.fps, c.sample_size, declared_, header_, false,
+	                          c.data_gap);
 	if (!err.empty()) {
 		declared_ = 0;
 		return err;
 	}
-	data_off_ = header_.size();
+	data_off_ = header_.size() + c.data_gap;
 	ring_.assign((usize)cfg_.ring_frames * c.sample_size, 0);
 	ring_ms_.assign(cfg_.ring_frames, -1);
 	csmp4::filler_sample(c.sample_size, filler_);
@@ -140,9 +147,17 @@ Push Stream::push(const u8 *annexb, usize n, u64 now_ms, std::string *why)
 		st_.bad++;
 		return fail(Push::Bad, "no slice in the frame");
 	}
-	// io-media too far behind: nothing more for it until it is back
+	// io-media too far behind: drop the frames it is behind, asking for the
+	// IDR a frame before the last of them
 	if (catching_ && !caught_) {
+		if (cu_t0_ms_ == 0)
+			cu_t0_ms_ = now_ms;
+		cu_.dropped++;
 		st_.caught_up++;
+		if (cu_.dropped + 1 >= drop_target_) {
+			caught_ = true;
+			sync_ = true;
+		}
 		return fail(Push::CatchUp, "io-media reads too far behind");
 	}
 	h264::Slice s;
@@ -171,6 +186,11 @@ Push Stream::push(const u8 *annexb, usize n, u64 now_ms, std::string *why)
 	}
 	if ((!started_ || need_idr_) && !s.idr()) {
 		st_.wait_idr++;
+		if (catching_) {
+			cu_.wait_idr++;
+			if (cu_t0_ms_ == 0)
+				cu_t0_ms_ = now_ms;
+		}
 		return fail(Push::WaitIdr, started_ ? "after dropped frames" : "before the first");
 	}
 
@@ -204,6 +224,9 @@ Push Stream::push(const u8 *annexb, usize n, u64 now_ms, std::string *why)
 		if (now_ms >= at)
 			t0_ms_ = now_ms - at;
 		catching_ = caught_ = false;
+		cu_.ms = cu_t0_ms_ == 0 || now_ms < cu_t0_ms_ ? 0 : now_ms - cu_t0_ms_;
+		st_.last_catch_up = cu_;
+		st_.catch_ups_done++;
 	}
 	need_idr_ = false;
 	if (started_) {
@@ -289,15 +312,26 @@ void Stream::reader_at(u64 served_end)
 	i64 behind = (i64)frames_ - reading;
 	if (behind > st_.behind_max)
 		st_.behind_max = behind;
-	if (!catching_ && behind > (i64)cfg_.catch_up_frames) {
-		catching_ = true;
-		caught_ = false;
-		need_idr_ = true;                // no gap fill, and an IDR to go on from
-		st_.catch_ups++;
-	} else if (catching_ && !caught_ && behind <= 1) {
-		caught_ = true;
-		sync_ = true;
+	if (catching_)
+		return;
+	if (behind <= (i64)cfg_.catch_up_frames) {
+		over_ = 0;
+		return;
 	}
+	if (++over_ < 2)
+		return;                          // maybe a burst from the sender: look again
+	over_ = 0;
+	catching_ = true;
+	need_idr_ = true;                    // no gap fill, and an IDR to go on from
+	drop_target_ = behind > 1 ? (u32)(behind - 1) : 1;
+	cu_ = Stats::CatchUp();
+	cu_.behind = behind;
+	cu_.at_frame = reading;
+	cu_t0_ms_ = 0;
+	caught_ = drop_target_ <= 1;         // nothing to drop: the IDR at once
+	if (caught_)
+		sync_ = true;
+	st_.catch_ups++;
 }
 
 bool Stream::catching_up() const
@@ -333,9 +367,12 @@ usize Stream::read(u64 off, u8 *dst, usize n, ReadInfo *info)
 	while (done < n) {
 		u64 at = off + done;
 		usize len;
-		if (at < data_off_) {
-			len = std::min<usize>(n - done, (usize)(data_off_ - at));
+		if (at < header_.size()) {
+			len = std::min<usize>(n - done, (usize)(header_.size() - at));
 			std::memcpy(dst + done, header_.data() + at, len);
+		} else if (at < data_off_) {
+			len = std::min<usize>(n - done, (usize)(data_off_ - at));   // the data gap
+			std::memset(dst + done, 0, len);
 		} else {
 			u64 k = (at - data_off_) / cfg_.sample_size;
 			u32 j = (u32)((at - data_off_) % cfg_.sample_size);

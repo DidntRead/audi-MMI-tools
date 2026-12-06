@@ -37,6 +37,14 @@ struct StreamStats {
 	unsigned far = 0;             // reads > 10 s past the live edge, answered at once
 	u64 bytes = 0;
 	unsigned min_read = 0, max_read = 0;
+	unsigned read_win_min = 0, read_win_max = 0;   // the same since the last stats_window()
+	unsigned seeks = 0;           // reads not where the same fd's previous read ended
+	unsigned backward = 0;        // of them, before that end
+	// io-media's turnaround: from our answer to its next read, when nothing
+	// was waiting (its own pace when it isn't held up at the live edge)
+	unsigned turns = 0;
+	u64 turn_ms_sum = 0;
+	unsigned turn_win_max = 0;    // since the last stats_window()
 	unsigned wait_ms_max = 0;
 	unsigned wait_win_max = 0;    // the same since the last stats_window()
 	u64 wait_ms_sum = 0;

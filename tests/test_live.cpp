@@ -894,15 +894,16 @@ void test_shed()
 	CHECK(burst.stats().ahead_ms_max <= 540);
 }
 
-// the catch-up: io-media reading at 24 fps against a 25 fps sender (the
-// 15.11 car run's 256 KB frames) - without it the reader falls past the
-// ring; with it, it drops until the reader is back, then goes on from an
-// IDR without filling the gap
+// the catch-up: io-media reading at 24 fps against a 25 fps sender (256 KB
+// frames) - without it the reader falls past the ring; with it, it drops as
+// many frames as the reader is behind, then goes on from an IDR without
+// filling the gap
 struct CatchUpRun {
 	unsigned catch_ups = 0, sync_asks = 0, idr_sent = 0, skips = 0;
 	i64 behind_max = 0;
 	bool overrun = false;
 	u64 frames = 0;
+	u32 done = 0, dropped_min = ~0u, dropped_max = 0;   // per finished catch-up
 };
 
 CatchUpRun run_catch_up(unsigned catch_up_frames, unsigned secs)
@@ -946,6 +947,15 @@ CatchUpRun run_catch_up(unsigned catch_up_frames, unsigned secs)
 		i64 behind = (i64)st.frames() - (i64)at;
 		if (behind > r.behind_max)
 			r.behind_max = behind;
+		live::Stats now = st.stats();
+		if (now.catch_ups_done != r.done) {
+			r.done = now.catch_ups_done;
+			r.dropped_min = std::min(r.dropped_min, now.last_catch_up.dropped);
+			r.dropped_max = std::max(r.dropped_max, now.last_catch_up.dropped);
+			CHECK(now.last_catch_up.behind > (i64)catch_up_frames);
+			CHECK(now.last_catch_up.ms <=
+			      (now.last_catch_up.dropped + now.last_catch_up.wait_idr + 1) * 40ull);
+		}
 	}
 	r.catch_ups = st.stats().catch_ups;
 	r.skips = st.stats().skips;
@@ -964,8 +974,109 @@ void test_catch_up()
 	CHECK(on.behind_max <= 14);
 	CHECK(on.catch_ups >= 5 && on.catch_ups <= 12);   // 1 frame/s: every ~12-20 s
 	CHECK(on.idr_sent >= on.catch_ups + 1);
+	CHECK(on.done + 1 >= on.catch_ups);
+	CHECK(on.dropped_min >= 10 && on.dropped_max <= 13);   // ~behind - 1
 	CHECK_EQ(on.skips, 0);               // the dropped stretch is not filled
 	CHECK(on.frames >= 24 * 115 && on.frames <= 24 * 121);
+
+	// small steps: more often, fewer frames each, the reader never far
+	CatchUpRun small = run_catch_up(5, 120);
+	CHECK(!small.overrun);
+	CHECK(small.behind_max <= 7);
+	CHECK(small.catch_ups > on.catch_ups);
+	CHECK(small.dropped_min >= 3 && small.dropped_max <= 6);
+	CHECK(small.idr_sent >= small.catch_ups);
+	CHECK_EQ(small.skips, 0);
+	CHECK(small.frames >= 24 * 115 && small.frames <= 24 * 121);
+}
+
+// One reader_at() over the line is not a catch-up (a burst of frames from
+// the sender), two in a row are.
+void test_catch_up_burst()
+{
+	h264::Sps s;
+	h264::parse_sps(kSps.data(), kSps.size(), s);
+	live::Config c = cfg(8192, 0, true, 64);
+	c.catch_up_frames = 5;
+	live::Stream st;
+	CHECK_OK(st.configure(c));
+	for (unsigned k = 0; k < 20; k++) {
+		std::vector<u8> f = k == 0 ? idr_au(s, kSps, kPps) : p_au(s, k % 16);
+		CHECK(st.push(f.data(), f.size(), k * 40) == live::Push::Ok);
+	}
+	st.reader_at(st.data_off() + 12 * c.sample_size);      // 8 behind, once
+	st.reader_at(st.data_off() + 19 * c.sample_size);      // back
+	CHECK_EQ(st.stats().catch_ups, 0u);
+	st.reader_at(st.data_off() + 12 * c.sample_size);
+	st.reader_at(st.data_off() + 13 * c.sample_size);      // 7 behind: twice in a row
+	CHECK_EQ(st.stats().catch_ups, 1u);
+	CHECK(!st.sync_wanted());            // not yet: 6 to drop first
+	unsigned k = 20, dropped = 0;
+	for (; k < 40; k++) {
+		std::vector<u8> f = p_au(s, k % 16);
+		live::Push p = st.push(f.data(), f.size(), k * 40);
+		if (p != live::Push::CatchUp)
+			break;
+		dropped++;
+		if (dropped < 5)
+			CHECK(!st.sync_wanted());
+	}
+	// 7 behind - 1 = 6 frames refused: 5 dropped, the IDR asked for with the
+	// 5th (the sender answers in about a frame), the 6th waiting for it
+	CHECK_EQ(dropped, 5u);
+	CHECK(st.sync_wanted());
+	std::vector<u8> idr = idr_au(s, kSps, kPps);
+	CHECK(st.push(idr.data(), idr.size(), 41 * 40) == live::Push::Ok);
+	live::Stats ls = st.stats();
+	CHECK_EQ(ls.catch_ups_done, 1u);
+	CHECK_EQ(ls.last_catch_up.behind, 7);
+	CHECK_EQ(ls.last_catch_up.at_frame, 13);
+	CHECK_EQ(ls.last_catch_up.dropped, 5u);
+	CHECK_EQ(ls.last_catch_up.wait_idr, 1u);   // the frame after the last dropped
+	CHECK(!st.catching_up());
+}
+
+// The data gap (high-offset test): frame 0 that far into the file, the gap
+// read as zeros, stco pointing at frame 0, fewer frames declared.
+void test_data_gap()
+{
+	h264::Sps s;
+	h264::parse_sps(kSps.data(), kSps.size(), s);
+	live::Config c = cfg(131072, 0, true, 16);
+	live::Stream plain;
+	CHECK_OK(plain.configure(c));
+	c.data_gap = 512u << 20;
+	live::Stream st;
+	CHECK_OK(st.configure(c));
+	CHECK(st.data_off() > c.data_gap && st.data_off() < c.data_gap + 4096);
+	CHECK(st.declared() < plain.declared());
+	CHECK(st.total() <= csmp4::kMaxStreamBytes);
+	CHECK(plain.declared() - st.declared() >= 4095);   // 512 MiB / 128 KiB = 4096
+	std::vector<u8> head(st.data_off() - c.data_gap);
+	CHECK_EQ(st.read(0, head.data(), head.size()), head.size());
+	// stco's one chunk offset: frame 0, past the gap
+	const u8 *tag = nullptr;
+	for (usize i = 0; i + 16 <= head.size() && tag == nullptr; i++)
+		if (std::memcmp(head.data() + i, "stco", 4) == 0)
+			tag = head.data() + i;
+	CHECK(tag != nullptr);
+	if (tag != nullptr) {
+		u32 off = (u32)tag[12] << 24 | (u32)tag[13] << 16 | (u32)tag[14] << 8 | tag[15];
+		CHECK_EQ((u64)off, st.data_off());
+	}
+	u8 gap[64];
+	std::memset(gap, 0xaa, sizeof(gap));
+	CHECK_EQ(st.read(head.size() + 1000, gap, sizeof(gap)), sizeof(gap));
+	for (u8 b : gap)
+		CHECK_EQ(b, 0);
+	std::vector<u8> f = idr_au(s, kSps, kPps);
+	CHECK(st.push(f.data(), f.size(), 0) == live::Push::Ok);
+	CHECK_EQ(st.available(), st.data_off() + c.sample_size);
+	std::vector<u8> frame(16);
+	CHECK_EQ(st.read(st.data_off(), frame.data(), frame.size()), frame.size());
+	CHECK(frame[0] != 0 || frame[1] != 0 || frame[2] != 0 || frame[3] != 0);   // a length, not the gap
+	c.data_gap = 1100u << 20;
+	CHECK(!st.configure(c).empty());     // over 1 GiB
 }
 
 // The frame io-media shows: from its clock while that is good, from its
@@ -1002,6 +1113,7 @@ void test_shown_frame()
 	CHECK(from_reader);
 
 	// io-media falls 13 behind: a catch-up; from then on, always the reader
+	st.reader_at(st.data_off() + 87 * c.sample_size);
 	st.reader_at(st.data_off() + 87 * c.sample_size);
 	CHECK_EQ(st.stats().catch_ups, 1u);
 	CHECK_EQ(st.shown_frame(80 * 40, &from_reader), 87 - 6);
@@ -1322,6 +1434,8 @@ int main()
 	test_fill();
 	test_shed();
 	test_catch_up();
+	test_catch_up_burst();
+	test_data_gap();
 	test_shown_frame();
 	test_burst();
 	test_with_clip();

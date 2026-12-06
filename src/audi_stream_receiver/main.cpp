@@ -24,6 +24,8 @@
 // usage: audi_stream_receiver <sd_path>
 // Only the changed part of each row goes into the VFB (screen_set_partial).
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include <unistd.h>
 
@@ -109,11 +111,20 @@ int main(int argc, char *argv[])
 		return 2;
 	}
 	const char *sd_path = argv[1];
+	unsigned gap_mib = 0;                    // gap=<MiB>: the high-offset test (hwvideo.h)
+	for (int i = 2; i < argc; i++)
+		if (std::strncmp(argv[i], "gap=", 4) == 0)
+			gap_mib = (unsigned)std::strtoul(argv[i] + 4, nullptr, 10);
+	if (gap_mib > 1000)
+		gap_mib = 1000;
 	keep_previous_run(sd_path);
 	std::snprintf(path, sizeof(path), "%s/audi_stream_receiver.log", var_dir(sd_path));
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "audi_stream_receiver: cannot open %s, logging to stdout only\n", path);
 	log_msg("audi_stream_receiver start, pid=%d", getpid());
+	if (gap_mib)
+		log_msg("TEST: frames start %u MiB into the stream file (gap=%u)", gap_mib, gap_mib);
+	hwvideo::set_data_gap_mib(gap_mib);
 	quit::Config qc;
 	qc.sd_path = sd_path;                     // no watchdog: runs until SD pull / signal
 	qc.cleanup = teardown;

@@ -36,11 +36,16 @@
 // many bytes a second: every frame costs S), its read position slides back
 // from the newest frame, and once it is past ring_frames it reads frames no
 // longer kept (filler: an io-media error). The owner passes io-media's read
-// position (reader_at()); more than catch_up_frames behind, every frame
-// pushed is dropped (Push::CatchUp) until the reader is back within a frame
-// of the newest one, then an IDR is wanted (WaitIdr) and the stream goes on
-// from it, with the frame clock moved to it (fill() does not make up the
-// gap). On screen: a short freeze, then the present.
+// position (reader_at()); more than catch_up_frames behind on two calls in
+// a row (one burst of frames from the sender is not enough), the frames
+// pushed are dropped (Push::CatchUp): as many as the reader was behind, less
+// one. The IDR is asked for (sync_wanted()) one frame before that count, as
+// it takes the sender about a frame to answer; frames up to it are refused
+// (WaitIdr), and the stream goes on from it with the frame clock moved to it
+// (fill() does not make up the gap). Every frame costs io-media the same S
+// bytes, an IDR too, so small frequent catch-ups cost it nothing more than
+// big rare ones. On screen: a short freeze (the frames dropped), then the
+// present. Stats::last_catch_up says how each one went.
 //
 // Thread-safe: push() from the receiving thread, fill() and read() from the
 // server's.
@@ -70,7 +75,9 @@ struct Config {
 	unsigned shed_ahead_ms = 0;      // more ahead of the frame clock: drop up to
 	                                 // it, then wait for an IDR (0: never)
 	unsigned catch_up_frames = 0;    // io-media reads more frames behind the newest:
-	                                 // drop until it is back, then wait for an IDR (0: never)
+	                                 // drop that many, then wait for an IDR (0: never)
+	u32 data_gap = 0;                // bytes between the header and frame 0
+	                                 // (csmp4::build_header; a test of high offsets)
 };
 
 enum class Push {
@@ -116,8 +123,17 @@ struct Stats {
 	u32 sheds = 0;         // times the stream got too far ahead
 	i64 ahead_ms_max = 0;   // furthest ahead of the clock a frame was pushed
 	u32 catch_ups = 0;     // times io-media read too far behind
-	u32 caught_up = 0;     // frames dropped while it caught up
+	u32 caught_up = 0;     // frames dropped while it caught up (not the WaitIdr ones)
 	i64 behind_max = 0;    // furthest behind the newest frame io-media read
+	struct CatchUp {
+		i64 behind = 0;    // how far behind io-media read when it started
+		i64 at_frame = 0;  // the frame io-media read then
+		u32 dropped = 0;   // frames dropped as CatchUp
+		u32 wait_idr = 0;  // then refused waiting for the IDR
+		u64 ms = 0;        // from the first frame dropped to the IDR
+	};
+	CatchUp last_catch_up; // the newest finished one
+	u32 catch_ups_done = 0; // finished (the IDR came)
 };
 
 class Stream : public StreamSource {
@@ -189,7 +205,11 @@ private:
 	u64 t0_ms_ = 0, last_push_ms_ = 0;
 	bool filling_ = false, shedding_ = false;
 	bool catching_ = false;    // io-media too far behind: dropping until the IDR after it caught up
-	bool caught_ = false;      // the reader is back: waiting for that IDR
+	bool caught_ = false;      // enough dropped, the IDR asked for: waiting for it
+	unsigned over_ = 0;        // reader_at() calls in a row over catch_up_frames behind
+	u32 drop_target_ = 0;      // frames to drop in this catch-up
+	u64 cu_t0_ms_ = 0;         // its first frame dropped
+	Stats::CatchUp cu_;        // this catch-up so far
 	i64 reading_ = -1;         // the frame io-media reads (reader_at()), -1 = unknown
 	f64 held_ = 9.0;           // frames io-media holds between reading and showing (smoothed)
 	unsigned prev_ref_frame_num_ = 0, last_poc_lsb_ = 0;

@@ -16,6 +16,7 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <unordered_map>
 #include <vector>
 
 // iofunc.h first: it makes the resmgr callbacks take iofunc_attr_t /
@@ -79,6 +80,9 @@ struct StreamServer::Impl {
 	StreamStats st;
 	std::vector<std::string> notes;
 	ReadRecord history[StreamServer::kReadHistory];   // by seq % kReadHistory
+	std::unordered_map<const void *, u64> fd_end;    // per open: where its last read ended
+	unsigned last_reply_ms = 0;              // server thread
+	bool replied = false;
 
 	u64 frame_of(u64 off) const { return (off - data_off) / sample_size; }
 
@@ -119,6 +123,8 @@ struct StreamServer::Impl {
 		MsgReply(p.rcvid, (int)n, buf.data(), (int)n);
 		if (!p.pread)
 			p.ocb->offset = (off_t)(p.off + n);
+		last_reply_ms = log_ms();
+		replied = true;
 
 		unsigned waited = log_ms() - p.since_ms;
 		std::lock_guard<std::mutex> lock(mu);
@@ -216,6 +222,24 @@ struct StreamServer::Impl {
 				st.min_read = p.nbytes;
 			if (p.nbytes > st.max_read)
 				st.max_read = p.nbytes;
+			if (st.read_win_min == 0 || p.nbytes < st.read_win_min)
+				st.read_win_min = p.nbytes;
+			if (p.nbytes > st.read_win_max)
+				st.read_win_max = p.nbytes;
+			auto fe = fd_end.find(ocb);
+			if (fe != fd_end.end() && fe->second != p.off) {
+				st.seeks++;
+				if (p.off < fe->second)
+					st.backward++;
+			}
+			fd_end[ocb] = p.off + p.nbytes;
+			if (replied && pending.empty()) {
+				unsigned turn = p.since_ms - last_reply_ms;
+				st.turns++;
+				st.turn_ms_sum += turn;
+				if (turn > st.turn_win_max)
+					st.turn_win_max = turn;
+			}
 			if (needed > 0) {
 				st.lead_frames_last = lead;
 				if (lead > st.lead_frames_max)
@@ -281,6 +305,10 @@ struct StreamServer::Impl {
 			} else {
 				++it;
 			}
+		}
+		{
+			std::lock_guard<std::mutex> lock(mu);
+			fd_end.erase(ocb);
 		}
 		note("closed by the client");
 		return iofunc_close_ocb_default(ctp, reserved, ocb);
@@ -456,6 +484,8 @@ StreamStats StreamServer::stats_window()
 	impl_->st.lead_win_min = INT64_MAX;
 	impl_->st.lead_win_max = INT64_MIN;
 	impl_->st.wait_win_max = 0;
+	impl_->st.read_win_min = impl_->st.read_win_max = 0;
+	impl_->st.turn_win_max = 0;
 	return s;
 }
 

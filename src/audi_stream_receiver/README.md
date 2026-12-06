@@ -35,6 +35,14 @@ phone: android/ app  --USB (AOA bulk)-->  MMI: audi_stream_receiver  -->  screen
 4. Back/Home, unplug/replug keep the stream going. Stop it in the app; pull
    the SD card to end the MMI side.
 
+Test option `gap=<MiB>` (after `<sd_path>`, in the card's `apps.conf` line,
+at most 1000): every stream's frame 0 starts that far into the file, the
+bytes before it zeros inside `mdat`. It tells whether io-media's slowdown
+~160 s into a stream comes from the read offset (with `gap=512` it is slow
+from the start) or from time (it still starts ~160 s in). Streams start
+again sooner (512 MiB fewer: ~8.2 min with 128 KB slots), so it is for one
+test session only.
+
 ## How it works
 
 - **USB:** io-usb with a wildcard filter, AOA handshake with any new device;
@@ -52,10 +60,11 @@ phone: android/ app  --USB (AOA bulk)-->  MMI: audi_stream_receiver  -->  screen
   720×464 in the 1:1 mode) Baseline from the phone's MediaCodec → CS-MP4 stream served by our own resource manager
   at `/dev/audi_stream/live.mp4` → io-media → VCAP 0 input 1. 25 fps stream
   clock with skip-frame gap fill; a clock cap (> 500 ms ahead) and an io-media
-  catch-up (> 12 frames behind) drop frames and resume from an IDR. Frames
-  are capped at 128 KB. A stream declares at most 2 GiB (io-media's read
-  offset is signed 32-bit) and restarts when that runs out: ~10.6 min with
-  128 KB frames. Up to 3 io-media errors per 60 s restart the stream,
+  catch-up (> 5 frames behind) drop frames and resume from an IDR. Frames
+  are capped at 128 KB; the frame slot S is the phone's frame size rounded
+  to 4 KB, so 128 KB frames take exactly 2 of io-media's 64 KB reads. A
+  stream declares at most 2 GiB (io-media's read offset is signed 32-bit)
+  and restarts when that runs out: ~10.9 min with 128 KB slots. Up to 3 io-media errors per 60 s restart the stream,
   then `REFUSED`: the phone pauses and tries again later. Details:
   [docs/phone-mirroring.md §7.10–7.13](../../docs/phone-mirroring.md).
 - **Rear camera:** [common/camera](../common/camera/README.md) follows the
@@ -76,6 +85,10 @@ phone: android/ app  --USB (AOA bulk)-->  MMI: audi_stream_receiver  -->  screen
 | `cpu:` (10 s) | app and unit CPU, per thread, free RAM, heap; ` - HIGH` at ≥ 50 % own load |
 | `h264: config:` | the stream's frame cap and size |
 | `h264: 10.0 s:` | frames in, skips, io-media reads/waits/lead, `lag min/median/max`, reader behind, data rate |
+| `h264: io-media pace:` (10 s) | frames/s io-media read against the stream's fps, reads/s, MB/s, read sizes, preads, seeks (`back` = backwards), turnaround (our answer → its next read, when nothing waits), catch-ups and frames they dropped, the reader's offset in MiB |
+| `h264: io-media no longer waits at the live edge:` | once per stream: when its reads stop waiting for frames (s into the stream, frame, MiB into the file) |
+| `h264: catch-up N:` | each catch-up, when its IDR is in: frames io-media was behind, frames dropped + refused waiting for the IDR, ms from the first dropped frame to the IDR |
+| `h264: TEST: frame 0 at … MiB` | the `gap=<MiB>` test is on (see Using it) |
 | `h264: stream ended` | totals: refused, bad, ahead of the clock, catch-up, evicted |
 | `h264: at the error:` | on an io-media ERROR: last 32 reads, last 16 events, slog snapshot |
 | `h264: tx H264_STATUS REFUSED (reason)` | why H.264 was refused |
@@ -105,6 +118,10 @@ the frames io-media holds (learnt before), counted as `from the read position`.
 - io-media catch-up: when io-media reads over 12 frames behind, the frames
   in between are dropped, an IDR asked for, and the stream plays on. A
   frame over 64 KB raises the frame size to 128 KB with one restart.
+  Small steps (over 5 behind on two looks 20 ms apart, then as many frames
+  dropped as it was behind less one, the IDR asked for a frame before the
+  last) and 128 KB slots (2 reads a frame instead of 2.06): built, not yet
+  confirmed on the car.
 - Restart after an io-media error: the stream comes back by itself (but see
   below: its picture stayed hidden).
 
@@ -112,7 +129,9 @@ the frames io-media holds (learnt before), counted as `from the read position`.
 - ~150–190 s into a stream io-media reads slower than 25 fps and falls
   behind: a catch-up every ~30 s (lag swings ~100–570 ms, a visible jump),
   at either picture size, at any phone frame rate (gap fill keeps the
-  stream at 25) and at 2.5, 4 or 6 Mbit/s.
+  stream at 25) and at 2.5, 4 or 6 Mbit/s. With 132 KB slots it read
+  516–518 reads of 64 KB per 10 s before (51.6/s needed) and 505–511 after,
+  ~24.7 frames/s [confirmed, 17 streams of ~10.6 min].
 - io-media ends the stream by its own clock: catch-ups drop frames its
   clock still counts, so it reached the declared length with frames left
   (`INPUT_EOF`, `FINISHED`), stopped reading, and every later frame was

@@ -48,21 +48,29 @@ constexpr u32 kRingBytes = 8u << 20; // frames kept for io-media: 8 MB (>= 16 fr
 // IDR (live_stream.h, clock cap). A phone at 26 fps against the stream's 25
 // took the lag from 0.5 s to 3.3 s in 3 minutes; this keeps it under ~1 s.
 constexpr unsigned kShedAheadMs = 500;
-// io-media reads more frames than this behind the newest: frames dropped
-// until it is back, then an IDR (live_stream.h, catch-up). It reads slower
-// than 25 fps when the frames are big (256 KB: ~24 fps, 1 frame/s behind,
-// the 8 MB ring overrun in ~45 s, then an io-media error). At most half
+// io-media reads more frames than this behind the newest: as many frames
+// dropped, then an IDR (live_stream.h, catch-up). It reads slower than
+// 25 fps when the frames are big (256 KB: ~24 fps, 1 frame/s behind, the
+// 8 MB ring overrun in ~45 s, then an io-media error), and with 132 KB
+// frames after ~3 minutes of a stream (~24.7 fps). Small steps: a ~0.2 s
+// freeze every ~15 s shows less than ~0.5 s every ~30 s, and costs io-media
+// no more. Its reads at the live edge vary by up to 2 frames. At most half
 // the ring.
-constexpr unsigned kCatchUpFrames = 12;
+constexpr unsigned kCatchUpFrames = 5;
 // warnings: each at most once per this, with a count of the ones held back
 constexpr unsigned kWarnEveryMs = 10000;
 constexpr i64 kLagWarnMs = 1000;    // lag median over this
 
 // Per-window deltas: the counters at the window's start.
 struct Window {
-	u32 real = 0, skips = 0, refused = 0, sheds = 0, catch_ups = 0, evicted = 0, idr = 0;
+	u32 real = 0, skips = 0, refused = 0, sheds = 0, evicted = 0, idr = 0;
+	u32 cu_done = 0;                     // catch-ups finished: one line each (hw thread)
+	u32 win_cu = 0, win_dropped = 0;     // catch-ups / frames they dropped at the window's start
 	unsigned reads = 0, waited = 0, far = 0, eof = 0, unblocked = 0;
+	unsigned preads = 0, seeks = 0, backward = 0, turns = 0;
+	u64 turn_ms = 0, served_end = 0, bytes = 0;
 	bool waited_before = false;          // a window of this stream had waited reads
+	bool edge_left = false;              // "no longer at the live edge" logged
 	std::vector<i64> lags;
 	unsigned lag_unknown = 0;            // TIME events for a frame no longer kept
 	unsigned lag_read = 0;               // lags from io-media's read position, not its clock
@@ -70,6 +78,7 @@ struct Window {
 
 RateLimit warn_waited(kWarnEveryMs), warn_evicted(kWarnEveryMs), warn_lag(kWarnEveryMs);
 bool evicted_seen = false;              // hw thread: this stream had an evicted read
+u32 data_gap = 0;                       // set_data_gap_mib(): frames start this far into the file
 
 std::mutex mu;                          // everything below, but `hw` use by the hw thread
 std::unique_ptr<HwStream> hw;           // set / taken under mu; polled by the hw thread
@@ -254,8 +263,13 @@ void setup(const std::vector<u8> &payload)
 	o.cfg.sps.assign(c.sps, c.sps + c.sps_len);
 	o.cfg.pps.assign(c.pps, c.pps + c.pps_len);
 	o.cfg.fps = c.fps;
-	u32 s = std::max<u32>(c.frame_bytes + csmp4::kFillerMin, 8192);
+	// io-media reads 64 KB at a time: a 128 KB frame size gives S = 128 KB,
+	// 2 reads a frame (with the filler NAL's 6 bytes on top it was 132 KB,
+	// 2.06 reads, 3% more). A frame between S - 5 and S - 1 bytes long
+	// can't be padded and is refused (too big): it never happens in practice.
+	u32 s = std::max<u32>(c.frame_bytes, 8192);
 	o.cfg.sample_size = (s + 4095) / 4096 * 4096;
+	o.cfg.data_gap = data_gap;
 	o.cfg.declared = 0;                  // as many as fit in 2 GiB: ~50 min at 28 KB, ~10.6 min at 132 KB x 25 fps
 	o.cfg.fill = true;
 	o.cfg.ring_frames = std::min<u32>(128, std::max<u32>(16, kRingBytes / o.cfg.sample_size));
@@ -302,6 +316,8 @@ void setup(const std::vector<u8> &payload)
 		status(proto::kH264Refused, "stream setup failed");
 		return;
 	}
+	u64 frame0_off = h->stream().data_off();
+	u32 declared = h->stream().declared();
 	{
 		std::lock_guard<std::mutex> lock(mu);
 		hw.swap(h);
@@ -312,8 +328,14 @@ void setup(const std::vector<u8> &payload)
 	}
 	aoa::wake();
 	log_msg("h264: streaming at %s, graph %s; waiting for the first IDR", kPath, o.graph.c_str());
-	log_msg("h264: ring %u frames = %.1f s (%u-byte frames)", o.cfg.ring_frames, ring_s(o.cfg),
-	        (unsigned)o.cfg.sample_size);
+	log_msg("h264: ring %u frames = %.1f s (%u-byte frames = %.2f io-media reads of 64 KB, "
+	        "%.1f reads/s at %u fps); catch-up over %u frames behind",
+	        o.cfg.ring_frames, ring_s(o.cfg), (unsigned)o.cfg.sample_size,
+	        o.cfg.sample_size / 65536.0, o.cfg.sample_size / 65536.0 * o.cfg.fps, o.cfg.fps,
+	        o.cfg.catch_up_frames);
+	if (data_gap)
+		log_msg("h264: TEST: frame 0 at %.1f MiB into the file (data gap %u MiB), %u frames "
+		        "declared", frame0_off / 1048576.0, (unsigned)(data_gap >> 20), declared);
 	evicted_seen = false;
 }
 
@@ -373,8 +395,45 @@ void log_window(HwStream &h, Window &w, unsigned ms)
 	if (p50 > kLagWarnMs && warn_lag.allow(now, &held))
 		log_msg("h264: WARNING lag median %lld ms, over %lld ms (%u more not logged)",
 		        (long long)p50, (long long)kLagWarnMs, held);
-	if (waited > 0)
+
+	// io-media's own pace: how fast it reads (frames/s against the stream's
+	// fps), in what reads, and how long it takes between our answer and its
+	// next read when nothing is held up. A whole window behind fps is what
+	// the catch-ups make up for.
+	f64 secs = ms ? ms / 1000.0 : 1.0;
+	u64 read_bytes = ss.served_end > w.served_end ? ss.served_end - w.served_end : 0;
+	unsigned turns = ss.turns - w.turns;
+	u64 turn_ms = ss.turn_ms_sum - w.turn_ms;
+	log_msg("h264: io-media pace: %.2f frames/s read of %u (%.1f reads/s, %.2f MB/s, reads "
+	        "%u..%u bytes, %u preads, %u seeks / %u back); turnaround avg %.1f / max %u ms "
+	        "(%u reads); catch-ups %u, %u frames dropped; reader at %.1f MiB",
+	        read_bytes / (f64)c.sample_size / secs, c.fps, reads / secs,
+	        (ss.bytes - w.bytes) / secs / 1e6, ss.read_win_min, ss.read_win_max,
+	        ss.preads - w.preads, ss.seeks - w.seeks, ss.backward - w.backward,
+	        turns ? (f64)turn_ms / turns : 0.0, ss.turn_win_max, turns,
+	        ls.catch_ups - w.win_cu, ls.caught_up - w.win_dropped, ss.served_end / 1048576.0);
+	// the moment io-media stops reading up to the live edge (its reads no
+	// longer wait for frames): seen ~160 s into every 132 KB stream
+	if (w.waited_before && !w.edge_left && reads > 0 && waited * 4 < reads) {
+		w.edge_left = true;
+		log_msg("h264: io-media no longer waits at the live edge: %.1f s into the stream, "
+		        "reading frame %lld at %.1f MiB into the file (%u of %u reads waited)",
+		        (now - h.stream().start_ms()) / 1000.0,
+		        ss.served_end <= h.stream().data_off() ? 0LL :
+		        (long long)((ss.served_end - h.stream().data_off()) / c.sample_size),
+		        ss.served_end / 1048576.0, waited, reads);
+	}
+	if (waited > 0 && waited * 4 >= reads)
 		w.waited_before = true;
+	w.served_end = ss.served_end;
+	w.bytes = ss.bytes;
+	w.preads = ss.preads;
+	w.seeks = ss.seeks;
+	w.backward = ss.backward;
+	w.turns = ss.turns;
+	w.turn_ms = ss.turn_ms_sum;
+	w.win_cu = ls.catch_ups;
+	w.win_dropped = ls.caught_up;
 	w.real = ls.real;
 	w.skips = ls.skips;
 	w.refused = refused;
@@ -577,14 +636,20 @@ void run()
 				        kShedAheadMs, h->stream().config().fps);
 			}
 			h->stream().reader_at(h->server().stats().served_end);
-			if (now.catch_ups != w.catch_ups) {
-				w.catch_ups = now.catch_ups;
-				log_msg("h264: io-media reads over %u frames behind the newest (it reads slower "
-				        "than %u fps): dropping frames until it is back, then an IDR",
-				        h->stream().config().catch_up_frames, h->stream().config().fps);
+			if (now.catch_ups_done != w.cu_done) {
+				// one line per catch-up, when its IDR is in (~5 a minute at most)
+				w.cu_done = now.catch_ups_done;
+				const live::Stats::CatchUp &cu = now.last_catch_up;
+				log_msg("h264: catch-up %u: io-media read %lld frames behind (frame %lld, "
+				        "%.1f s into the stream): %u dropped + %u waiting for the IDR, "
+				        "IDR in after %llu ms",
+				        now.catch_ups_done, (long long)cu.behind, (long long)cu.at_frame,
+				        (log_ms() - h->stream().start_ms()) / 1000.0, cu.dropped, cu.wait_idr,
+				        (unsigned long long)cu.ms);
 			}
 			if (h->stream().sync_wanted()) {
-				log_msg("h264: frames were dropped: asking for an IDR");
+				if (!h->stream().catching_up())   // a catch-up logs its own line
+					log_msg("h264: frames were dropped: asking for an IDR");
 				status(proto::kH264Sync);
 			}
 			for (const std::string &n : h->server().take_notes())
@@ -622,6 +687,11 @@ std::array<u8, proto::kVideoCapsLen> caps(unsigned screen_w, unsigned screen_h)
 	proto::put_u32(out + 18, kMaxFrame);
 	proto::put_u16(out + 22, kMaxKbit);
 	return a;
+}
+
+void set_data_gap_mib(unsigned mib)
+{
+	data_gap = (u32)mib << 20;
 }
 
 void start()

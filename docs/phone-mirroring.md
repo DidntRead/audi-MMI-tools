@@ -758,7 +758,8 @@ only. The test list: [src/hello9/README.md](../src/hello9/README.md).
    VCAP scales to the displayable, so 720×432 (5:3, = 800×480) fills the
    screen.
 5. **Session length:** the stream must stay under 2 GiB (§7.9):
-   ~50 min at 28 KB × 25 fps, ~20.5 min at 68 KB, ~10.6 min at 132 KB.
+   ~50 min at 28 KB × 25 fps, ~20.5 min at 68 KB, ~10.9 min at 128 KB,
+   ~10.6 min at 132 KB.
    A longer session needs a graph restart (a short black gap) or a
    smaller S.
 
@@ -900,10 +901,16 @@ well in use: 720×432 or 720×464 Baseline, POC type 0, sharp text.
   stop waiting, the reader drifts 6–10 frames behind, and the receiver
   catches up (drops to the newest, asks for an IDR) about every 30 s, the
   lag swinging ~100–570 ms; each catch-up shows as a visible jump. Before
-  that it reads exactly 25 frames a second [confirmed, 6 streams]. The
-  onset is close to 512 MiB into the stream (2^29 / 135168 bytes = 3972
-  frames = 159 s): a byte-offset effect in io-media, not a time one
-  [inferred, untested: 64 KB frames would move it to ~310 s].
+  that it reads exactly 25 frames a second [confirmed, 6 streams]. It
+  reads 64 KB at a time: 516–518 reads per 10 s before the onset (a 132 KB
+  slot is 2.06 reads, 51.6 a second needed), 505–511 after, ~24.7 frames
+  a second, unit CPU flat [confirmed, 17 streams of ~10.6 min]. The onset
+  is close to 512 MiB into the stream (2^29 / 135168 bytes = 3972 frames =
+  159 s), and as close to a 32-bit 27 MHz counter's wrap (2^32 / 27 MHz =
+  159.07 s) [inferred]. The receiver's `gap=512` test (frame 0 at 512 MiB)
+  tells the two apart. Against the deficit: 128 KB slots (2 reads a frame,
+  50 a second) and small catch-ups (over 5 frames behind, ~0.2 s dropped)
+  [built, not yet confirmed on the car].
 - **CPU:** the unit ~45–50 % during Android Auto (receiver 11–15 %).
 
 **Restarts cost a short break in the picture.** An `H264_CONFIG` with other

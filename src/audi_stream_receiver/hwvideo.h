@@ -38,6 +38,10 @@ constexpr unsigned kMaxKbit = 4000;
 // H.264 format bit and the limits above.
 std::array<u8, proto::kVideoCapsLen> caps(unsigned screen_w, unsigned screen_h);
 
+// A test of io-media at high read offsets (before start()): every stream's
+// frame 0 that many MiB into the file (at most 1000); fewer frames fit
+// before 2 GiB, so the streams start again sooner. 0 = off.
+void set_data_gap_mib(unsigned mib);
 void start();
 void shutdown();
 
