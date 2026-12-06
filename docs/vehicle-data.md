@@ -278,51 +278,78 @@ attribute name table at `0x864bcf4`, the order the stub's vtable uses]:
 |---|---|---|
 | `0x0C0A` | ClampEnergyState `FUN_083c2e40` | SwitchOffState, BatteryChargeState, ClampSignal (`0x10`, `0x14`, `0x28`) |
 | `0x0C0C` | ExteriorLight `FUN_083c2de8` | none (sets a "received" flag only) |
-| **`0x0C0D`** | **InteriorLight `FUN_083c2d54`** | **externLightActive (`0x50`)**, from the record's first byte |
+| **`0x0C0D`** | **InteriorLight `FUN_083c2d54`** | **externLightActive (`0x50`)** = record byte 0 != 0 (§5.2) |
 | `0x0C0E` | SoundInfo_1 `FUN_083c3174` | Revolution, AudioParkingSystemActive (`0x3c`, `0x40`) |
 | `0x0C13` | trailer `FUN_083c2cb4` | TrailerHitched (`0x80`) |
 | `0x0C36` | CrashIntensity `FUN_083c3374` | crashIntensity (`0x68`) |
 
 ### 5.2 The HMI's night map
 
-The stock MMI switches its map to night from the car's **light state**,
-not from a light sensor or the clock:
+The stock map switches between its day and night colours from **one bit
+of car state: whether `DA 01` / `0x0C0D` byte 0 is non-zero**. There is no
+clock, no light sensor of its own and no hysteresis in the HMI.
 
-1. `DA 01` / `0x0C0D` (InteriorLight) arrives. Its first byte becomes the
-   DSI attribute `externLightActive` (§5.1) [confirmed in code].
-2. The Java HMI gets `ATTR_EXTERNLIGHTACTIVE` and calls
-   `MapInterface#externLightActive(%1)`. The map's Day / Night / **Auto**
-   setting (`Context#setSetupDayNightView`) then calls `setDayView()` or
-   `setNightView()`, and MMI3GNavigation logs `updateDayNightView(%d)`
-   [inferred: `lsd.jxe` strings; the bytecode is not decompiled].
-3. What the byte does on the car [confirmed: hello11, `ch4.txt`]: the
-   function is sent only when it changes. With the headlights switched on
-   it became `51` (second byte `64`), then `52`, and `00` within ~1 s of
-   switching them off; earlier, outside the steps, it went `44`, `45`,
-   `00` and `46` … `49` (one step every ~1.6 s), `00`. So non-zero while
-   the lights are on, with a counter or level in its low bits
-   [inferred]. One "lights on" step showed no change at all, so it is not
-   settled; daytime running lights and the light sensor (AUTO) were not
-   tested. Nothing else on ch4 or ch5 changed with the lights.
-   At night with the lights on for the whole drive the function was `20 5a`
-   (first byte 32, second 90), and at engine off it stepped `21 63`,
-   `22 64`, `23 64` [confirmed: receiver `_ch4.txt`]. A second night drive
-   gave the same values (`20 5a` while driving, then `21 63`, `22 64`,
-   `23 64`, `24 64` within 15 s of engine off) [confirmed]. Both bytes may
-   be levels in percent (dimming?) rather than a flag [inferred].
-4. **Sent only on change, never repeated.** A reader that opens ch4
-   after the lights are already on never sees `0x0C0D`, so its night
-   state stays unknown for the whole drive [confirmed: a 13 min session
-   with no `0x0C0D` at all]. An app needs another way to learn the current
-   value at start (the HMI's DSI attribute, or a request on ch4).
+**The chain** [confirmed in code; Java read with `tools/j9rom.py` from
+`lsd.jxe`, P1001 rev 51]:
+
+1. MMI3GApplication, InteriorLight handler `FUN_083c2d54`: only for a
+   valid status (an error status changes nothing), it reads the record's
+   first element, an unsigned 8-bit number (getter `FUN_0809ecb8`,
+   range-checked setter `FUN_0809ed04`), and sets the `SPHCarService`
+   attribute `externLightActive` (stub slot `0x50`) to **`byte0 != 0`**.
+2. Java `DSICarServiceListener.updateExternLightActive(Z, I)` →
+   `navi.app.a.updateExternLightActive`: only when the validity int is 1,
+   it calls `MapInterface.externLightActive(Z)`.
+3. `MapInterface.externLightActive(Z)` logs
+   `MapInterface#externLightActive(%1)` and calls the map context's
+   `w(I)` with 1 or 0. The live context class (`navi.app.map.ab`, a
+   `Context` subclass) stores the value in the static `Context.CI` and
+   calls `switchMapAccordingToExternLight()` at once.
+4. `Context.switchMapAccordingToExternLight()`: if the user setting
+   (`Context.cI`, saved by `Context#setSetupDayNightView`) is **2 = Auto**,
+   light 0 → day, light 1 → night. With Day (0) or Night (1) the light is
+   ignored.
+5. `Context.switchDayNight()` applies the setting: 0 → day, 1 → night,
+   2 → step 4. It runs when the map starts (`ab.a()`) and when the
+   setting changes (`ab.a(IZ)`), so the stored light state is used then
+   too.
+6. Day: `ag.b()` → `MVRequestControl#setDayView()` →
+   `DSIMapViewerControl.setDayView()`, HMI model 283 = 0. Night: `ag.c()`
+   → `setNightView()`, model 283 = 1. MMI3GNavigation then logs
+   `updateDayNightView(%d)`. The renderer does the rest.
+
+So an app copying the stock behaviour needs exactly one rule:
+**night = `0x0C0D` byte 0 != 0** (with an Auto / Day / Night setting of
+its own if wanted).
+
+**What byte 0 is** [confirmed: receiver `_ch4.txt`, hello11 `ch4.txt`]:
+an illumination level in percent, non-zero only while the lights are on;
+byte 1 is a second percentage. The function is sent only when a value
+changes, never repeated.
+
+| Situation | `0x0C0D` (byte 0 byte 1) |
+|---|---|
+| Daytime drive, lights off | not sent at all for 1 h 50 min, except: |
+| Daytime, a dip of ~8 s while driving | `49 64` → `31 64` → `3d 64` (one step every 0.1–0.6 s, down then up), then `00 64`. The ramp fits AUTO lights in a tunnel or underpass [inferred: nobody noted it], so the stock map went dark for ~8 s too |
+| Headlights switched on / off by hand | `51 64`, `52 64` while on; `00` within ~1 s of off |
+| Night drive, lights on throughout | `20 5a` (32 %, 90 %) |
+| Engine off at night | `21 63`, `22 64`, `23 64`, `24 64` within ~15 s |
+
+A step that changes the level only (`3e` → `3d`) is still non-zero, so
+the map's state flips only on the 0 ↔ non-zero edges.
+
+**The open problem: the state at start.** Because `0x0C0D` comes only on
+change, a ch4 reader that opens after the lights are on never learns it
+[confirmed: a 13 min night session with no `0x0C0D`]. MMI3GApplication has
+it because it runs from power-on. Options: read the HMI's
+`externLightActive` DSI attribute (Java), or ask the car for the
+property on ch4 (a MOST Get needs a write, §6 route E's risk).
 
 The display's own dimming is a separate attribute, `Brightness` (slot
 `0x2c`). None of the `DA 01` handlers sets it (dispatch `0x83c5414`:
 `0x0C0A`, `0x0C0C`, `0x0C0D`, `0x0C0E`, `0x0C10`, `0x0C11`, `0x0C12`,
 `0x0C1D`, `0x0C36`; `D9 01`: `0x0531`, `0x0540`) [confirmed in code], so it
-arrives another way; its source is not traced. hello11 watches ch5
-(RainSens, tag `0x09`) and the slog's brightness lines with the light
-sensor covered.
+arrives another way; its source is not traced. The map does not use it.
 
 ### 5.3 Decoded ch4 functions
 
@@ -371,10 +398,9 @@ protocol work and B adds speed, steering and gear.
 - Which tags appear with the ignition on, the engine running, while
   driving, reversing and steering. Units and scaling of STR_ANGLE,
   SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.
-- What follows the light switch and the light sensor: neither `DA 01` /
-  `0x0C0D` (§5.2) nor anything else on ch4 or ch5 changed with them
-  (hello11). The camera's session does arrive on ch4, as BAP `0B.1A`
-  ([rear-camera.md §3.3](rear-camera.md)).
+- The current `0x0C0D` value at start (§5.2), and whether a tunnel with
+  AUTO lights is what gives the short daytime ramp. The camera's session
+  arrives on ch4 as BAP `0B.1A` ([rear-camera.md §3.3](rear-camera.md)).
 - Which buses the unit is wired to (§2).
 - §5.3: confirm `0C0E` byte 0 (fan up and down while parked), the BAP
   `01.x`/`02.x` groups (seat heating, climate), `FB01.0D06` (against the
@@ -399,5 +425,6 @@ navigation's position stays right (route B's risk).
 | MMI3GApplication: IPCD::init 0x08803f60, CHBIpcProtocol::init 0x08806aa4, transmitTelegram 0x08806908, "/dev/ipc/ch" 0x087e0fb4, BapCommDevCtrl::processStream 0x081da084 | `third_party/decomp/P1001_rev51/MMI3GApplication.c` |
 | Captures: ch2, ch4, ch5 (3 s each), processes, open files | `third_party/system-info-dump/var/sysinfo/epoch-20261004_101449/` |
 | ch5 decoder | `tools/ch5dump.py` |
+| HMI Java (lsd.jxe J9 ROM image) disassembler: `python3 -I tools/j9rom.py <lsd.jxe> de/audi/tghu/navi/app/map/Context switchDayNight` | `tools/j9rom.py` |
 | IOC firmware | `third_party/HN+R_EU_AU_P1001/MuIOC/Main/51/default/V850app.bin` |
 | Earlier V850 / per 3 research (K0942) | repo root `research/ARCHITECTURE.md`, `research/IOACTIVE_V850_REFERENCE.md`, `research/PER3_READER.md` |
