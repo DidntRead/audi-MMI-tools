@@ -2,28 +2,56 @@
 //
 // The DSP decodes and sends an 800x480 picture once it is patched in RAM,
 // but the GPU's media port takes 720 samples a line: devg-NVMiniRM's
-// capture record (SET_IMAGE_SIZE_IN, filled by io-media) says 720. Two
-// tests set that record's input width to 800 during a stream, keep the
-// output at 720 (the port then scales 800 samples into today's 720-wide
-// buffer: no buffer changes), and put it back 15 s later:
+// capture record (SET_IMAGE_SIZE_IN, filled by io-media) says 720. The two
+// tests run by default set that record's input width to 800 during a
+// stream, keep the output at 720 (the port then scales 800 samples into
+// today's 720-wide buffer: no buffer changes), and put it back 15 s later:
 //
 //   port720  on today's 720x480 signal (no DSP change). The register
 //            path: +0x4f0 = 1600 bytes a line, +0x46c = 0x80011c71? The
 //            picture squeezed with a dark strip at the right, slanted, or
 //            unchanged?
-//   port800  io-media's size check and the DSP set for 800 (in RAM, as the
-//            retired full800), the 800x480 stream at 30 fps, then the same
-//            record change: do the clip's green left and red right edges
-//            appear? Then all back, and 720 again.
+//   port800  io-media's size check and the DSP set for 800 (in RAM, as
+//            full800), the 800x480 stream at 30 fps, then the same record
+//            change: do the clip's green left and red right edges appear?
+//            Then all back, and 720 again.
 //
-// The driver films the screen and turns the main knob ONE click at each
-// change they see.
+// Answered, kept as evidence, run only when named (or with "all"):
+//
+//   gpu     read only: the GPU's media-port registers (0x200400-0x2004ff,
+//           the capture of the DSP's video signal), idle
+//   dsp     read only (devg-NVTS paused for a few ms): the DM642 over PCI.
+//           VP2's registers (the video signal the DSP sends now), the
+//           memory window at the page devg-NVTS left, then with DSPP
+//           switched: the code page, the four decoder words of the 800
+//           patch and the live NTSC / PAL port tables, each compared with
+//           /etc/NvDspCodecs.elf
+//   page    read only: where io-media-nvidia's capture-width page is in
+//           physical RAM (mem_offset64 of our own mapping of the file),
+//           that one page compared with the file
+//   fps     a live 720x480 stream at 25, then 30 frames a second (Level
+//           3's maximum: 40 500 macroblocks/s); lag, and the GPU's and VP2's
+//           registers during each (PAL at 25, NTSC at 30?)
+//   cap800  io-media's capture width 800: in its code (the page found by
+//           `page`) and in the running renderer's capture object (its own
+//           memory, /proc/<pid>/as). A short 25 fps stream makes io-media
+//           restart its capture (it does so only when the TV standard
+//           changes), then the 720x480 stream at 30 fps. Neither reaches
+//           the media port on the unit.
+//   full800 all four changes of docs/phone-mirroring.md 7.14: io-media's
+//           size check and capture width, the DSP's decoder words, frame
+//           pool pitch and NTSC port table (written over PCI), then an
+//           800x480 stream at 30 fps (shown cut to ~720 columns). Then all
+//           back, and 720 again.
+//
+// The driver films the screen and turns the main knob ONE click whenever
+// the moving picture appears and at each change they see.
 //
 // Output: <sd>/var/hello13.log (every step, RESULT lines, the summary) and
 // <sd>/var/hello13/ (register dumps, devg-NVMiniRM's mappings, pidin
 // output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: both)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: port720,port800)
 #include "types.h"
 
 extern "C" {
@@ -71,7 +99,19 @@ constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
 // DSP addresses (docs/phone-mirroring.md 7.14; cinit headers in the image)
+constexpr u32 kDspText = 0x80780000;
 constexpr u32 kCinitNtsc = 0x8096f908, kCinitPal = 0x8096f9a8;
+struct DspWord {
+	u32 addr;
+	const char *what;
+};
+const DspWord kDecoderWords[] = {
+	{0x80861b58, "decoder maxWidth 720 (MVK)"},
+	{0x80861b44, "decoder maxHeight 576 (MVK)"},
+	{0x809c0300, "SPS width limit 46 MBs (MVK)"},
+	{0x8093c568, "output pitch 720"},
+};
+
 struct Test {
 	const char *name;
 	const char *title;
@@ -88,6 +128,25 @@ const Test kTests[] = {
 	 "afterwards). The 800x480 video, then the capture set to take 800 samples a line. Knob "
 	 "ONE click at each change you see. If the video or radio stays broken afterwards, restart "
 	 "the MMI (MENU + main knob + top-right key)."},
+	{"gpu", "GPU media port (read only)", "Reads the GPU's capture registers. Nothing to do."},
+	{"dsp", "DSP registers and memory (read only)",
+	 "Reads the DSP's video port and part of its memory. The media service pauses for a few "
+	 "milliseconds. Nothing to do."},
+	{"page", "Find the media service's capture width in RAM (read only)",
+	 "Looks up one page of the media service. Nothing to do."},
+	{"fps", "720x480 video at 25, then 30 frames a second (about 1.5 min)",
+	 "Two test videos, 30 s each. Turn the main knob ONE click when the moving picture appears. "
+	 "Say out loud if one of them stutters, jumps or lags behind its counter."},
+	{"cap800", "Capture 800 wide (about 1.5 min)",
+	 "The media service is set to capture 800 wide (in RAM only, put back afterwards). A short "
+	 "video at 25 frames a second first, then the 720x480 video: LOOK AT THE RIGHT EDGE. Then "
+	 "the normal width and the video once more. If the video or radio stays broken afterwards, "
+	 "restart the MMI (MENU + main knob + top-right key)."},
+	{"full800", "800x480 at 30 frames a second (about 2 min)",
+	 "The media service and the video processor are set for 800 wide (in RAM only, put back "
+	 "afterwards). A short 720 video first (it may look skewed: expected), then the 800x480 "
+	 "video. Then everything back and the normal video once more. If the video or radio stays "
+	 "broken afterwards, restart the MMI (MENU + main knob + top-right key)."},
 };
 
 const char *sd_path;
@@ -97,11 +156,22 @@ std::vector<std::string> summary;
 
 hw::Gpu gpu;
 hw::Dm642 dsp;
+hw::IomPage cap_page(pure::kIomCapWidth);    // io-media's capture width words
 hw::IomPage size_page(pure::kIomSizeCheck);  // io-media's size check
 u32 last_pme[hw::kPmeWords];                 // the last media port sample
 bool have_pme = false;
 
-// DSP words written by port800, for the way back
+// The renderer's capture object in io-media's memory (pure.h)
+struct CapObj {
+	u32 r = 0;                            // the renderer
+	u32 w[pure::kCapSlots] = {};          // what each config's +0x34 held before we wrote
+	u32 rect_w[pure::kCapSlots] = {};     // ... and +0x18
+	bool set[pure::kCapSlots] = {};       // written by us
+	std::atomic<bool> active{false};
+};
+CapObj cap_obj;
+
+// DSP words written by full800, for the way back
 std::vector<pure::WordPatch> dsp_applied;
 std::atomic<bool> dsp_active{false};
 int nvts_pid = -1;
@@ -230,6 +300,127 @@ void sample_regs(const char *tag)
 		log_msg("  %s %s", tag, l.c_str());
 }
 
+// ---- gpu / dsp / page ----
+
+bool run_gpu()
+{
+	std::string err = gpu.open();
+	if (!err.empty()) {
+		log_msg("FAIL gpu: %s", err.c_str());
+		summary.push_back("gpu: " + err);
+		return !quit::stopping();
+	}
+	sample_regs("idle");
+	summary.push_back("gpu: media port read (regs_idle.txt)");
+	return !sleep_quit(1000);
+}
+
+// Window check at the page devg-NVTS left: up to 8 spots of 64 bytes from
+// records in that page, compared with the image.
+std::string window_check()
+{
+	u32 page = dsp.dspp() & 0x3ff;
+	u32 base = page << 22;
+	unsigned tried = 0, same = 0;
+	for (const pure::DspRecord &r : dsp_recs) {
+		if (tried >= 8)
+			break;
+		if (r.size < 64 || r.addr < base || r.addr - base >= hw::kWindow ||
+		    r.addr - base + 64 > hw::kWindow)
+			continue;
+		u8 want[64], got[64];
+		pure::dsp_read(dsp_elf, dsp_recs, r.addr, want, 64);
+		dsp.read_window(r.addr - base, got, 64);
+		bool eq = std::memcmp(want, got, 64) == 0;
+		tried++;
+		same += eq;
+		log_msg("  window 0x%08x: %s (first word 0x%02x%02x%02x%02x, image 0x%02x%02x%02x%02x)",
+		        r.addr, eq ? "same as the image" : "differs", got[3], got[2], got[1], got[0], want[3],
+		        want[2], want[1], want[0]);
+	}
+	char b[96];
+	std::snprintf(b, sizeof(b), "DSPP 0x%03x (0x%08x): %u of %u spots as in the image", page, base,
+	              same, tried);
+	return b;
+}
+
+bool run_dsp()
+{
+	std::string err = load_dsp_image();
+	if (err.empty())
+		err = dsp.open();
+	if (!err.empty()) {
+		log_msg("FAIL dsp: %s", err.c_str());
+		summary.push_back("dsp: " + err);
+		return !quit::stopping();
+	}
+	sample_regs("dsp_idle");
+	std::string w = window_check();
+	log_msg("RESULT dsp window: %s", w.c_str());
+	summary.push_back("dsp window: " + w);
+
+	int nvts = hw::find_pid("devg-NVTS", out_path("pidin_nvts.txt").c_str());
+	log_msg("dsp: devg-NVTS pid %d", nvts);
+	pure::Cinit ntsc, pal;
+	pure::dsp_cinit(dsp_elf, dsp_recs, kCinitNtsc, ntsc);
+	pure::dsp_cinit(dsp_elf, dsp_recs, kCinitPal, pal);
+	std::vector<hw::DspReq> reqs;
+	reqs.push_back({kDspText, 64, {}});
+	for (const DspWord &d : kDecoderWords)
+		reqs.push_back({d.addr, 4, {}});
+	if (ntsc.dest != 0)
+		reqs.push_back({ntsc.dest, (ntsc.size + 3) & ~3u, {}});
+	if (pal.dest != 0)
+		reqs.push_back({pal.dest, (pal.size + 3) & ~3u, {}});
+	unsigned held = 0;
+	err = dsp.paged_read(nvts, reqs, &held);
+	log_msg("RESULT dsp paged: %s, devg-NVTS stopped %u us", err.empty() ? "read" : err.c_str(), held);
+	if (!err.empty()) {
+		summary.push_back("dsp paged: " + err);
+		return !quit::stopping();
+	}
+	unsigned same = 0;
+	for (usize i = 0; i < reqs.size(); i++) {
+		const hw::DspReq &r = reqs[i];
+		std::vector<u8> want(r.n);
+		bool have = false;
+		if (ntsc.dest != 0 && r.addr == ntsc.dest) {
+			have = true;
+			std::memcpy(want.data(), ntsc.data.data(), std::min<usize>(r.n, ntsc.data.size()));
+		} else if (pal.dest != 0 && r.addr == pal.dest) {
+			have = true;
+			std::memcpy(want.data(), pal.data.data(), std::min<usize>(r.n, pal.data.size()));
+		} else {
+			have = pure::dsp_read(dsp_elf, dsp_recs, r.addr, want.data(), r.n);
+		}
+		bool eq = have && want == r.got;
+		same += eq;
+		const char *what = r.addr == kDspText ? "code page start"
+		                 : r.addr == ntsc.dest ? "NTSC port table (live)"
+		                 : r.addr == pal.dest  ? "PAL port table (live)"
+		                                       : "";
+		for (const DspWord &d : kDecoderWords)
+			if (d.addr == r.addr)
+				what = d.what;
+		u32 got0 = 0, want0 = 0;
+		std::memcpy(&got0, r.got.data(), 4);
+		std::memcpy(&want0, want.data(), 4);
+		log_msg("RESULT dsp 0x%08x %s: %s (0x%08x, image 0x%08x)", r.addr, what,
+		        eq ? "as in the image" : "DIFFERS", got0, want0);
+		if ((r.addr == ntsc.dest || r.addr == pal.dest) && r.n >= 4) {
+			std::vector<u32> words(r.n / 4);
+			std::memcpy(words.data(), r.got.data(), r.n);
+			for (const std::string &l : pure::annotate(words.data(), words.size(), 0, known))
+				log_msg("  %s %s", r.addr == ntsc.dest ? "ntsc" : "pal", l.c_str());
+		}
+	}
+	char b[96];
+	std::snprintf(b, sizeof(b), "dsp paged: %u of %u as in the image, NVTS held %u us", same,
+	              (unsigned)reqs.size(), held);
+	summary.push_back(b);
+	return !sleep_quit(1000);
+}
+
 std::string ensure_iom_pid()
 {
 	if (iom_pid <= 0)
@@ -243,6 +434,121 @@ std::string ensure_page(hw::IomPage &page)
 		return "";
 	std::string err = ensure_iom_pid();
 	return err.empty() ? page.find(iom_pid) : err;
+}
+
+bool run_page()
+{
+	std::string err = ensure_page(cap_page);
+	u16 live[3] = {};
+	std::string rerr = err.empty() ? cap_page.read_live(live) : "";
+	log_msg("RESULT page: %s; %u match(es); io-media pid %d reads %u %u %u%s%s",
+	        err.empty() ? "found" : err.c_str(), (unsigned)cap_page.matches().size(), iom_pid, live[0],
+	        live[1], live[2], rerr.empty() ? "" : " ", rerr.c_str());
+	std::string s = "page: " + (err.empty() ? std::to_string(cap_page.matches().size()) + " match(es)" : err);
+	for (u64 m : cap_page.matches())
+		s += " " + hex32((u32)m);
+	summary.push_back(s);
+	return !sleep_quit(1000);
+}
+
+// ---- the renderer's capture object (io-media's memory) ----
+
+// The renderer's address (read once).
+std::string cap_obj_find()
+{
+	std::string err = ensure_iom_pid();
+	if (err.empty() && cap_obj.r == 0) {
+		u32 r = 0;
+		err = hw::as_read32(iom_pid, pure::kRendererPtr, &r);
+		if (err.empty() && r == 0)
+			err = "no renderer yet";
+		if (err.empty())
+			cap_obj.r = r;
+	}
+	return err;
+}
+
+// Logs the three configs and which one +0x728 points at; "" or what failed.
+// +0x728 is followed only when it points at one of them: it is heap garbage
+// until io-media's first video since boot.
+std::string cap_obj_log(const char *when)
+{
+	std::string err = cap_obj_find();
+	u32 cur = 0;
+	if (err.empty())
+		err = hw::as_read32(iom_pid, cap_obj.r + pure::kRendCapCur, &cur);
+	if (!err.empty()) {
+		log_msg("capture object %s: %s", when, err.c_str());
+		return err;
+	}
+	int in_use = pure::cap_slot(cap_obj.r, cur);
+	std::string s;
+	for (u32 k = 0; k < pure::kCapSlots && err.empty(); k++) {
+		const u32 offs[5] = {pure::kCapStd, pure::kCapRectW, pure::kCapRectH, pure::kCapW, pure::kCapH};
+		u32 v[5] = {};
+		u32 c = cap_obj.r + pure::kRendCap0 + k * pure::kCapStride;
+		for (int i = 0; i < 5 && err.empty(); i++)
+			err = hw::as_read32(iom_pid, c + offs[i], &v[i]);
+		char b[96];
+		std::snprintf(b, sizeof(b), "; [%u]%s std %u rect %u x %u size %u x %u", (unsigned)k,
+		              (int)k == in_use ? "*" : "", (unsigned)v[0], (unsigned)v[1], (unsigned)v[2],
+		              (unsigned)v[3], (unsigned)v[4]);
+		s += b;
+	}
+	log_msg("capture object %s: renderer 0x%08x, +0x728 = 0x%08x (%s)%s%s%s", when, cap_obj.r, cur,
+	        in_use >= 0 ? "config in use *" : "not a config: no video since boot?", s.c_str(),
+	        err.empty() ? "" : "; ", err.c_str());
+	return err;
+}
+
+// +0x34 (and +0x18 when it is the same) of every config that looks like a
+// capture to v; v = 0: back to what they held. The configs sit inside the
+// renderer at fixed offsets, so +0x728 is never needed. Returns "" or what
+// failed; *n = configs written.
+std::string cap_obj_set(u32 v, unsigned *n = nullptr)
+{
+	if (n)
+		*n = 0;
+	if (v == 0 && !cap_obj.active.exchange(false))
+		return "";
+	std::string err = v != 0 ? cap_obj_find() : "";
+	for (u32 k = 0; k < pure::kCapSlots && err.empty(); k++) {
+		u32 c = cap_obj.r + pure::kRendCap0 + k * pure::kCapStride;
+		if (v != 0 && !cap_obj.set[k]) {
+			u32 h = 0;
+			err = hw::as_read32(iom_pid, c + pure::kCapW, &cap_obj.w[k]);
+			if (err.empty())
+				err = hw::as_read32(iom_pid, c + pure::kCapH, &h);
+			if (err.empty())
+				err = hw::as_read32(iom_pid, c + pure::kCapRectW, &cap_obj.rect_w[k]);
+			if (!err.empty())
+				break;
+			if (cap_obj.w[k] != 720 || !pure::cap_size_ok(cap_obj.w[k], h)) {
+				log_msg("capture object [%u]: size %u x %u, left alone", (unsigned)k,
+				        (unsigned)cap_obj.w[k], (unsigned)h);
+				continue;
+			}
+		}
+		if (v == 0 && !cap_obj.set[k])
+			continue;
+		bool rect = cap_obj.rect_w[k] == cap_obj.w[k];   // the rectangle follows the size
+		u32 w = v != 0 ? v : cap_obj.w[k], rw = v != 0 ? v : cap_obj.rect_w[k];
+		err = hw::as_write32(iom_pid, c + pure::kCapW, w);
+		if (err.empty() && rect)
+			err = hw::as_write32(iom_pid, c + pure::kCapRectW, rw);
+		log_msg("capture object [%u]: size width -> %u, rect width %s %u: %s", (unsigned)k, w,
+		        rect ? "->" : "stays", rect ? rw : cap_obj.rect_w[k], err.empty() ? "ok" : err.c_str());
+		if (err.empty()) {
+			cap_obj.set[k] = v != 0;
+			if (n)
+				(*n)++;
+		}
+	}
+	bool any = false;
+	for (u32 k = 0; k < pure::kCapSlots; k++)
+		any = any || cap_obj.set[k];
+	cap_obj.active = any;   // v = 0 with an error: cleanup tries again
+	return err;
 }
 
 // ---- devg-NVMiniRM's capture records (pure.h) ----
@@ -596,8 +902,40 @@ bool label(const char *title, const char *what)
 	return !stop;
 }
 
+bool run_fps()
+{
+	std::string err = load_clip(clip720);
+	if (!err.empty()) {
+		log_msg("FAIL fps: %s", err.c_str());
+		summary.push_back("fps: " + err);
+		return !quit::stopping();
+	}
+	if (!label("1 of 2: 25 frames a second", "The 720x480 test video, 30 s. Knob ONE click when it "
+	                                          "appears. Watch the counter: smooth?"))
+		return false;
+	if (!play_live(clip720, "fps25", 25, 30000, 12000))
+		return false;
+	if (!label("2 of 2: 30 frames a second", "The same video at 30 frames a second, 30 s. Knob ONE "
+	                                          "click when it appears. Smooth? Smoother than before?"))
+		return false;
+	return play_live(clip720, "fps30", 30, 30000, 12000);
+}
+
+// The media port's line in bytes, from the last sample: 1440 = 720 wide.
+std::string pme_line()
+{
+	if (!have_pme)
+		return "no media port sample";
+	u32 pitch = last_pme[(0x4f0 - 0x400) / 4], len = last_pme[(0x450 - 0x400) / 4];
+	char b[128];
+	std::snprintf(b, sizeof(b), "media port line %u bytes (%u wide), buffer %u bytes (%u lines)",
+	              (unsigned)pitch, (unsigned)(pitch / 2), (unsigned)len,
+	              pitch != 0 ? (unsigned)(len / pitch) : 0u);
+	return b;
+}
+
 // The media port's line, scale and buffer from a sample: line 1440 = 720 wide.
-std::string pme_line(const u32 *w)
+std::string pme_regs(const u32 *w)
 {
 	char b[128];
 	std::snprintf(b, sizeof(b), "line %u bytes (%u wide), scale 0x%08x, buffer %u bytes",
@@ -614,7 +952,76 @@ bool kick(const char *name)
 	return play_live(clip720, name, 25, 6000, 3000);
 }
 
-// ---- port720 / port800 ----
+void undo_capture()
+{
+	if (!cap_page.active() && !cap_obj.active)
+		return;
+	std::string e1 = cap_obj_set(0);
+	std::string e2 = cap_page.revert();
+	if (e1.empty() && e2.empty() && !cap_page.active() && !cap_obj.active)
+		log_msg("RESULT capture width revert: back to 720");
+	if (!e1.empty() || !e2.empty()) {
+		std::string s = e1 + (e1.empty() || e2.empty() ? "" : "; ") + e2;
+		log_msg("RESULT capture width revert: %s", s.c_str());
+		summary.push_back("capture width revert: " + s);
+	}
+}
+
+// io-media's capture width to 800, code and object
+std::string capture_800()
+{
+	std::string err = ensure_page(cap_page);
+	if (err.empty())
+		cap_obj_log("before");   // only logged: the kick's standard change copies the code's 800 in
+	if (err.empty())
+		err = cap_page.set(800);
+	unsigned n = 0;
+	std::string obj = err.empty() ? cap_obj_set(800, &n) : "";
+	if (!obj.empty() || (err.empty() && n == 0))
+		log_msg("WARN capture object: %s; the code patch alone",
+		        obj.empty() ? "no config set to 800" : obj.c_str());
+	return err;
+}
+
+bool run_cap800()
+{
+	if (!gpu.is_open())
+		gpu.open();
+	std::string err = load_clip(clip720);
+	if (err.empty())
+		err = capture_800();
+	if (!err.empty()) {
+		log_msg("FAIL cap800: %s", err.c_str());
+		summary.push_back("cap800: " + err);
+		undo_capture();
+		return !quit::stopping();
+	}
+	summary.push_back("cap800: code " + hex32((u32)cap_page.patched_at()) + " set to 800" +
+	                  (cap_obj.active ? " + object" : ", object not"));
+	bool go = label("1 of 3: switching", "A few seconds of video at 25 frames a second so the media "
+	                                     "service restarts its capture. Nothing to do.") &&
+	          kick("kick25");
+	cap_obj_log("after the 25 fps stream");
+	go = go && label("2 of 3: capture 800 wide",
+	                 "The 720x480 video, the media service capturing 800 wide. LOOK AT THE RIGHT "
+	                 "EDGE (the red stripe) and say what you see: black or frozen strip on the "
+	                 "right? Picture slanted, torn or garbled? Nothing at all? Knob ONE click when "
+	                 "the video appears.") &&
+	     play_live(clip720, "cap800", 30, 25000, 10000);
+	cap_obj_log("after the 30 fps stream");
+	std::string line = pme_line();
+	log_msg("RESULT cap800 port: %s", line.c_str());
+	summary.push_back("cap800 port: " + line);
+	undo_capture();
+	if (!go)
+		return false;
+	return label("3 of 3: normal width again", "The video at the normal capture width, after a "
+	                                            "short 25 fps one. Normal again? Knob ONE click when "
+	                                            "it appears.") &&
+	       kick("back25") && play_live(clip720, "cap720", 30, 12000, 6000);
+}
+
+// ---- full800 ----
 
 std::string ensure_dsp()
 {
@@ -670,6 +1077,7 @@ void undo_all()
 	std::string err = size_page.revert();
 	if (!err.empty())
 		summary.push_back("size check revert: " + err);
+	undo_capture();
 }
 
 // One 30 fps stream: SIZE_IN 800 from on_ms to off_ms (since play), the
@@ -729,12 +1137,12 @@ bool port_stream(const Clip &clip, const char *name, unsigned on_ms, unsigned of
 		verdict += ", io-media sent 720 again " + std::to_string(rm.rewrites) + " time(s)";
 	log_msg("RESULT %s port: %s", name, verdict.c_str());
 	if (have_base)
-		log_msg("RESULT %s port before: %s", name, pme_line(base).c_str());
+		log_msg("RESULT %s port before: %s", name, pme_regs(base).c_str());
 	if (have_with)
 		log_msg("RESULT %s port with 800 in: %s (expected line 1600, scale 0x%08x)", name,
-		        pme_line(with).c_str(), (unsigned)pure::pme_hscale(800, 720));
+		        pme_regs(with).c_str(), (unsigned)pure::pme_hscale(800, 720));
 	if (have_back)
-		log_msg("RESULT %s port back: %s", name, pme_line(back).c_str());
+		log_msg("RESULT %s port back: %s", name, pme_regs(back).c_str());
 	summary.push_back(std::string(name) + " port: " + verdict);
 	return go;
 }
@@ -820,6 +1228,73 @@ bool run_port800()
 	       kick("back25") && play_live(clip720, "after720", 30, 12000, 6000);
 }
 
+bool run_full800()
+{
+	if (!gpu.is_open())
+		gpu.open();
+	std::string err = load_clip(clip720);
+	if (err.empty())
+		err = load_clip(clip800);
+	if (err.empty())
+		err = ensure_dsp();
+	std::vector<pure::WordPatch> plan;
+	if (err.empty())
+		err = dsp_plan(plan);
+	if (err.empty())
+		err = ensure_page(size_page);
+	if (err.empty())
+		err = size_page.set(800);
+	if (err.empty())
+		err = capture_800();
+	if (!err.empty()) {
+		log_msg("FAIL full800: %s", err.c_str());
+		summary.push_back("full800: " + err);
+		undo_all();
+		return !quit::stopping();
+	}
+	// The kick runs before the DSP is touched: VideoStart rebuilds the video
+	// port from the table on every stream (0x8085fd3c -> 0x8081f2a4), but the
+	// frame pool is cleared with the pool pitch x 576 lines for PAL
+	// (0x808602e4): an 800 pitch would run past PAL's 720-pitch frames.
+	bool go = label("1 of 3: switching", "A few seconds of the 720 video at 25 frames a second so "
+	                                     "the media service restarts its capture. Nothing to do.") &&
+	          kick("kick25");
+	if (go) {
+		for (const pure::WordPatch &p : plan)
+			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
+		unsigned held = 0;
+		dsp_applied = plan;
+		dsp_active = true;
+		err = dsp.paged_write(nvts_pid, plan, false, &held);
+		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
+		if (!err.empty() && err.find(" holds ") != std::string::npos)
+			dsp_active = false;   // the check failed: nothing was written
+		if (!err.empty()) {
+			summary.push_back("full800: dsp " + err);
+			go = false;
+		} else {
+			summary.push_back("full800: io-media + " + std::to_string(plan.size()) +
+			                  " DSP words set for 800");
+		}
+	}
+	go = go && label("2 of 3: 800x480 at 30 frames a second",
+	                 "The 800x480 test video: green stripe at the left edge, red at the right. Is "
+	                 "all of it there, sharp, not stretched? Skewed, torn, black? Knob ONE click "
+	                 "when the video appears.") &&
+	     play_live(clip800, "full800", 30, 30000, 12000);
+	cap_obj_log("after the 800 stream");
+	std::string line = pme_line();
+	log_msg("RESULT full800 port: %s", line.c_str());
+	summary.push_back("full800 port: " + line);
+	undo_all();
+	if (!go)
+		return false;
+	return label("3 of 3: all back", "Everything set back; the normal video after a short 25 fps "
+	                                  "one. Normal again? Knob ONE click when it appears.") &&
+	       kick("back25") && play_live(clip720, "after720", 30, 12000, 6000);
+}
+
 bool run_test(int n, int total, const Test &t)
 {
 	char title[120];
@@ -831,7 +1306,19 @@ bool run_test(int n, int total, const Test &t)
 	ui::hide();
 	if (std::strcmp(t.name, "port720") == 0)
 		return run_port720();
-	return run_port800();
+	if (std::strcmp(t.name, "port800") == 0)
+		return run_port800();
+	if (std::strcmp(t.name, "gpu") == 0)
+		return run_gpu();
+	if (std::strcmp(t.name, "dsp") == 0)
+		return run_dsp();
+	if (std::strcmp(t.name, "page") == 0)
+		return run_page();
+	if (std::strcmp(t.name, "fps") == 0)
+		return run_fps();
+	if (std::strcmp(t.name, "cap800") == 0)
+		return run_cap800();
+	return run_full800();
 }
 
 bool selected(const char *only, const Test &t)
@@ -847,10 +1334,10 @@ bool selected(const char *only, const Test &t)
 void release_hw()
 {
 	hw::resume_nvts();
-	if (!dsp_active && !size_page.active() && !rm.active)
+	if (!dsp_active && !size_page.active() && !cap_page.active() && !cap_obj.active && !rm.active)
 		return;
 	undo_all();
-	if (dsp_active || size_page.active() || rm.active)
+	if (dsp_active || size_page.active() || cap_page.active() || cap_obj.active || rm.active)
 		log_msg("restore: NOT everything is back (see above): restart the MMI");
 }
 

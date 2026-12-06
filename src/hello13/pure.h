@@ -2,8 +2,8 @@
  * pure.h - hello13's parts that touch no hardware (host-tested in
  * tests/test_hello13.cpp): the PCI driver's device info, the DSP image's
  * load records, register dumps annotated with known values, the RAM ranges
- * from `pidin syspage=asinfo`, the page search, io-media's size check and
- * devg-NVMiniRM's capture records.
+ * from `pidin syspage=asinfo`, the page search, io-media's capture-width
+ * page and devg-NVMiniRM's capture records.
  */
 #ifndef HELLO13_PURE_H
 #define HELLO13_PURE_H
@@ -116,6 +116,10 @@ struct IomWords {
 	u32 vaddr(u32 i) const { return kIomTextVaddr + page_off + offs[i]; }
 };
 
+// 0x0818a100 / 0x0818a1c0 / (unreferenced) 0x0818a800: the capture width
+// the renderer copies into its capture object when the TV standard changes
+// (0x081822e0 -> 0x0818a1c0).
+constexpr IomWords kIomCapWidth = {"capture width", 0x14a000, {0x190, 0x26e, 0xd20}, 3, 720};
 // FUN_080d1760, the DSP video configure: width > 720 refused.
 constexpr IomWords kIomSizeCheck = {"size check", 0x91000, {0x8ea, 0, 0}, 1, 720};
 
@@ -125,6 +129,27 @@ void iom_words(const IomWords &w, const u8 *page, u16 out[3]);
 bool iom_words_are(const IomWords &w, const u8 *page, u16 want);
 // Set all n to v.
 void iom_set_words(const IomWords &w, u8 *page, u16 v);
+
+// ---- io-media's capture object (0x08179840's renderer, NMSDK_DSP_PD=1) ----
+//
+// The renderer is made once; its pointer sits at 0x08363644. Its ctor fills
+// three capture configs, 0x5c bytes each from +0x614 (0x0818a100). +0x728
+// points at the one in use, but only once the standard handler 0x081822e0
+// has run (the first video since boot): the ctor leaves it as heap garbage.
+// In a config: +0x08 TV standard (1 = PAL), +0x18 / +0x1c the capture
+// rectangle's width / height, +0x34 / +0x38 the capture size (0x0818a100,
+// 0x0818a1c0). The capture surfaces are made from +0x34 x +0x38 when the
+// capture starts (0x0817f240).
+constexpr u32 kRendererPtr = 0x08363644;
+constexpr u32 kRendCapCur = 0x728, kRendCap0 = 0x614, kCapStride = 0x5c, kCapSlots = 3;
+constexpr u32 kCapStd = 0x08, kCapRectW = 0x18, kCapRectH = 0x1c, kCapW = 0x34, kCapH = 0x38;
+
+// Which config cur points at (r + 0x614 + k * 0x5c, k < 3), or -1.
+int cap_slot(u32 r, u32 cur);
+// Sizes that look like a capture: w 720 or 800, h 480 or 576.
+bool cap_size_ok(u32 w, u32 h);
+// cur is one of the renderer's configs and its sizes look like a capture?
+bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h);
 
 // ---- devg-NVMiniRM's capture records (docs/hw-vid-research.md 3.4) ----
 //

@@ -11,13 +11,21 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 | `port720` | the 720×480 stream at 30 fps; 9 s in, devg-NVMiniRM's capture records get input width 800 (output stays 720), 15 s later 720 again | does the media port take 800 samples a line (`+0x4f0` = 1600 bytes, `+0x46c` = 0x80011c71)? What does today's 720 signal look like then: squeezed with a dark strip on the right, slanted, unchanged? |
 | `port800` | io-media's size check and the DSP set for 800 (decoder words, frame-pool pitch, live NTSC port table, after a 25 fps kick); the 800×480 stream at 30 fps; 10 s in the same record change, 16 s later back; then all back and 720 again | does the whole 800-wide picture (green left edge, red right edge) reach the panel? |
 
-Both run by default (about 4 minutes); `all` is the same. Every change is
-in RAM, put back at the end of its stream and on every exit path, and a
-reboot undoes it in any case.
+These two run by default (about 4 minutes). Every change is in RAM, put
+back at the end of its stream and on every exit path, and a reboot undoes
+it in any case.
 
-Retired (answered, see [State](#state)): `gpu`, `dsp`, `page`, `fps`,
-`cap800`, `full800`. `port800` keeps full800's patches as its first
-step.
+Answered (see [State](#state)); the code stays as evidence, and each runs
+only when named (`hello13 <sd> cap800`) or with `all`:
+
+| Test | What | Question |
+|---|---|---|
+| `gpu` | read only: the GPU's media-port registers 0x200400–0x2004ff (BAR0) | what io-media programs for the DSP's capture |
+| `dsp` | read only: the DM642's VP2 registers (BAR1, 0x01cc0000); the memory window at the page devg-NVTS left; then, devg-NVTS paused, the code page, the four decoder words of the 800 patch and the live NTSC / PAL port tables, each compared with `/etc/NvDspCodecs.elf` | can an app read (and so patch) the DSP? which signal does the DSP send? |
+| `page` | read only: the physical address of io-media-nvidia's capture-width page (file offset 0x14a000), from `mem_offset64` of our own mapping of the file; that one page read uncached and compared with the file | where is io-media's code page in physical RAM? |
+| `fps` | a live 720×480 stream at 25, then at 30 frames a second, 30 s each; registers sampled at 12 s | does the DSP keep up at Level 3's maximum (40 500 macroblocks/s)? PAL at 25, NTSC at 30? |
+| `cap800` | io-media's capture width set to 800 in its code (page 0x14a000) and in the running renderer's capture object (its heap, through `/proc`); 6 s at 25 fps so io-media restarts its capture, then the 720×480 stream at 30 fps for 25 s; all back to 720 and the stream again | does the media port take 800 (`+0x4f0` = 1600 bytes a line)? right edge black (stops at EAV) or picture slanted (counts pixels)? |
+| `full800` | all four changes of docs/phone-mirroring.md §7.14: io-media's size check (page 0x91000) and capture width; after a 25 fps kick, the DSP's decoder words, frame-pool pitch and live NTSC port table written over PCI; the 800×480 stream at 30 fps for 30 s; all back, then 720 again | does an 800×480 picture reach the panel pixel for pixel? |
 
 ## How it works
 
@@ -77,7 +85,9 @@ step.
 
 `var/hello13.log`, and in `var/hello13/`: `regs_<tag>.txt` (one dump per
 sample: `port720` before, `port720_on`, `port720_off`, the same for
-`port800`, plus `kick25`, `back25`, `after720`), `rm_maps.txt`,
+`port800`, plus `kick25`, `back25`, `after720`; the answered tests add
+`idle`, `dsp_idle`, `fps25`, `fps30`, `cap800`, `cap720`, `full800`),
+`rm_maps.txt`,
 `pidin_*.txt`, `slog.txt`.
 
 | Line | Meaning |
@@ -110,7 +120,7 @@ sample: `port720` before, `port720_on`, `port720_off`, the same for
 
 `port720` and `port800`: built, not yet run on the car.
 
-What the retired tests found [confirmed on the car; details in
+What the answered tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
 
 - `gpu`: GPU 10de:0187; the media port dump names NTSC/PAL and the

@@ -1,6 +1,6 @@
 // test_hello13.cpp - hello13's pure parts (src/hello13/pure.h): the PCI
 // driver's device info, the DSP image's records and cinit tables, register
-// notes, RAM ranges from pidin, the page search, io-media's size check and
+// notes, RAM ranges from pidin, the page search, io-media's width words and
 // devg-NVMiniRM's capture records.
 #include "types.h"
 #include "check.h"
@@ -261,8 +261,7 @@ void test_in_ranges()
 
 void test_iom_words()
 {
-	// three words in a page (io-media's old capture-width page)
-	const pure::IomWords w = {"three", 0x14a000, {0x190, 0x26e, 0xd20}, 3, 720};
+	const pure::IomWords &w = pure::kIomCapWidth;
 	std::vector<u8> page(pure::kPage, 0xaa);
 	pure::iom_set_words(w, page.data(), 720);
 	CHECK(pure::iom_words_are(w, page.data(), 720));
@@ -297,13 +296,30 @@ void test_unit_iom()
 		std::printf("test_hello13: %s not here, io-media checks skipped\n", path);
 		return;
 	}
-	for (const pure::IomWords *w : {&pure::kIomSizeCheck}) {
+	for (const pure::IomWords *w : {&pure::kIomCapWidth, &pure::kIomSizeCheck}) {
 		std::vector<u8> page(pure::kPage);
 		CHECK_EQ(std::fseek(f, (long)w->page_off, SEEK_SET), 0);
 		CHECK_EQ(std::fread(page.data(), 1, page.size(), f), page.size());
 		CHECK(pure::iom_words_are(*w, page.data(), w->orig));
 	}
 	std::fclose(f);
+}
+
+void test_cap_obj()
+{
+	const u32 r = 0x0839a000;
+	CHECK(pure::cap_obj_ok(r, r + 0x614, 720, 480));
+	CHECK(pure::cap_obj_ok(r, r + 0x614 + 0x5c, 800, 576));
+	CHECK(!pure::cap_obj_ok(r, r + 0x618, 720, 480));     // not a config
+	CHECK(!pure::cap_obj_ok(r, r + 0x614, 704, 480));
+	CHECK(!pure::cap_obj_ok(r, r + 0x614, 720, 488));
+	CHECK(!pure::cap_obj_ok(0, 0x614, 720, 480));
+	CHECK(!pure::cap_obj_ok(r, r + 0x728, 720, 480));     // +0x728 is the pointer itself
+	CHECK(!pure::cap_obj_ok(r, 0xfffff8ce, 720, 480));    // unset after boot (5.12 v2)
+	CHECK_EQ(pure::cap_slot(r, r + 0x6cc), 2);
+	CHECK_EQ(pure::cap_slot(r, r + 0x728), -1);
+	CHECK(pure::cap_size_ok(800, 480));
+	CHECK(!pure::cap_size_ok(0, 0));
 }
 
 void test_rm_recs()
@@ -402,6 +418,7 @@ int main()
 	test_in_ranges();
 	test_iom_words();
 	test_unit_iom();
+	test_cap_obj();
 	test_rm_recs();
 	test_unit_rm();
 	test_mvk();

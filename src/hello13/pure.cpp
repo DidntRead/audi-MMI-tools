@@ -217,6 +217,18 @@ void iom_set_words(const IomWords &w, u8 *page, u16 v)
 	}
 }
 
+int cap_slot(u32 r, u32 cur)
+{
+	for (u32 k = 0; r != 0 && k < kCapSlots; k++)
+		if (cur == r + kRendCap0 + k * kCapStride)
+			return (int)k;
+	return -1;
+}
+
+bool cap_size_ok(u32 w, u32 h) { return (w == 720 || w == 800) && (h == 480 || h == 576); }
+
+bool cap_obj_ok(u32 r, u32 cur, u32 w, u32 h) { return cap_slot(r, cur) >= 0 && cap_size_ok(w, h); }
+
 bool rm_rec_ok(const u32 *w, u32 pitch)
 {
 	u32 h = w[kRecInH / 4];
