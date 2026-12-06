@@ -318,10 +318,6 @@ clock, no light sensor of its own and no hysteresis in the HMI.
    → `setNightView()`, model 283 = 1. MMI3GNavigation then logs
    `updateDayNightView(%d)`. The renderer does the rest.
 
-So an app copying the stock behaviour needs exactly one rule:
-**night = `0x0C0D` byte 0 != 0** (with an Auto / Day / Night setting of
-its own if wanted).
-
 **What byte 0 is** [confirmed: the car logger's and hello11's ch4 logs]:
 an illumination level in percent, non-zero only while the lights are on;
 byte 1 is a second percentage. The function is sent only when a value
@@ -337,13 +333,6 @@ changes, never repeated.
 
 A step that changes the level only (`3e` → `3d`) is still non-zero, so
 the map's state flips only on the 0 ↔ non-zero edges.
-
-**The open problem: the state at start.** Because `0x0C0D` comes only on
-change, a ch4 reader that opens after the lights are on never learns it
-[confirmed: a 13 min night session with no `0x0C0D`]. MMI3GApplication has
-it because it runs from power-on. Options: read the HMI's
-`externLightActive` DSI attribute (Java), or ask the car for the
-property on ch4 (a MOST Get needs a write, §6 route E's risk).
 
 The display's own dimming is a separate attribute, `Brightness` (slot
 `0x2c`). None of the `DA 01` handlers sets it (dispatch `0x83c5414`:
@@ -398,9 +387,9 @@ protocol work and B adds speed, steering and gear.
 - Which tags appear with the ignition on, the engine running, while
   driving, reversing and steering. Units and scaling of STR_ANGLE,
   SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.
-- The current `0x0C0D` value at start (§5.2), and whether a tunnel with
-  AUTO lights is what gives the short daytime ramp. The camera's session
-  arrives on ch4 as BAP `0B.1A` ([rear-camera.md §3.3](rear-camera.md)).
+- Whether a tunnel with AUTO lights is what gives the short daytime
+  `0x0C0D` ramp (§5.2). The camera's session arrives on ch4 as BAP `0B.1A`
+  ([rear-camera.md §3.3](rear-camera.md)).
 - Which buses the unit is wired to (§2).
 - §5.3: confirm `0C0E` byte 0 (fan up and down while parked), the BAP
   `01.x`/`02.x` groups (seat heating, climate), `FB01.0D06` (against the

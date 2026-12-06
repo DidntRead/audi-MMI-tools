@@ -269,10 +269,6 @@ restart (phone-mirroring §7.9, §7.13) [repo].
   and the phone would send Android Auto rotary and D-pad key events (the
   session already advertises the keycodes). The phone then stays in the
   pocket.
-- **Night mode from the car's lights**, as the HMI's night map does
-  (`DA 01` / `0x0C0D` byte 0 != 0, docs/vehicle-data.md §5.2 [repo]),
-  instead of the clock. The value is sent only on change, so the state at
-  start stays unknown; the clock covers the common case.
 - **Older Android Auto (17.3 and earlier):** open-headunit's legacy route
   starts Android Auto's `WirelessStartupActivity` with host 127.0.0.1 and
   port 5288 and listens there. Not built: the user's phone needs only the

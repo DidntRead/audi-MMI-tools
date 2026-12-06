@@ -8,12 +8,9 @@ Can a native app tell, without the Java HMI:
 3. that it is **dark outside**: the light sensor, and the display's own
    dimming, which is a separate value (`Brightness`, source not traced)?
 
-Night mode for Android Auto would follow 2 or 3.
-
 Retired: the camera question is answered, and the light question too
 (the map's rule is in [docs/vehicle-data.md §5.2](../../docs/vehicle-data.md)).
-Android Auto's night mode now comes from the phone's sunrise/sunset
-instead. Still in the runner's menu for a guided run.
+Still in the runner's menu for a guided run.
 
 hello11 is **read only**. It opens four sources and writes nothing to any
 channel or device. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
