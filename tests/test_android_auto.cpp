@@ -216,6 +216,7 @@ public:
 	bool client_cert_seen = false;
 	std::map<u32, int> got;         // (channel << 16 | id) -> count, HU -> phone
 	std::vector<int> sensor_statuses;
+	int night = -1;                        // the last SENSOR_BATCH night_mode_data
 	int sensor_batches = 0, key_binding_status = -1, audio_focus_state = -1, nav_focus = -1;
 	u64 touch_ts = 0;
 	int touch_action = -1, touch_index = -1, touch_pointers = 0, touch_x = -1, touch_y = -1;
@@ -381,6 +382,10 @@ public:
 			sensor_statuses.push_back((int)(i32)v);
 		} else if (ch == 2 && id == 0x8003) {            // SENSOR_BATCH
 			sensor_batches++;
+			const u8 *nd;
+			usize ndn;
+			if (pb::get_bytes(p, n, 10, nd, ndn) && pb::get_u(nd, ndn, 1, v))
+				night = (int)v;
 		} else if (ch == 1 && id == 0x8003) {            // KEY_BINDING_RESPONSE
 			pb::get_u(p, n, 1, v);
 			key_binding_status = (int)(i32)v;
@@ -598,7 +603,20 @@ void test_session(const std::string &crt, const std::string &key, const std::str
 	phone.flush();
 	CHECK(phone.sensor_statuses == std::vector<int>({0, 0, -9}));
 	CHECK_EQ(phone.sensor_batches, 2);
+	CHECK_EQ(phone.night, 0);              // day until set_night()
 	CHECK_EQ(phone.key_binding_status, 0);
+	// night mode: a change goes out at once, the same value again doesn't
+	hu.set_night(true);
+	phone.flush();
+	CHECK_EQ(phone.sensor_batches, 3);
+	CHECK_EQ(phone.night, 1);
+	hu.set_night(true);
+	phone.flush();
+	CHECK_EQ(phone.sensor_batches, 3);
+	hu.set_night(false);
+	phone.flush();
+	CHECK_EQ(phone.sensor_batches, 4);
+	CHECK_EQ(phone.night, 0);
 	CHECK_EQ(hu.stats().unknown, 0);
 
 	// touch: a second finger down, with both pointers; the timestamp in us

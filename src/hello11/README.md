@@ -10,10 +10,10 @@ Can a native app tell, without the Java HMI:
 
 Night mode for Android Auto would follow 2 or 3.
 
-Retired: the camera question is answered, and the light and sensor
-questions are now followed on every drive by audi_stream_receiver's car
-logger (its `car:` lines and `var/audi_stream_receiver_ch4.txt`), which
-reads the same ch4 telegrams. Still in the runner's menu for a guided run.
+Retired: the camera question is answered, and the light question too
+(the map's rule is in [docs/vehicle-data.md §5.2](../../docs/vehicle-data.md)).
+Android Auto's night mode now comes from the phone's sunrise/sunset
+instead. Still in the runner's menu for a guided run.
 
 hello11 is **read only**. It opens four sources and writes nothing to any
 channel or device. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).

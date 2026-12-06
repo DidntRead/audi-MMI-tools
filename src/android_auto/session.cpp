@@ -708,15 +708,35 @@ void Session::on_sensor(u16 id, const u8 *p, usize n)
 	send_msg(kChSensor, aap::kEncrypted, kSensorResponse, w.buf);
 	if (!ok)
 		return;
-	pb::Writer batch, data;
-	if (type == kSensorDrivingStatus) {
-		data.i(1, 0);                                    // DRIVE_STATUS_UNRESTRICTED
-		batch.msg(13, data);
-	} else {
-		data.b(1, false);                                // day
-		batch.msg(10, data);
+	if (type == kSensorNightMode) {
+		night_asked_ = true;
+		send_night();
+		return;
 	}
+	pb::Writer batch, data;
+	data.i(1, 0);                                        // DRIVE_STATUS_UNRESTRICTED
+	batch.msg(13, data);
 	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+}
+
+// SensorBatch.night_mode_data (10): NightModeData{is_night_mode (1)}
+void Session::send_night()
+{
+	pb::Writer batch, data;
+	data.b(1, night_);
+	batch.msg(10, data);
+	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+}
+
+void Session::set_night(bool night)
+{
+	if (night == night_)
+		return;
+	night_ = night;
+	bool now = night_asked_ && phase_ == Phase::Running;
+	log_msg("aa: night mode %s%s", night ? "on" : "off", now ? "" : " (sent when the phone asks)");
+	if (now)
+		send_night();
 }
 
 void Session::on_input(u16 id, const u8 *, usize n)

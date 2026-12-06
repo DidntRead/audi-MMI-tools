@@ -75,7 +75,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | HU certificate + key | Fetched at build time | aasdk's `cert/headunit.crt` (issued by "Google Automotive Link" to JVC Kenwood, valid to 2045) + key, not in the repo. Its dates carry a `-0700` offset mbedTLS refuses without a one-line patch. The current app accepts it (section 7). |
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
-| Sensors | **Built** | Fixed values: driving status unrestricted (parked), night mode off. |
+| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Built and unit-tested, not yet confirmed on the car. |
 | Video | **Blocked at 800 wide** on the MMI | An SPS crop to 720 stays black (section 4.1). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
 
@@ -269,9 +269,10 @@ restart (phone-mirroring §7.9, §7.13) [repo].
   and the phone would send Android Auto rotary and D-pad key events (the
   session already advertises the keycodes). The phone then stays in the
   pocket.
-- **Night mode** from the car's light state, as the HMI's night map does
-  (`DA 01` / `0x0C0D` on ch4, docs/vehicle-data.md §5.2 [repo]; hello11
-  checks it), instead of always day.
+- **Night mode from the car's lights**, as the HMI's night map does
+  (`DA 01` / `0x0C0D` byte 0 != 0, docs/vehicle-data.md §5.2 [repo]),
+  instead of the clock. The value is sent only on change, so the state at
+  start stays unknown; the clock covers the common case.
 - **Older Android Auto (17.3 and earlier):** open-headunit's legacy route
   starts Android Auto's `WirelessStartupActivity` with host 127.0.0.1 and
   port 5288 and listens there. Not built: the user's phone needs only the

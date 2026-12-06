@@ -1,7 +1,7 @@
 package mmi3g.audistreaming
 
 /** What the Android Auto mode ([AaService]) and the activity share: the MMI
- * link and the H.264 settings ([StreamOptions]). */
+ * link, the H.264 settings and the night mode ([StreamOptions]). */
 object Streaming {
     /** The open link to the MMI, set by the activity. */
     @Volatile var link: AccessoryLink? = null
@@ -11,6 +11,8 @@ object Streaming {
     @Volatile var bitRate = DEFAULT_BIT_RATE
     /** Hold the screen on while Android Auto runs, set by the activity (its checkbox). */
     @Volatile var keepScreenOn = false
+    /** Android Auto's night mode ([NightMode]), set by the activity (its drop-down). */
+    @Volatile var nightMode = NightMode.Setting.AUTO
 
     const val DEFAULT_FPS = 25
     const val MIN_FPS = 1

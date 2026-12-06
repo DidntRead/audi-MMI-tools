@@ -16,7 +16,9 @@
 //      (Android Auto offers only 30 and 60 fps; the DM642 path wants a
 //      steady 25)
 //   5. pings both ways, audio / navigation / video focus always granted,
-//      sensors answered with fixed values: parked (unrestricted), day
+//      sensors: driving status fixed at parked (unrestricted), night mode
+//      from set_night() (day until the app says otherwise), sent again on
+//      every change
 //   6. touch input from the app (touch()), in video pixels
 //
 // Pure C++ over tls.h: no USB, no threads. The app feeds it the bytes from
@@ -164,6 +166,9 @@ public:
 	// action is about (PointerDown / PointerUp). Ignored until the phone
 	// has opened the input channel.
 	void touch(Touch action, unsigned index, const Pointer *p, usize n);
+	// Night mode for Android Auto (its dark map and UI). Kept for the
+	// phone's sensor request; once it has asked, a change is sent at once.
+	void set_night(bool night);
 
 	Phase phase() const { return phase_; }
 	const Stats &stats() const { return stats_; }
@@ -187,6 +192,7 @@ private:
 	void on_media(u8 ch, u16 id, const u8 *p, usize n);
 	void on_sensor(u16 id, const u8 *p, usize n);
 	void on_input(u16 id, const u8 *p, usize n);
+	void send_night();
 	void send_video_focus();
 	void ack_media(u8 ch);
 	void video_frame_in(u64 ts_us);
@@ -206,6 +212,8 @@ private:
 	unsigned       last_ping_ = 0;
 	unsigned       last_pong_ = 0;
 	bool           pong_warned_ = false;
+	bool           night_ = false;
+	bool           night_asked_ = false; // the phone's SENSOR_REQUEST for night mode came
 	// ack pacing (times in us of now_ms())
 	unsigned       acks_due_ = 0;       // video frame acks held back
 	u64       next_ack_us_ = 0;    // when the first of them is due

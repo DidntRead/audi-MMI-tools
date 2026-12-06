@@ -96,6 +96,8 @@ class AaService : Service() {
     private var settingsChangeAt = 0L
     private var settingsLink: AccessoryLink? = null   // the link the settings went to
     private var settingsSent = ""                     // and what they were
+    private var night: Boolean? = null                // what the session was told
+    private var nightAt = 0L
     private lateinit var screenLock: PowerManager.WakeLock
 
     private val tick = Runnable { onTick() }
@@ -322,6 +324,8 @@ class AaService : Service() {
         AppLog.i("AA mode: asking for ${m} video at ${m.dpi} dpi (UI ${m.uiScale}%)")
         val s = AaNative(callbacks, true, false, m.marginW, m.marginH, m.oneToOne, m.w, m.h, m.dpi, "Audi MMI")
         session = s
+        night = null
+        followNight()
         sessions++
         fpsDecoded = 0
         if (!s.start(cert, key)) AppLog.w("AA mode: session did not start: ${s.error}")
@@ -346,10 +350,27 @@ class AaService : Service() {
         if (s != null) next = s.tick(TICK_MS.toInt()).toLong().coerceIn(1L, TICK_MS)
         drainLog()
         followSettings()
+        followNight()
         sendSettings()
         sendToMmi()
         showStatus()
         handler.postDelayed(tick, next)
+    }
+
+    // Night mode from the clock (or the setting): checked every few seconds,
+    // given to the session on a change; the session tells the phone.
+    private fun followNight() {
+        val s = session ?: return
+        val now = System.currentTimeMillis()
+        if (night != null && now - nightAt < NIGHT_CHECK_MS) return
+        nightAt = now
+        val setting = Streaming.nightMode
+        val want = NightMode.isNight(now, setting)
+        if (want == night) return
+        night = want
+        AppLog.i("AA mode: night mode ${if (want) "on" else "off"} (${setting.name.lowercase()}" +
+            (if (setting == NightMode.Setting.AUTO) ": ${NightMode.describe(now)}" else "") + ")")
+        s.night(want)
     }
 
     private fun drainLog() {
@@ -586,6 +607,7 @@ class AaService : Service() {
         private const val CONNECT_TIMEOUT_MS = 1000
         private const val RETRY_MS = 2000L
         private const val TICK_MS = 20L
+        private const val NIGHT_CHECK_MS = 5_000L
         private const val BYE_WAIT_MS = 300L
         private const val STATUS_LOG_MS = 5000L
         private const val SETTLE_MS = 700L

@@ -9,9 +9,9 @@ import android.widget.Spinner
 import android.widget.TextView
 
 /**
- * The H.264 stream settings (res/layout/stream_options.xml): "Max fps",
- * "H.264 rate" and "Keep screen on", in [Streaming] for [AaService]. A
- * change is saved in [prefs].
+ * The stream settings (res/layout/stream_options.xml): "Max fps",
+ * "H.264 rate", "Night mode" and "Keep screen on", in [Streaming] for
+ * [AaService]. A change is saved in [prefs].
  */
 class StreamOptions(
     private val root: View,
@@ -21,6 +21,7 @@ class StreamOptions(
     private val fpsLabel: TextView = root.findViewById(R.id.fps_label)
     private val fps: SeekBar = root.findViewById(R.id.fps)
     private val bitRate: Spinner = root.findViewById(R.id.bit_rate)
+    private val nightMode: Spinner = root.findViewById(R.id.night_mode)
     private val keepScreenOn: CompoundButton = root.findViewById(R.id.keep_screen_on)
     private var showing = false                    // set from [Streaming]: no echo
 
@@ -37,9 +38,13 @@ class StreamOptions(
             override fun onStartTrackingTouch(bar: SeekBar) {}
             override fun onStopTrackingTouch(bar: SeekBar) {}
         })
-        bitRate.onItemSelectedListener = selected { pos ->
+        bitRate.onItemSelectedListener = selected({ Streaming.BIT_RATES[it] == Streaming.bitRate }) { pos ->
             Streaming.bitRate = Streaming.BIT_RATES[pos]
             prefs.edit().putInt(PREF_BIT_RATE, Streaming.bitRate).apply()
+        }
+        nightMode.onItemSelectedListener = selected({ it == Streaming.nightMode.ordinal }) { pos ->
+            Streaming.nightMode = NightMode.Setting.entries[pos]
+            prefs.edit().putString(PREF_NIGHT_MODE, Streaming.nightMode.name).apply()
         }
         keepScreenOn.setOnCheckedChangeListener { _, on ->
             if (!showing) {
@@ -56,15 +61,16 @@ class StreamOptions(
         fpsLabel.text = fpsText(Streaming.maxFps)
         // animate = false: the selection is set now, not on the next layout
         bitRate.setSelection(Streaming.BIT_RATES.indexOf(Streaming.bitRate).coerceAtLeast(0), false)
+        nightMode.setSelection(Streaming.nightMode.ordinal, false)
         keepScreenOn.isChecked = Streaming.keepScreenOn
         showing = false
     }
 
     // A Spinner reports its selection again after a layout, also when set
     // from code: only a real change counts.
-    private fun selected(apply: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
+    private fun selected(current: (Int) -> Boolean, apply: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(parent: AdapterView<*>, view: View?, pos: Int, id: Long) {
-            if (Streaming.BIT_RATES[pos] == Streaming.bitRate) return
+            if (current(pos)) return
             apply(pos)
         }
         override fun onNothingSelected(parent: AdapterView<*>) {}
@@ -74,6 +80,7 @@ class StreamOptions(
         private const val PREF_FPS = "max_fps"
         private const val PREF_BIT_RATE = "bit_rate"
         private const val PREF_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val PREF_NIGHT_MODE = "night_mode"
 
         /** [Streaming]'s settings from [prefs], once at the start. */
         fun load(prefs: SharedPreferences) {
@@ -82,6 +89,8 @@ class StreamOptions(
             Streaming.bitRate = prefs.getInt(PREF_BIT_RATE, Streaming.DEFAULT_BIT_RATE)
                 .takeIf { it in Streaming.BIT_RATES } ?: Streaming.DEFAULT_BIT_RATE
             Streaming.keepScreenOn = prefs.getBoolean(PREF_KEEP_SCREEN_ON, false)
+            Streaming.nightMode = NightMode.Setting.entries
+                .firstOrNull { it.name == prefs.getString(PREF_NIGHT_MODE, null) } ?: NightMode.Setting.AUTO
         }
     }
 }

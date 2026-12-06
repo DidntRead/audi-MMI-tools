@@ -211,6 +211,11 @@ JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeTouch(JNIEnv *env
 	n->session.touch((aa::Touch)action, (unsigned)index, p.data(), p.size());
 }
 
+JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeNight(JNIEnv *env, jclass, jlong h, jboolean night)
+{
+	enter(env, h)->session.set_night(night == JNI_TRUE);
+}
+
 JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeBye(JNIEnv *env, jclass, jlong h)
 {
 	enter(env, h)->session.bye();

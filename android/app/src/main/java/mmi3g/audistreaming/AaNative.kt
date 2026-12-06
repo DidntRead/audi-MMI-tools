@@ -29,6 +29,8 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
     /** [action] PointerAction ([TOUCH_DOWN] ...), coordinates in video pixels. */
     fun touch(action: Int, index: Int, xs: IntArray, ys: IntArray, ids: IntArray) =
         nativeTouch(handle, action, index, xs, ys, ids)
+    /** Android Auto's night mode; sent to the phone on every change. */
+    fun night(on: Boolean) = nativeNight(handle, on)
     fun bye() = nativeBye(handle)
     val phase: Int get() = nativePhase(handle)
     val phone: String get() = nativeText(handle, 0)
@@ -78,6 +80,7 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
         @JvmStatic private external fun nativeRx(h: Long, data: ByteArray, n: Int)
         @JvmStatic private external fun nativeTick(h: Long, limitMs: Int): Int
         @JvmStatic private external fun nativeTouch(h: Long, action: Int, index: Int, xs: IntArray, ys: IntArray, ids: IntArray)
+        @JvmStatic private external fun nativeNight(h: Long, night: Boolean)
         @JvmStatic private external fun nativeBye(h: Long)
         @JvmStatic private external fun nativePhase(h: Long): Int
         @JvmStatic private external fun nativeStats(h: Long): LongArray
