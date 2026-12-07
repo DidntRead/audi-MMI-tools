@@ -1,23 +1,34 @@
 // hello13 - 800x480 through the DSP (docs/hw-vid-research.md)
 //
-// The DSP decodes and sends an 800x480 picture once it is patched in RAM,
-// but the GPU's media port takes 720 samples a line: devg-NVMiniRM's
-// capture record (SET_IMAGE_SIZE_IN, filled by io-media) says 720. The two
-// tests run by default set that record's input width to 800 during a
-// stream, keep the output at 720 (the port then scales 800 samples into
-// today's 720-wide buffer: no buffer changes), and put it back 15 s later:
+// With the DSP patched for 800 and devg-NVMiniRM's capture record set to
+// 800 samples a line, the 800x480 picture reaches the GPU's media port
+// whole on the right, but its left edge is missing and a dark band sits at
+// the right end. The two tests run by default read the pixels at both ends
+// of the video signal instead of judging from the film:
 //
-//   port720  on today's 720x480 signal (no DSP change). The register
-//            path: +0x4f0 = 1600 bytes a line, +0x46c = 0x80011c71? The
-//            picture squeezed with a dark strip at the right, slanted, or
-//            unchanged?
-//   port800  io-media's size check and the DSP set for 800 (in RAM, as
-//            full800), the 800x480 stream at 30 fps, then the same record
-//            change: do the clip's green left and red right edges appear?
-//            Then all back, and 720 again.
+//   dump720  the 720 ruler clip (c13r) at 30 fps, nothing patched. During
+//            the stream the capture record steps through 720 in / 720 out,
+//            800 / 720 (the port squeezes 800 samples into today's
+//            buffer) and 768 / 768 (1:1, exactly the 1536-byte line today's
+//            buffers have), then back. At each step: the media port and the
+//            DSP's register blocks (EMIF, PERCFG, VP0/1/2) and the capture
+//            buffers read from the GPU's memory (BAR1) to the card. After
+//            the stream: DSP memory scanned for the video-port frames'
+//            descriptors (Y/Cb/Cr at +0x34/+0x38/+0x3c) and their Y planes
+//            dumped: the decoder's own output.
+//   dump800  the same with io-media's size check and the DSP set for 800
+//            (as full800) and the 800 ruler clip. The NTSC table's default
+//            value (what the port sends outside the picture) is magenta
+//            instead of black: does the dark band turn magenta? Then all
+//            back, and 720 again.
 //
 // Answered, kept as evidence, run only when named (or with "all"):
 //
+//   port720 the capture record's input width 800 on today's 720 signal:
+//           the port takes it live (+0x4f0 1600 bytes, +0x46c 0x80011c71)
+//           and squeezes 800 samples into the 720 buffer
+//   port800 the same on the patched DSP's 800x480 signal: the right edge
+//           appears, the left edge doesn't, a dark band at the right
 //   gpu     read only: the GPU's media-port registers (0x200400-0x2004ff,
 //           the capture of the DSP's video signal), idle
 //   dsp     read only (devg-NVTS paused for a few ms): the DM642 over PCI.
@@ -48,10 +59,11 @@
 // is the record of what the screen showed.
 //
 // Output: <sd>/var/hello13.log (every step, RESULT lines, the summary) and
-// <sd>/var/hello13/ (register dumps, devg-NVMiniRM's mappings, pidin
-// output, the system log).
+// <sd>/var/hello13/ (register dumps, capture buffers vram_*.uyvy, DSP Y
+// planes dspframe_*.y with their index files, devg-NVMiniRM's mappings,
+// pidin output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: port720,port800)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: dump720,dump800)
 #include "types.h"
 
 extern "C" {
@@ -93,7 +105,9 @@ constexpr unsigned kStartMs = 1000;     // play -> picture on
 constexpr unsigned kPageMs = 15000;
 constexpr const char *kClip720 = "c13_h264_480.h264";
 constexpr const char *kClip800 = "c13_h264_800.h264";
-constexpr const char *kDefaultTests = "port720,port800";
+constexpr const char *kClipR720 = "c13r_h264_480.h264";   // the ruler clips
+constexpr const char *kClipR800 = "c13r_h264_800.h264";
+constexpr const char *kDefaultTests = "dump720,dump800";
 constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
@@ -118,6 +132,16 @@ struct Test {
 };
 
 const Test kTests[] = {
+	{"dump720", "720 ruler video, the capture read back (about 1.5 min)",
+	 "The 720x480 ruler video for 28 s. The capture changes twice (squeezed, then cut at the "
+	 "right) and goes back; the picture is also read straight from memory. Then a short pause "
+	 "while the video processor's memory is searched. Say what you see at each change."},
+	{"dump800", "800x480 ruler video, the capture read back (about 3 min)",
+	 "The media service and the video processor are set for 800 wide, and the video processor's "
+	 "colour outside the picture is MAGENTA instead of black (in RAM only, put back afterwards). "
+	 "The 800x480 ruler video for 28 s, the capture changing as before. Any magenta at the edges? "
+	 "If the video or radio stays broken afterwards, restart the MMI (MENU + main knob + "
+	 "top-right key)."},
 	{"port720", "720 video, capture 800 wide (about 1 min)",
 	 "The 720x480 test video. After a few seconds the capture takes 800 samples a line (in RAM "
 	 "only, put back 15 s later). If the video or radio stays broken afterwards, restart the "
@@ -237,6 +261,26 @@ std::string load_dsp_image()
 
 // ---- register samples: the GPU's media port and VP2 ----
 
+// The DSP's register blocks read through BAR1 by the dump tests: the
+// external memory interface (SDRAM size), the pin configuration (which
+// video ports are on) and the three video ports (control, capture and
+// display registers). VP2's 0x01cc0000 is in the DSP's code; VP0 / VP1 are
+// TI's 0x40000 spacing [inferred].
+struct DspBlock {
+	u32 addr;
+	usize n;           // words
+	const char *name, *tag;
+	bool keep_zero;    // every word to the log (small blocks)
+};
+const DspBlock kDspBlocks[] = {
+	{0x01800000, 9, "EMIFA (GBLCTL CECTL1 CECTL0 - CECTL2 CECTL3 SDCTL SDTIM SDEXT)", "emif", true},
+	{0x01b3f000, 3, "PERCFG DEVSTAT JTAGID", "cfg", true},
+	{0x01c40000, 0xc0, "VP0", "vp0", false},
+	{0x01c80000, 0xc0, "VP1", "vp1", false},
+	{0x01cc0000, 0xc0, "VP2", "vp2b", false},
+};
+bool dsp_blocks = false;   // only the dump tests read them
+
 // The full dump goes to the file; the log gets only the lines that matter
 // (known table values, the media port's size and scale words): each log
 // line is an fsync, and this runs inside the stream's poll loop.
@@ -272,6 +316,19 @@ void sample_regs(const char *tag)
 		for (const std::string &l : pure::annotate(w, hw::kVp2Words, 0, known))
 			out("  vp2 " + l, l.find(" = ntsc") != std::string::npos ||
 			                      l.find(" = pal") != std::string::npos);
+		if (dsp_blocks)
+			for (const DspBlock &b : kDspBlocks) {
+				std::vector<u32> v(b.n);
+				std::string err = dsp.read_regs(b.addr, v.data(), b.n);
+				out(std::string("dsp ") + b.name + " " + hex32(b.addr) + (err.empty() ? ":" : ": " + err),
+				    !err.empty());
+				if (!err.empty())
+					continue;
+				for (const std::string &l : pure::annotate(v.data(), b.n, 0, known, b.keep_zero))
+					out(std::string("  ") + b.tag + " " + l,
+					    b.keep_zero || l.find(" = ntsc") != std::string::npos ||
+					        l.find(" = pal") != std::string::npos || l.find(" = 800 ") != std::string::npos);
+			}
 	}
 	if (f != nullptr)
 		std::fclose(f);
@@ -538,6 +595,9 @@ struct Rm {
 	std::vector<u32> at;              // the records found
 	std::atomic<bool> active{false};  // some may hold 800
 	unsigned rewrites = 0;            // found back at 720 while held
+	// rm_size (the dump tests): what each record held, and the size wanted
+	std::vector<u32> orig_in, orig_out;
+	u32 want_in = 0, want_out = 0;
 };
 Rm rm;
 
@@ -645,24 +705,118 @@ std::string rm_on()
 	return err.empty() && n == 0 ? "no record held 720" : err;
 }
 
+// Every record to in_w x out_w (widths; heights stay). The output shrinks
+// first and grows last, so a record never asks the port to upscale (it
+// can't, 0x080b3bb0). Each record's own old values when in_w is 0.
+// *n = records written.
+std::string rm_write_size(u32 in_w, u32 out_w, unsigned *n)
+{
+	*n = 0;
+	std::string err;
+	for (usize k = 0; k < rm.at.size(); k++) {
+		u32 a = rm.at[k], ci = 0, co = 0;
+		u32 wi = in_w != 0 ? in_w : rm.orig_in[k], wo = in_w != 0 ? out_w : rm.orig_out[k];
+		std::string e = hw::as_read32(rm.pid, a + pure::kRecInW, &ci);
+		if (e.empty())
+			e = hw::as_read32(rm.pid, a + pure::kRecOutW, &co);
+		if (e.empty() && (ci != wi || co != wo)) {
+			if (wo < co) {
+				e = hw::as_write32(rm.pid, a + pure::kRecOutW, wo);
+				if (e.empty())
+					e = hw::as_write32(rm.pid, a + pure::kRecInW, wi);
+			} else {
+				e = hw::as_write32(rm.pid, a + pure::kRecInW, wi);
+				if (e.empty())
+					e = hw::as_write32(rm.pid, a + pure::kRecOutW, wo);
+			}
+			if (e.empty())
+				(*n)++;
+		}
+		if (!e.empty() && err.empty())
+			err = hex32(a) + ": " + e;
+	}
+	return err;
+}
+
+// The records found in this stream (a scan of devg-NVMiniRM, ~3 s): ""
+// or what failed.
+std::string rm_ensure()
+{
+	if (!rm.at.empty())
+		return "";
+	if (!gpu.is_open())
+		return "no GPU";
+	u32 w[hw::kPmeWords];
+	gpu.dump(w);
+	return rm_find(pme_word(w, 0x200448));
+}
+
+// The dump tests: every record to in_w x out_w; the first call keeps what
+// each held, for rm_revert.
+std::string rm_size(u32 in_w, u32 out_w)
+{
+	std::string err = rm_ensure();
+	if (err.empty() && rm.orig_in.empty()) {
+		for (u32 a : rm.at) {
+			u32 i = 0, o = 0;
+			if (err.empty())
+				err = hw::as_read32(rm.pid, a + pure::kRecInW, &i);
+			if (err.empty())
+				err = hw::as_read32(rm.pid, a + pure::kRecOutW, &o);
+			rm.orig_in.push_back(i);
+			rm.orig_out.push_back(o);
+		}
+		if (!err.empty()) {
+			rm.orig_in.clear();
+			rm.orig_out.clear();
+		}
+	}
+	if (!err.empty())
+		return err;
+	rm.want_in = in_w;
+	rm.want_out = out_w;
+	rm.rewrites = 0;
+	rm.active = true;
+	unsigned n = 0;
+	err = rm_write_size(in_w, out_w, &n);
+	log_msg("RESULT rm size: %u of %u record(s) set to %u in, %u out%s%s", n, (unsigned)rm.at.size(),
+	        (unsigned)in_w, (unsigned)out_w, err.empty() ? "" : "; ", err.c_str());
+	if (!rm.at.empty())
+		log_msg("  record %s", rec_str(rm.at[0]).c_str());
+	return err;
+}
+
 // Once a second while on: io-media may send SIZE_IN again.
 void rm_hold()
 {
 	if (!rm.active)
 		return;
 	unsigned n = 0;
-	rm_set(720, 800, &n);
+	if (rm.want_in != 0)
+		rm_write_size(rm.want_in, rm.want_out, &n);
+	else
+		rm_set(720, 800, &n);
 	if (n > 0 && rm.rewrites++ < 5)
-		log_msg("rm: %u record(s) were back at 720 (io-media sent SIZE_IN again?), set to 800 again", n);
+		log_msg("rm: %u record(s) were changed back (io-media sent SIZE_IN again?), set again", n);
 }
 
-// Back to 720. Safe to repeat, also from quit's hard path.
+// Back to what the records held. Safe to repeat, also from quit's hard path.
 std::string rm_revert()
 {
 	if (!rm.active.exchange(false))
 		return "";
 	unsigned n = 0;
-	std::string err = rm_set(800, 720, &n);
+	std::string err;
+	if (!rm.orig_in.empty()) {
+		err = rm_write_size(0, 0, &n);
+		if (err.empty()) {
+			rm.orig_in.clear();
+			rm.orig_out.clear();
+			rm.want_in = rm.want_out = 0;
+		}
+	} else {
+		err = rm_set(800, 720, &n);
+	}
 	log_msg("RESULT rm revert: %u record(s) back to 720%s%s", n, err.empty() ? "" : "; ",
 	        err.empty() ? "" : err.c_str());
 	if (!err.empty()) {
@@ -683,6 +837,8 @@ struct Clip {
 };
 Clip clip720{kClip720, {}, {}, {}, {}, 0};
 Clip clip800{kClip800, {}, {}, {}, {}, 0};
+Clip clipr720{kClipR720, {}, {}, {}, {}, 0};
+Clip clipr800{kClipR800, {}, {}, {}, {}, 0};
 
 std::string load_clip(Clip &clip)
 {
@@ -1003,8 +1159,9 @@ std::string ensure_dsp()
 	return err;
 }
 
-// The DSP words: decoder + frame pool from the image, the live NTSC table.
-std::string dsp_plan(std::vector<pure::WordPatch> &out)
+// The DSP words: decoder + frame pool from the image, the live NTSC table;
+// defval != 0: the table's default value too.
+std::string dsp_plan(std::vector<pure::WordPatch> &out, u32 defval = 0)
 {
 	std::string err = pure::dsp800_code(dsp_elf, dsp_recs, out);
 	pure::Cinit ntsc;
@@ -1020,6 +1177,8 @@ std::string dsp_plan(std::vector<pure::WordPatch> &out)
 		std::vector<u32> live(reqs[0].n / 4);
 		std::memcpy(live.data(), reqs[0].got.data(), reqs[0].n);
 		err = pure::ntsc800(live, ntsc.dest, out);
+		if (err.empty() && defval != 0)
+			err = pure::ntsc_defval(live, ntsc.dest, defval, out);
 	}
 	return err;
 }
@@ -1261,6 +1420,360 @@ bool run_full800()
 	       kick("back25") && play_live(clip720, "after720", 30, 12000, 6000);
 }
 
+// ---- dump720 / dump800: the pixels at both ends of the video signal ----
+
+// One line to <sd>/var/hello13/<index>.
+void index_line(const char *index, const std::string &line)
+{
+	if (FILE *f = std::fopen(out_path(index).c_str(), "a")) {
+		std::fprintf(f, "%s\n", line.c_str());
+		std::fclose(f);
+	}
+}
+
+bool write_file(const std::string &path, const u8 *p, usize n)
+{
+	FILE *f = std::fopen(path.c_str(), "wb");
+	if (f == nullptr)
+		return false;
+	bool ok = std::fwrite(p, 1, n, f) == n;
+	return std::fclose(f) == 0 && ok;
+}
+
+constexpr u32 kReportLine = 200;   // a picture line through the colour bars
+
+// The media port's capture buffers, read from the GPU's memory (BAR1):
+// the one the port writes now (+0x440) first, then others while under
+// kVramMs. Each is one frame of pitch / 2 bytes a line (the two fields
+// interleave: +0x440 / +0x444 lie pitch / 2 apart), 488 lines for NTSC.
+// Files vram_<tag>_<offset>.uyvy; vram_index.txt says how to read them.
+void dump_capture(const char *tag, u32 out_w)
+{
+	constexpr unsigned kVramMs = 3000;
+	if (!gpu.is_open())
+		return;
+	u32 w[hw::kPmeWords];
+	gpu.dump(w);
+	u32 pitch = pme_word(w, 0x200448), cur = pme_word(w, 0x200440);
+	u32 lines = (pme_word(w, 0x200468) & 0x3ff) == 2 ? 488 : 576;   // 0x402 NTSC, 0x401 PAL
+	u32 half = pitch / 2;
+	if (pitch == 0 || half < out_w * 2) {
+		log_msg("vram %s: pitch 0x%x too small for %u wide, not read", tag, (unsigned)pitch, (unsigned)out_w);
+		return;
+	}
+	std::vector<u32> bases{cur};
+	std::vector<u32> offs;
+	for (u32 a : rm.at) {
+		u32 o = 0;
+		if (hw::as_read32(rm.pid, a + pure::kRecOffset, &o).empty())
+			offs.push_back(o);
+	}
+	for (u32 o : offs)   // a field-1 address: its field 2 is half a pitch above
+		if (std::find(offs.begin(), offs.end(), o - half) == offs.end() &&
+		    std::find(bases.begin(), bases.end(), o) == bases.end())
+			bases.push_back(o);
+	std::vector<u8> buf((usize)half * lines);
+	unsigned t0 = log_ms(), n = 0;
+	for (u32 base : bases) {
+		if (n > 0 && log_ms() - t0 >= kVramMs)
+			break;
+		unsigned t1 = log_ms();
+		std::string err = gpu.read_vram(base, buf.data(), (u32)buf.size());
+		unsigned read_ms = log_ms() - t1;
+		char name[64];
+		std::snprintf(name, sizeof(name), "vram_%s_%08x.uyvy", tag, (unsigned)base);
+		if (err.empty() && !write_file(out_path(name), buf.data(), buf.size()))
+			err = std::string("write ") + name + ": " + std::strerror(errno);
+		if (!err.empty()) {
+			log_msg("vram %s 0x%08x: %s", tag, (unsigned)base, err.c_str());
+			break;
+		}
+		n++;
+		const u8 *row = buf.data() + (usize)kReportLine * half;
+		int li = pure::packed_luma_index(row, out_w);
+		std::vector<u8> luma = pure::line_luma(row, out_w, 2, li);
+		log_msg("vram %s 0x%08x%s: %u KB in %u ms, %s; line %u (%s): %s", tag, (unsigned)base,
+		        base == cur ? " (port now)" : "", (unsigned)(buf.size() >> 10), read_ms, name,
+		        (unsigned)kReportLine, li == 1 ? "UYVY" : "YUYV", pure::line_report(luma, 40).c_str());
+		char line[200];
+		std::snprintf(line, sizeof(line), "%s offset 0x%08x: %u lines of %u bytes (pitch 0x%x per field, "
+		              "fields interleaved), %u pixels written a line, %s", name, (unsigned)base,
+		              (unsigned)lines, (unsigned)half, (unsigned)pitch, (unsigned)out_w,
+		              li == 1 ? "UYVY" : "YUYV");
+		index_line("vram_index.txt", line);
+	}
+}
+
+// The DSP's video-port frames: DSP memory searched for their descriptors
+// (Y / Cb / Cr at +0x34 / +0x38 / +0x3c, pure.h) in 16 KB pieces, each
+// read with devg-NVTS stopped for a few ms. SDRAM above the image first
+// (the heap), then the rest of 32 MB, then internal L2. Then up to six Y
+// planes to dspframe_<tag>_<k>.y.
+void dsp_frames(const char *tag)
+{
+	constexpr u32 kChunk = 0x4000;
+	constexpr unsigned kScanMs = 45000;
+	constexpr usize kMaxPlanes = 6;
+	if (!dsp.is_open() || nvts_pid <= 0) {
+		log_msg("FAIL %s frames: no DSP", tag);
+		return;
+	}
+	struct Region {
+		u32 a, n;
+	};
+	const Region regions[] = {{0x80a60000, 0x82000000 - 0x80a60000},
+	                          {0x80000000, 0xa60000},
+	                          {0x00000000, 0x40000}};
+	std::vector<pure::FrameDesc> found;
+	unsigned t0 = log_ms(), held_max = 0, chunks = 0;
+	u64 held_sum = 0, bytes = 0;
+	std::string err;
+	bool cut = false;
+	for (const Region &r : regions) {
+		u32 end = r.a + r.n;
+		for (u32 a = r.a; a < end && !cut && err.empty(); a += kChunk) {
+			u32 win_end = (a & ~(hw::kWindow - 1)) + hw::kWindow;
+			u32 lim = std::min(end, win_end);
+			u32 n = std::min<u32>(kChunk + 8, lim - a);   // 8 bytes over: a triple across pieces
+			std::vector<hw::DspReq> reqs{{a, n & ~3u, {}}};
+			unsigned held = 0;
+			err = dsp.paged_read(nvts_pid, reqs, &held);
+			if (!err.empty())
+				break;
+			chunks++;
+			bytes += kChunk;
+			held_sum += held;
+			held_max = std::max(held_max, held);
+			for (const pure::FrameDesc &d : pure::find_frame_descs(reqs[0].got.data(), reqs[0].n, a)) {
+				bool dup = false;
+				for (const pure::FrameDesc &e : found)
+					dup = dup || e.at == d.at;
+				if (!dup && found.size() < 64)
+					found.push_back(d);
+			}
+			if (log_ms() - t0 >= kScanMs || quit::stopping())
+				cut = true;
+			usleep(1000);
+		}
+		if (cut || !err.empty())
+			break;
+	}
+	log_msg("RESULT %s frames: %u descriptor(s); %u KB scanned (%u pieces) in %.1f s%s%s, devg-NVTS held "
+	        "max %u us, total %llu ms", tag, (unsigned)found.size(), (unsigned)(bytes >> 10), chunks,
+	        (log_ms() - t0) / 1000.0, cut ? " (time limit)" : "", err.empty() ? "" : (", " + err).c_str(),
+	        held_max, (unsigned long long)(held_sum / 1000));
+	char idx[48];
+	std::snprintf(idx, sizeof(idx), "dspframes_%s.txt", tag);
+	std::vector<u32> planes;
+	for (const pure::FrameDesc &d : found) {
+		u32 pitch = pure::plane_pitch(d.y_bytes());
+		char line[160];
+		std::snprintf(line, sizeof(line), "descriptor 0x%08x: Y 0x%08x Cb 0x%08x Cr 0x%08x, Y plane %u bytes (pitch %u)",
+		              (unsigned)d.at, (unsigned)d.y, (unsigned)d.cb, (unsigned)d.cr, (unsigned)d.y_bytes(),
+		              (unsigned)pitch);
+		log_msg("  %s", line);
+		index_line(idx, line);
+		if (planes.size() < kMaxPlanes && std::find(planes.begin(), planes.end(), d.y) == planes.end())
+			planes.push_back(d.y);
+	}
+	for (usize k = 0; k < planes.size() && !quit::stopping(); k++) {
+		const pure::FrameDesc *d = nullptr;
+		for (const pure::FrameDesc &e : found)
+			if (e.y == planes[k] && d == nullptr)
+				d = &e;
+		u32 size = d->y_bytes();
+		std::vector<u8> y(size);
+		err.clear();
+		for (u32 off = 0; off < size && err.empty();) {
+			u32 a = d->y + off;
+			u32 win_end = (a & ~(hw::kWindow - 1)) + hw::kWindow;
+			u32 n = std::min({kChunk, size - off, win_end - a});   // never across a window
+			std::vector<hw::DspReq> reqs{{a, n, {}}};
+			unsigned held = 0;
+			err = dsp.paged_read(nvts_pid, reqs, &held);
+			if (err.empty())
+				std::memcpy(y.data() + off, reqs[0].got.data(), n);
+			off += n;
+			usleep(1000);
+		}
+		char name[64];
+		std::snprintf(name, sizeof(name), "dspframe_%s_%u.y", tag, (unsigned)k);
+		if (err.empty() && !write_file(out_path(name), y.data(), y.size()))
+			err = std::string("write: ") + std::strerror(errno);
+		u32 pitch = pure::plane_pitch(size);
+		std::string rep = "no report (pitch unknown)";
+		if (err.empty() && pitch != 0 && (kReportLine + 1) * pitch <= size)
+			rep = pure::line_report(pure::line_luma(y.data() + kReportLine * pitch, pitch, 1, 0), 40);
+		log_msg("dsp %s Y 0x%08x -> %s: %s; line %u: %s", tag, (unsigned)d->y, name,
+		        err.empty() ? "written" : err.c_str(), (unsigned)kReportLine, rep.c_str());
+		char line[160];
+		std::snprintf(line, sizeof(line), "%s: Y plane at 0x%08x, %u bytes, pitch %u (8-bit luma, one byte a pixel)",
+		              name, (unsigned)d->y, (unsigned)size, (unsigned)pitch);
+		index_line(idx, line);
+	}
+}
+
+// One 30 fps stream through the capture sizes. At each step (4 s after it
+// starts) the registers and the capture buffers.
+bool size_stream(const Clip &clip, const char *name)
+{
+	struct Step {
+		unsigned at;      // ms since play
+		u32 in, out;      // 0: back to what the records held
+		const char *tag;
+	};
+	const Step steps[] = {
+		{0, 0, 0, "native"},
+		{7000, 800, 720, "in800"},
+		{14000, 768, 768, "in768"},
+		{21000, 0, 0, "back"},
+	};
+	constexpr usize kSteps = sizeof(steps) / sizeof(steps[0]);
+	constexpr unsigned kSampleMs = 4000;
+	bool applied[kSteps] = {}, sampled[kSteps] = {};
+	unsigned last_hold = 0;
+	u32 cur_out = 720;
+	std::vector<std::string> results;
+	rm.at.clear();   // the records change with every stream
+	auto tick = [&](unsigned t) {
+		for (usize k = 0; k < kSteps; k++) {
+			const Step &s = steps[k];
+			std::string tagname = std::string(name) + "_" + s.tag;
+			if (!applied[k] && t >= s.at) {
+				applied[k] = true;
+				std::string err;
+				if (k > 0 && s.in != 0)
+					err = rm_size(s.in, s.out);
+				else if (k > 0)
+					err = rm_revert();
+				if (err.empty())
+					cur_out = s.in != 0 ? s.out : 720;
+				log_msg("%s: capture %s at %.1f s: %s", name, s.in != 0 ? (std::to_string(s.in) + " in, " +
+				        std::to_string(s.out) + " out").c_str() : "as io-media set it", t / 1000.0,
+				        err.empty() ? "set" : err.c_str());
+				if (!err.empty())
+					results.push_back(std::string(s.tag) + ": " + err);
+			}
+			if (applied[k] && !sampled[k] && t >= s.at + kSampleMs) {
+				sampled[k] = true;
+				sample_regs(tagname.c_str());
+				if (have_pme)
+					results.push_back(std::string(s.tag) + ": " + pme_regs(last_pme));
+				if (k == 0)
+					rm_ensure();   // the buffers' offsets (read only)
+				dump_capture(tagname.c_str(), cur_out);
+			}
+		}
+		if (rm.active && t - last_hold >= 1000) {
+			last_hold = t;
+			rm_hold();
+		}
+	};
+	bool go = play_live(clip, name, 30, 28000, 60000, tick);
+	rm_revert();   // the stream ended early
+	for (const std::string &r : results) {
+		log_msg("RESULT %s %s", name, r.c_str());
+		summary.push_back(std::string(name) + " " + r);
+	}
+	return go;
+}
+
+bool run_dump720()
+{
+	if (!gpu.is_open())
+		gpu.open();
+	std::string err = load_clip(clipr720);
+	if (err.empty())
+		err = ensure_dsp();
+	if (!err.empty()) {
+		log_msg("FAIL dump720: %s", err.c_str());
+		summary.push_back("dump720: " + err);
+		return !quit::stopping();
+	}
+	dsp_blocks = true;
+	bool go = label("1 of 2: 720 ruler video",
+	                "The 720x480 ruler video for 28 s. About 7 s after it appears the picture is "
+	                "squeezed (dark strip at the right), 7 s later cut at the right, 7 s later "
+	                "normal again. Say what you see at each change.") &&
+	          size_stream(clipr720, "dump720");
+	if (!go)
+		return false;
+	ui::show("2 of 2: searching", "The video processor's memory is searched for its picture "
+	         "(up to a minute). The radio may stutter. Nothing to do.", kFooter);
+	dsp_frames("dump720");
+	ui::hide();
+	return !quit::stopping();
+}
+
+bool run_dump800()
+{
+	if (!gpu.is_open())
+		gpu.open();
+	std::string err = load_clip(clipr720);
+	if (err.empty())
+		err = load_clip(clipr800);
+	if (err.empty())
+		err = ensure_dsp();
+	std::vector<pure::WordPatch> plan;
+	if (err.empty())
+		err = dsp_plan(plan, pure::kDefMagenta);
+	if (err.empty())
+		err = ensure_page(size_page);
+	if (err.empty())
+		err = size_page.set(800);
+	if (!err.empty()) {
+		log_msg("FAIL dump800: %s", err.c_str());
+		summary.push_back("dump800: " + err);
+		undo_all();
+		return !quit::stopping();
+	}
+	dsp_blocks = true;
+	// The kick runs before the DSP is touched (run_port800).
+	bool go = label("1 of 4: switching", "A few seconds of the 720 video at 25 frames a second so "
+	                                     "the media service restarts its capture. Nothing to do.") &&
+	          play_live(clipr720, "kick25", 25, 6000, 3000);
+	if (go) {
+		for (const pure::WordPatch &p : plan) {
+			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
+			known.push_back({p.new_v, "800 " + p.what});
+		}
+		unsigned held = 0;
+		dsp_applied = plan;
+		dsp_active = true;
+		err = dsp.paged_write(nvts_pid, plan, false, &held);
+		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
+		if (!err.empty() && err.find(" holds ") != std::string::npos)
+			dsp_active = false;   // the check failed: nothing was written
+		if (!err.empty()) {
+			summary.push_back("dump800: dsp " + err);
+			go = false;
+		} else {
+			summary.push_back("dump800: io-media + " + std::to_string(plan.size()) +
+			                  " DSP words set for 800, default value magenta");
+		}
+	}
+	go = go && label("2 of 4: 800x480 ruler video",
+	                 "The 800x480 ruler video for 28 s: green stripe at the left edge, red at the "
+	                 "right. About 7 s after it appears the capture takes 800 samples a line, 7 s "
+	                 "later 768 one to one, 7 s later back. Any MAGENTA? Where? Say what you see "
+	                 "at each change.") &&
+	     size_stream(clipr800, "dump800");
+	if (go) {
+		ui::show("3 of 4: searching", "The video processor's memory is searched for its picture "
+		         "(up to a minute). The radio may stutter. Nothing to do.", kFooter);
+		dsp_frames("dump800");
+		ui::hide();
+	}
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	return label("4 of 4: all back", "Everything set back; the normal video after a short 25 fps "
+	                                  "one. Normal again, no magenta?") &&
+	       play_live(clipr720, "back25", 25, 6000, 3000) &&
+	       play_live(clipr720, "after720", 30, 12000, 6000);
+}
+
 bool run_test(int n, int total, const Test &t)
 {
 	char title[120];
@@ -1270,6 +1783,10 @@ bool run_test(int n, int total, const Test &t)
 	if (sleep_quit(kLabelMs))
 		return false;
 	ui::hide();
+	if (std::strcmp(t.name, "dump720") == 0)
+		return run_dump720();
+	if (std::strcmp(t.name, "dump800") == 0)
+		return run_dump800();
 	if (std::strcmp(t.name, "port720") == 0)
 		return run_port720();
 	if (std::strcmp(t.name, "port800") == 0)

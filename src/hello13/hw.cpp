@@ -146,6 +146,28 @@ std::string Gpu::open()
 		return errstr("mmap_device_memory BAR0 + 0x200000");
 	log_msg("gpu: BAR0 0x%08llx (cpu_base says 0x%08llx), media port page mapped",
 	        (unsigned long long)bar0, (unsigned long long)pure::bar_addr(d.cpu_base[0]));
+	vram_ = pure::bar_addr(d.pci_base[1] + d.mem_translation);
+	vram_size_ = d.size[1];
+	return "";
+}
+
+std::string Gpu::read_vram(u32 off, u8 *out, u32 n) const
+{
+	if (vram_ == 0 || vram_size_ == 0)
+		return "no BAR1";
+	if (off >= vram_size_ || n > vram_size_ - off || (off & 3) != 0 || (n & 3) != 0)
+		return "outside BAR1";
+	u32 page = off & ~(u32)(pure::kPage - 1);
+	usize len = (usize)(off - page) + n;
+	len = (len + pure::kPage - 1) & ~(pure::kPage - 1);
+	volatile u8 *p = (volatile u8 *)map_phys(vram_ + page, len, PROT_READ | PROT_NOCACHE);
+	if (p == nullptr)
+		return errstr("mmap_device_memory BAR1");
+	for (u32 i = 0; i < n; i += 4) {
+		u32 v = *(volatile u32 *)(p + (off - page) + i);
+		std::memcpy(out + i, &v, 4);
+	}
+	munmap_device_memory((void *)p, len);
 	return "";
 }
 
@@ -196,6 +218,8 @@ std::string Dm642::open()
 	win_ = (volatile u8 *)map_phys(bar0, win_size_, PROT_READ | PROT_WRITE | PROT_NOCACHE);
 	if (win_ == nullptr)
 		return errstr("mmap_device_memory BAR0");
+	bar1_ = bar1;
+	bar1_size_ = d.size[1];
 	log_msg("dsp: BAR0 window 0x%08llx (0x%x bytes), BAR1 0x%08llx; DSPP now 0x%03x",
 	        (unsigned long long)bar0, win_size_, (unsigned long long)bar1, dspp());
 	return "";
@@ -227,6 +251,25 @@ void Dm642::dump_vp2(u32 *out, usize n) const
 {
 	for (usize i = 0; i < n && i < pure::kPage / 4; i++)
 		out[i] = vp2_ != nullptr ? vp2_[i] : 0;
+}
+
+std::string Dm642::read_regs(u32 addr, u32 *out, usize n) const
+{
+	constexpr u32 kRegBase = 0x01800000;
+	if (bar1_ == 0)
+		return "not open";
+	if (addr < kRegBase || (addr & 3) != 0 || addr - kRegBase + n * 4 > bar1_size_)
+		return "outside BAR1";
+	u32 off = addr - kRegBase;
+	u32 page = off & ~(u32)(pure::kPage - 1);
+	usize len = ((off - page) + n * 4 + pure::kPage - 1) & ~(pure::kPage - 1);
+	volatile u32 *p = (volatile u32 *)map_phys(bar1_ + page, len, PROT_READ | PROT_NOCACHE);
+	if (p == nullptr)
+		return errstr("mmap_device_memory BAR1");
+	for (usize i = 0; i < n; i++)
+		out[i] = p[(off - page) / 4 + i];
+	munmap_device_memory((void *)p, len);
+	return "";
 }
 
 void Dm642::read_window(u32 off, u8 *out, u32 n) const

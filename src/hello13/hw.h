@@ -48,10 +48,16 @@ public:
 	bool is_open() const { return pme_ != nullptr; }
 	// 64 words: 0x200400..0x2004ff
 	void dump(u32 out[64]) const;
+	// n bytes of the GPU's memory at off, through BAR1 (the 128 MB
+	// aperture; the media port's buffer addresses are offsets in it).
+	// Mapped uncached for the call, read a word at a time. "" or what failed.
+	std::string read_vram(u32 off, u8 *out, u32 n) const;
 
 private:
 	void *handle_ = nullptr;
 	volatile u32 *pme_ = nullptr;     // BAR0 + 0x200000, one page
+	u64 vram_ = 0;                    // BAR1
+	u32 vram_size_ = 0;
 };
 
 constexpr u32 kPmeFirst = 0x200400;
@@ -75,6 +81,9 @@ public:
 	u32 dspp() const;                 // the page register now
 	// VP2's registers 0x01cc0000 + [0, 4 * n)
 	void dump_vp2(u32 *out, usize n) const;
+	// n words of the DSP's registers at addr (0x01800000..0x01ffffff),
+	// through BAR1, mapped for the call. Read only. "" or what failed.
+	std::string read_regs(u32 addr, u32 *out, usize n) const;
 	// n bytes (multiple of 4) at window offset off of the page DSPP holds now
 	void read_window(u32 off, u8 *out, u32 n) const;
 
@@ -97,6 +106,8 @@ private:
 	volatile u32 *vp2_ = nullptr;     // BAR1 + 0x4c0000, one page
 	volatile u8 *win_ = nullptr;      // BAR0, kWindow bytes
 	u32 win_size_ = 0;
+	u64 bar1_ = 0;
+	u32 bar1_size_ = 0;
 };
 
 constexpr u32 kWindow = 0x400000;     // 4 MB per DSPP page

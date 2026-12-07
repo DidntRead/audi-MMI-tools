@@ -100,6 +100,33 @@ C13W_VF="${C13W_VF//c13 720x480 edges/c13 800x480 edges}"
 ff -f lavfi -i "$C13W_VF" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
   -preset veryfast -b:v 2000k -maxrate 2000k -bufsize 530k -g 30 -keyint_min 30 -sc_threshold 0 \
   -bf 0 -refs 1 -an -f h264 "$OUT/c13_h264_800.h264"
+# c13r: hello13's ruler clips (dump720 / dump800), 720 and 800 wide, 30 fps.
+# The c13 picture down to line 359 (the 12-pixel green / red edge stripes
+# end there), then three 40-line bands that give every column away in a
+# dump or a photo: a luma ramp (Y 16 at x 0 to 235 at the last column),
+# 2-pixel white ticks every 50 columns with yellow numbers every 100, and
+# 8-pixel black / white columns.
+c13r_vf() { # c13r_vf <w>
+  local w=$1 x labels=""
+  for ((x = 0; x < w; x += 100)); do
+    labels+=",drawtext=fontfile=$FONT:text='$x':x=$x+4:y=12:fontsize=20:fontcolor=yellow"
+  done
+  local band="color=c=black:size=${w}x40:rate=30:duration=$D"
+  echo "testsrc2=size=${w}x480:rate=30:duration=$D,drawgrid=w=80:h=80:t=1:c=white@0.6[base];\
+$band,format=yuv420p,geq=lum='16+219*X/(W-1)':cb=128:cr=128[ramp];\
+$band,drawgrid=w=50:h=100:t=2:c=white${labels}[ticks];\
+$band,format=yuv420p,geq=lum='if(lt(mod(X,16),8),16,235)':cb=128:cr=128[cols];\
+[base][ramp]overlay=0:360[a];[a][ticks]overlay=0:400[b];[b][cols]overlay=0:440,\
+drawbox=x=0:y=0:w=12:h=360:color=green:t=fill,drawbox=x=iw-12:y=0:w=12:h=360:color=red:t=fill,\
+drawtext=fontfile=$FONT:text='c13r ${w}x480 ruler':x=(w-tw)/2:y=h/10:fontsize=h/12:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6,\
+drawtext=fontfile=$FONT:text='%{n}':x=(w-tw)/2:y=(h-th)/2-40:fontsize=h/5:fontcolor=yellow:box=1:boxcolor=black@0.7:boxborderw=8[out0]"
+}
+for w in 720 800; do
+  name=c13r_h264_$([[ $w == 720 ]] && echo 480 || echo 800).h264
+  ff -f lavfi -i "$(c13r_vf $w)" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
+    -preset veryfast -b:v 2000k -maxrate 2000k -bufsize 530k -g 30 -keyint_min 30 -sc_threshold 0 \
+    -bf 0 -refs 1 -an -f h264 "$OUT/$name"
+done
 
 # v1-v4: hello9's sound tests. Each second starts with a white flash (3
 # frames) and a 1 kHz beep (120 ms, -12 dBFS), so a film shows whether

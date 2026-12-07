@@ -8,10 +8,10 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 
 | Test | What | Question |
 |---|---|---|
-| `port720` | the 720×480 stream at 30 fps; 9 s in, devg-NVMiniRM's capture records get input width 800 (output stays 720), 15 s later 720 again | does the media port take 800 samples a line (`+0x4f0` = 1600 bytes, `+0x46c` = 0x80011c71)? What does today's 720 signal look like then: squeezed with a dark strip on the right, slanted, unchanged? |
-| `port800` | io-media's size check and the DSP set for 800 (decoder words, frame-pool pitch, live NTSC port table, after a 25 fps kick); the 800×480 stream at 30 fps; 10 s in the same record change, 16 s later back; then all back and 720 again | does the whole 800-wide picture (green left edge, red right edge) reach the panel? |
+| `dump720` | the 720 ruler clip (`c13r_h264_480.h264`) at 30 fps, nothing patched. The capture records step through 720 in / 720 out (as io-media set them), 800 / 720 at 7 s, 768 / 768 at 14 s, back at 21 s. 4 s into each step: the media port and the DSP's register blocks (EMIFA, PERCFG, VP0, VP1, VP2) and the capture buffers read from the GPU's memory. After the stream: DSP memory searched for the video-port frame descriptors, their Y planes read | the reference: what a capture buffer holds for today's 720 signal, sample for sample; what the port reads past the 720 picture; where the DSP's frames are |
+| `dump800` | io-media's size check and the DSP set for 800 as in `full800`, plus the NTSC table's default value black → magenta; the 800 ruler clip through the same steps, buffers and frames; then all back and 720 again | which samples does the 800 signal carry: are the clip's left 12 columns in the DSP's frame, where does the dark band at the right come from (magenta: the port's area outside the picture; black: the frame itself)? |
 
-These two run by default (about 4 minutes). Every change is in RAM, put
+These two run by default (about 4.5 minutes). Every change is in RAM, put
 back at the end of its stream and on every exit path, and a reboot undoes
 it in any case.
 
@@ -20,6 +20,8 @@ only when named (`hello13 <sd> cap800`) or with `all`:
 
 | Test | What | Question |
 |---|---|---|
+| `port720` | the 720×480 stream at 30 fps; 9 s in, devg-NVMiniRM's capture records get input width 800 (output stays 720), 15 s later 720 again | does the media port take 800 samples a line? |
+| `port800` | io-media's size check and the DSP set for 800; the 800×480 stream at 30 fps; 10 s in the same record change, 16 s later back; then all back and 720 again | does the whole 800-wide picture reach the panel? |
 | `gpu` | read only: the GPU's media-port registers 0x200400–0x2004ff (BAR0) | what io-media programs for the DSP's capture |
 | `dsp` | read only: the DM642's VP2 registers (BAR1, 0x01cc0000); the memory window at the page devg-NVTS left; then, devg-NVTS paused, the code page, the four decoder words of the 800 patch and the live NTSC / PAL port tables, each compared with `/etc/NvDspCodecs.elf` | can an app read (and so patch) the DSP? which signal does the DSP send? |
 | `page` | read only: the physical address of io-media-nvidia's capture-width page (file offset 0x14a000), from `mem_offset64` of our own mapping of the file; that one page read uncached and compared with the file | where is io-media's code page in physical RAM? |
@@ -60,8 +62,29 @@ only when named (`hello13 <sd> cap800`) or with `all`:
 - **The stream.** `c13_h264_480.h264` (`make sd`): 720×480 Baseline
   Level 3.0, green stripe at the left edge, red at the right, an 80-pixel
   grid and a frame counter. `c13_h264_800.h264` is the same at 800×480
-  (`level_idc` 30). Fed through VIDEO's `HwStream` at 25 or 30 frames a
-  second.
+  (`level_idc` 30). The ruler clips `c13r_h264_480.h264` /
+  `c13r_h264_800.h264` keep that picture down to line 359 and add three
+  40-line bands: a luma ramp (Y 16 at column 0 to 235 at the last), white
+  ticks every 50 columns with numbers every 100, and 8-pixel black / white
+  columns. Fed through VIDEO's `HwStream` at 25 or 30 frames a second.
+- **Capture buffers.** The media port writes each frame to a buffer in the
+  GPU's memory at the record's offset (+0x440 = the one in use), the two
+  fields interleaved: frame line *n* at offset *n* × 0x600 (pitch 0xc00 per
+  field), 488 lines for NTSC, 0xb7000 bytes. The GPU's BAR1 (128 MB) shows
+  that memory; hello13 maps a buffer uncached for one read. A 768-sample
+  output (1536 bytes) fills the line exactly, so 768 / 768 is the widest
+  1:1 capture today's buffers hold.
+- **DSP frames.** The frame-pool clear (0x808602e4) takes each frame from
+  the port's channel (0x808611f8) and fills Y / Cb / Cr through the
+  descriptor's +0x34 / +0x38 / +0x3c [confirmed in the image]. The
+  descriptors are found on the car: 32 MB of SDRAM (heap above the image
+  first) and the 256 KB L2, 16 KB per paged read, devg-NVTS stopped for
+  each, 45 s at most. A match is three 8-aligned SDRAM addresses with Cb −
+  Y = 256–512 KB and Cr − Cb half of it (4:2:2 planar).
+- **Default value.** The NTSC table has default value on (+0x10 = 1) and
+  default value 0x00808010 (+0x70: Y 0x10, Cb / Cr 0x80, black): what the
+  port sends for active samples outside the picture. `dump800` sets it to
+  0x00deca6a (magenta).
 - **devg-NVMiniRM's capture records.** One 0x30-byte record per capture
   buffer: +0x00 / +0x04 input width / height, +0x08 / +0x0c output, +0x14
   pitch; `mpStartImage_NV10` writes the media port from it
@@ -84,11 +107,28 @@ only when named (`hello13 <sd> cap800`) or with `all`:
 ## Reading the results
 
 `var/hello13.log`, and in `var/hello13/`: `regs_<tag>.txt` (one dump per
-sample: `port720` before, `port720_on`, `port720_off`, the same for
-`port800`, plus `kick25`, `back25`, `after720`; the answered tests add
-`idle`, `dsp_idle`, `fps25`, `fps30`, `cap800`, `cap720`, `full800`),
-`rm_maps.txt`,
-`pidin_*.txt`, `slog.txt`.
+sample: `dump720_native`, `dump720_in800`, `dump720_in768`, `dump720_back`,
+the same for `dump800`, plus `kick25`, `back25`, `after720`),
+`vram_<tag>_<offset>.uyvy` + `vram_index.txt` (capture buffers),
+`dspframe_<test>_<k>.y` + `dspframes_<test>.txt` (DSP Y planes),
+`rm_maps.txt`, `pidin_*.txt`, `slog.txt`.
+
+A capture buffer is 768 × 488 packed 4:2:2 (the index says UYVY or YUYV;
+only the first 720 or 768 pixels of a line are written):
+`ffmpeg -f rawvideo -pix_fmt uyvy422 -s 768x488 -i vram_....uyvy out.png`.
+A DSP Y plane is 8-bit luma, its pitch × 480 (or 576):
+`ffmpeg -f rawvideo -pix_fmt gray -s 800x480 -i dspframe_....y out.png`.
+
+| Line | Meaning |
+|---|---|
+| `vram <tag> 0x...: ... line 200 (UYVY): lit A..B of W, left ..., right ...` | the buffer's picture line 200 (colour bars): first and last pixel brighter than black, and the lumas at both ends (green ~145, red ~81, black 16) |
+| `RESULT <test> frames: N descriptor(s); ... devg-NVTS held max ...` | the DSP frame search |
+| `dsp <test> Y 0x... -> dspframe_...: written; line 200: lit A..B of 800 ...` | the decoder's own line: does it hold columns 0..799? |
+| `dsp EMIFA ...`, `cfg ...` in `regs_*.txt` | SDRAM configuration, PERCFG (which video ports are on) |
+| `vp0` / `vp1` / `vp2b ... = 800 ntsc ...` | a video port's register holds a value we wrote: that port drives the signal |
+| `RESULT <test> <step>: line N bytes (W wide), scale 0x..., buffer ...` | the media port at each step |
+
+The older line tables (port720 / port800):
 
 | Line | Meaning |
 |---|---|
@@ -118,11 +158,20 @@ sample: `port720` before, `port720_on`, `port720_off`, the same for
 
 ## State
 
-`port720` and `port800`: built, not yet run on the car.
+`dump720` and `dump800`: built, not yet run on the car.
 
 What the answered tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
 
+- `port720`: the capture records take input width 800 during a stream and
+  the port follows at once: `+0x4f0` 0x5a0 → 0x640, `+0x46c` 0x80010000 →
+  0x80011c71, and the horizontal filter words `+0x4b0`–`+0x4ec` fill in.
+  The 720 picture shrinks to 90 % of the width; after its red edge come
+  ~80 samples of picture-like junk (cyan, then red). Back to 720 on time.
+- `port800`: on the patched DSP's 800 signal the red right edge appears
+  and the picture is squeezed, but a dark band of ~40 samples (~5 %) sits
+  at the right and the green left stripe stays missing (measured from the
+  film, ±3 %). Lag at 800×480 30 fps ~570 ms, at 720×480 30 fps ~330 ms.
 - `gpu`: GPU 10de:0187; the media port dump names NTSC/PAL and the
   1440-byte line.
 - `dsp`: the DSP's memory can be read over PCI with devg-NVTS stopped for

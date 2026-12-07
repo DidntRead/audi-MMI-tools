@@ -406,6 +406,95 @@ void test_mvk()
 	CHECK(!pure::is_mvk(0x000002d0));
 }
 
+void test_defval()
+{
+	std::vector<u32> live(0x98 / 4, 0);
+	live[pure::kNtscDefOn / 4] = 1;
+	live[pure::kNtscDefVal / 4] = pure::kDefBlack;
+	std::vector<pure::WordPatch> out;
+	CHECK(pure::ntsc_defval(live, 0x808f3bb0, pure::kDefMagenta, out).empty());
+	CHECK_EQ(out.size(), 1u);
+	CHECK_EQ(out[0].addr, 0x808f3c20u);
+	CHECK_EQ(out[0].old_v, pure::kDefBlack);
+	CHECK_EQ(out[0].new_v, pure::kDefMagenta);
+	live[pure::kNtscDefVal / 4] = pure::kDefMagenta;   // already written: still the same patch
+	out.clear();
+	CHECK(pure::ntsc_defval(live, 0x808f3bb0, pure::kDefMagenta, out).empty());
+	live[pure::kNtscDefVal / 4] = 0x12345678;
+	CHECK(!pure::ntsc_defval(live, 0x808f3bb0, pure::kDefMagenta, out).empty());
+	live[pure::kNtscDefVal / 4] = pure::kDefBlack;
+	live[pure::kNtscDefOn / 4] = 0;
+	CHECK(!pure::ntsc_defval(live, 0x808f3bb0, pure::kDefMagenta, out).empty());
+}
+
+void test_frame_descs()
+{
+	// 800 x 480 4:2:2 planar: Y 384000, Cb / Cr 192000 each
+	const u32 y = 0x80b00000, cb = y + 800 * 480, cr = cb + 400 * 480;
+	CHECK(pure::frame_desc_ok(y, cb, cr));
+	CHECK(pure::frame_desc_ok(y, y + 720 * 576, y + 720 * 576 + 360 * 576));
+	CHECK(!pure::frame_desc_ok(y, cb, cr + 4));          // Cr plane not half
+	CHECK(!pure::frame_desc_ok(y + 2, cb + 2, cr + 2));  // not 8-aligned
+	CHECK(!pure::frame_desc_ok(0x00010000, 0x00010000 + 800 * 480, 0x00010000 + 1200 * 480));
+	CHECK(!pure::frame_desc_ok(y, y + 0x100, y + 0x180)); // too small for a picture
+	CHECK_EQ(pure::plane_pitch(800 * 480), 800u);
+	CHECK_EQ(pure::plane_pitch(720 * 480), 720u);
+	CHECK_EQ(pure::plane_pitch(720 * 576), 720u);
+	CHECK_EQ(pure::plane_pitch(1234), 0u);
+
+	// a descriptor at buf + 0x40 (triple at +0x74) and one whose start lies
+	// before the buffer (triple at +0x10)
+	std::vector<u8> buf(0x100, 0);
+	put32(&buf[0x40 + 0x34], y);
+	put32(&buf[0x40 + 0x38], cb);
+	put32(&buf[0x40 + 0x3c], cr);
+	put32(&buf[0x10], y + 0x100000);
+	put32(&buf[0x14], cb + 0x100000);
+	put32(&buf[0x18], cr + 0x100000);
+	std::vector<pure::FrameDesc> f = pure::find_frame_descs(buf.data(), buf.size(), 0x80c00000);
+	CHECK_EQ(f.size(), 2u);
+	CHECK_EQ(f[0].at, 0x80c00000u + 0x10 - 0x34);
+	CHECK_EQ(f[0].y, y + 0x100000);
+	CHECK_EQ(f[1].at, 0x80c00040u);
+	CHECK_EQ(f[1].y_bytes(), 800u * 480);
+	// the triple's last word must be inside the buffer
+	CHECK_EQ(pure::find_frame_descs(buf.data(), 0x40 + 0x3c, 0x80c00000).size(), 1u);
+}
+
+void test_lines()
+{
+	// UYVY: chroma 0x80, luma black 16 / green-ish 145 / white 235
+	std::vector<u8> uyvy;
+	const u8 ys[] = {16, 16, 145, 145, 235, 200, 16, 16};
+	for (u8 v : ys) {
+		uyvy.push_back(0x80);
+		uyvy.push_back(v);
+	}
+	CHECK_EQ(pure::packed_luma_index(uyvy.data(), 8), 1);
+	std::vector<u8> l = pure::line_luma(uyvy.data(), 8, 2, 1);
+	CHECK_EQ(l[2], 145);
+	CHECK_EQ(l[5], 200);
+	pure::Lit lit = pure::lit_span(l, 40);
+	CHECK_EQ(lit.first, 2);
+	CHECK_EQ(lit.last, 5);
+	// YUYV
+	std::vector<u8> yuyv;
+	for (u8 v : ys) {
+		yuyv.push_back(v);
+		yuyv.push_back(0x80);
+	}
+	CHECK_EQ(pure::packed_luma_index(yuyv.data(), 8), 0);
+	CHECK_EQ(pure::line_luma(yuyv.data(), 8, 2, 0)[4], 235);
+	// planar, all black
+	std::vector<u8> black(20, 16);
+	pure::Lit none = pure::lit_span(black, 40);
+	CHECK_EQ(none.first, -1);
+	CHECK_EQ(none.last, -1);
+	std::string rep = pure::line_report(l, 40);
+	CHECK(rep.find("lit 2..5 of 8") == 0);
+	CHECK(rep.find("left 16 16 145 145 235 200 16 16") != std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -422,5 +511,8 @@ int main()
 	test_rm_recs();
 	test_unit_rm();
 	test_mvk();
+	test_defval();
+	test_frame_descs();
+	test_lines();
 	CHECK_DONE();
 }

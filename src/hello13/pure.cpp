@@ -341,4 +341,96 @@ std::string ntsc800(const std::vector<u32> &live, u32 dest, std::vector<WordPatc
 	return "";
 }
 
+std::string ntsc_defval(const std::vector<u32> &live, u32 dest, u32 v, std::vector<WordPatch> &out)
+{
+	if (kNtscDefVal / 4 >= live.size())
+		return "table too short";
+	if (live[kNtscDefOn / 4] != 1)
+		return "ntsc+0x10 (default value on) is not 1";
+	u32 w = live[kNtscDefVal / 4];
+	if (w != kDefBlack && w != v) {
+		char b[80];
+		std::snprintf(b, sizeof(b), "ntsc+0x70 default value: 0x%08x, not 0x%08x", (unsigned)w,
+		              (unsigned)kDefBlack);
+		return b;
+	}
+	out.push_back({dest + kNtscDefVal, kDefBlack, v, "ntsc default value"});
+	return "";
+}
+
+bool frame_desc_ok(u32 y, u32 cb, u32 cr)
+{
+	auto sdram = [](u32 a) { return a >= 0x80000000u && a < 0x84000000u && (a & 7) == 0; };
+	if (!sdram(y) || !sdram(cb) || !sdram(cr) || cb <= y || cr <= cb)
+		return false;
+	u32 ysz = cb - y;
+	return ysz >= 0x40000 && ysz <= 0x80000 && (ysz & 1) == 0 && cr - cb == ysz / 2;
+}
+
+std::vector<FrameDesc> find_frame_descs(const u8 *buf, usize n, u32 base)
+{
+	std::vector<FrameDesc> out;
+	for (usize off = 0; off + 12 <= n; off += 4) {
+		u32 y = le32(buf + off), cb = le32(buf + off + 4), cr = le32(buf + off + 8);
+		if (frame_desc_ok(y, cb, cr))
+			out.push_back({base + (u32)off - kFrameY, y, cb, cr});
+	}
+	return out;
+}
+
+u32 plane_pitch(u32 bytes)
+{
+	for (u32 p : {720u, 800u})
+		for (u32 h : {480u, 576u})
+			if (bytes == p * h)
+				return p;
+	return 0;
+}
+
+int packed_luma_index(const u8 *line, usize px)
+{
+	u64 d[2] = {0, 0};   // distance from 128, even and odd bytes
+	for (usize i = 0; i < px * 2; i++) {
+		int v = (int)line[i] - 128;
+		d[i & 1] += (u64)(v < 0 ? -v : v);
+	}
+	return d[0] >= d[1] ? 0 : 1;
+}
+
+std::vector<u8> line_luma(const u8 *line, usize px, usize step, int luma_index)
+{
+	std::vector<u8> out(px);
+	for (usize i = 0; i < px; i++)
+		out[i] = line[i * step + (step == 2 ? (usize)luma_index : 0)];
+	return out;
+}
+
+Lit lit_span(const std::vector<u8> &luma, u8 thr)
+{
+	Lit l;
+	for (usize i = 0; i < luma.size(); i++)
+		if (luma[i] > thr) {
+			if (l.first < 0)
+				l.first = (int)i;
+			l.last = (int)i;
+		}
+	return l;
+}
+
+std::string line_report(const std::vector<u8> &luma, u8 thr)
+{
+	Lit l = lit_span(luma, thr);
+	char b[96];
+	std::snprintf(b, sizeof(b), "lit %d..%d of %u", l.first, l.last, (unsigned)luma.size());
+	std::string s = b;
+	usize k = luma.size() < 16 ? luma.size() : 16;
+	s += ", left";
+	for (usize i = 0; i < k; i++)
+		s += " " + std::to_string(luma[i]);
+	s += ", right";
+	for (usize i = luma.size() - k; i < luma.size(); i++)
+		s += " " + std::to_string(luma[i]);
+	return s;
+}
+
 } // namespace pure

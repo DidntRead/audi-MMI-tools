@@ -202,6 +202,49 @@ std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord>
 // word checked: "" or what doesn't match.
 std::string ntsc800(const std::vector<u32> &live, u32 dest, std::vector<WordPatch> &out);
 
+// The NTSC table's default value (+0x70, VDDEFVAL: Y bits 0-7, Cb 8-15, Cr
+// 16-23), what the port sends for active samples outside the picture when
+// +0x10 (default value on) is 1. The image's black 0x00808010 -> v. "" or
+// what doesn't match.
+constexpr u32 kNtscDefOn = 0x10, kNtscDefVal = 0x70, kDefBlack = 0x00808010;
+constexpr u32 kDefMagenta = 0x00deca6a;   // Y 0x6a, Cb 0xca, Cr 0xde
+std::string ntsc_defval(const std::vector<u32> &live, u32 dest, u32 v, std::vector<WordPatch> &out);
+
+// ---- the DSP's video-port frames ----
+//
+// The pool clear (0x808602e4) takes each frame from the port's channel
+// (0x808611f8) and fills its planes line by line: Y at descriptor + 0x34,
+// Cb + 0x38, Cr + 0x3c, 4:2:2 planar (each chroma plane half the Y plane).
+// The descriptors live in DSP memory; they are found by that triple.
+constexpr u32 kFrameY = 0x34;
+struct FrameDesc {
+	u32 at = 0;               // descriptor address
+	u32 y = 0, cb = 0, cr = 0;
+	u32 y_bytes() const { return cb - y; }
+};
+// Three plane addresses that look like one 4:2:2 planar frame in SDRAM.
+bool frame_desc_ok(u32 y, u32 cb, u32 cr);
+// Descriptors whose +0x34..+0x3c lie inside buf (DSP address base); the
+// descriptor itself may start before buf.
+std::vector<FrameDesc> find_frame_descs(const u8 *buf, usize n, u32 base);
+// The pitch of a Y plane of this many bytes: 720 or 800 (x 480 or 576), 0 if neither.
+u32 plane_pitch(u32 bytes);
+
+// ---- picture lines (the GPU's capture buffers, the DSP's Y planes) ----
+
+// Packed 4:2:2 (2 bytes a pixel): which byte holds luma, 0 (YUYV) or 1
+// (UYVY). The chroma bytes sit nearer 128 than the luma bytes.
+int packed_luma_index(const u8 *line, usize px);
+// Luma of px pixels: packed (step 2, from luma_index) or planar (step 1).
+std::vector<u8> line_luma(const u8 *line, usize px, usize step, int luma_index);
+// First and last pixel brighter than thr (black is 16); -1 if none.
+struct Lit {
+	int first = -1, last = -1;
+};
+Lit lit_span(const std::vector<u8> &luma, u8 thr);
+// "lit 0..799 of 800, left 16: 145 145 ..., right 16: ..." for the log.
+std::string line_report(const std::vector<u8> &luma, u8 thr);
+
 } // namespace pure
 
 #endif
