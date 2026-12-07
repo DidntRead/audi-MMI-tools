@@ -232,10 +232,8 @@ u32 plane_pitch(u32 bytes);
 
 // ---- picture lines (the GPU's capture buffers, the DSP's Y planes) ----
 
-// Packed 4:2:2 (2 bytes a pixel): which byte holds luma, 0 (YUYV) or 1
-// (UYVY). The chroma bytes sit nearer 128 than the luma bytes.
-int packed_luma_index(const u8 *line, usize px);
-// Luma of px pixels: packed (step 2, from luma_index) or planar (step 1).
+// Luma of px pixels: packed 4:2:2 (step 2; luma_index 1 for UYVY, the GPU's
+// capture buffers) or planar (step 1).
 std::vector<u8> line_luma(const u8 *line, usize px, usize step, int luma_index);
 // First and last pixel brighter than thr (black is 16); -1 if none.
 struct Lit {
@@ -244,6 +242,35 @@ struct Lit {
 Lit lit_span(const std::vector<u8> &luma, u8 thr);
 // "lit 0..799 of 800, left 16: 145 145 ..., right 16: ..." for the log.
 std::string line_report(const std::vector<u8> &luma, u8 thr);
+
+// ---- the GPU's register pages (ovl) ----
+//
+// Four 4 KB pages of BAR0: the video overlay PVIDEO (0x8000), the media port
+// (0x200000), the CRTC (0x600000) and the RAMDAC / flat panel (0x680000).
+// Each is read twice per state; a word that changes between the two reads
+// of one state is live (a counter or status) and left out of the diff.
+struct GpuPage {
+	u32 off;
+	const char *name;
+};
+constexpr GpuPage kGpuPages[] = {
+	{0x008000, "PVIDEO"},
+	{0x200000, "PME"},
+	{0x600000, "PCRTC"},
+	{0x680000, "PRAMDAC"},
+};
+constexpr usize kGpuPageWords = 1024;
+// The NV10+ overlay's register names (xf86-video-nv, nouveau) [inferred];
+// nullptr for others.
+const char *nv_reg_name(u32 off);
+// Words stable within each state (a1 == a2, b1 == b2) that differ between
+// them, "0x008930 POINT_IN0: 0x00000000 -> 0x0000000c (lo 0 -> 12, hi 0 -> 0)".
+// *live: words that changed inside a state.
+std::vector<std::string> reg_diff(const u32 *a1, const u32 *a2, const u32 *b1, const u32 *b2, usize n,
+                                  u32 base, unsigned *live);
+// The NTSC table's h-sync word (+0x58): start in bits 0-11, stop in 16-27.
+constexpr u32 kNtscHsync = 0x58;
+constexpr u32 hsync_word(u32 start, u32 stop) { return start | (stop << 16); }
 
 } // namespace pure
 

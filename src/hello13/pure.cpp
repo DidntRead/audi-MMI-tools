@@ -387,16 +387,6 @@ u32 plane_pitch(u32 bytes)
 	return 0;
 }
 
-int packed_luma_index(const u8 *line, usize px)
-{
-	u64 d[2] = {0, 0};   // distance from 128, even and odd bytes
-	for (usize i = 0; i < px * 2; i++) {
-		int v = (int)line[i] - 128;
-		d[i & 1] += (u64)(v < 0 ? -v : v);
-	}
-	return d[0] >= d[1] ? 0 : 1;
-}
-
 std::vector<u8> line_luma(const u8 *line, usize px, usize step, int luma_index)
 {
 	std::vector<u8> out(px);
@@ -431,6 +421,54 @@ std::string line_report(const std::vector<u8> &luma, u8 thr)
 	for (usize i = luma.size() - k; i < luma.size(); i++)
 		s += " " + std::to_string(luma[i]);
 	return s;
+}
+
+const char *nv_reg_name(u32 off)
+{
+	struct Name {
+		u32 off;
+		const char *name;
+	};
+	static const Name names[] = {
+		{0x008100, "PVIDEO_INTR"}, {0x008140, "PVIDEO_INTR_EN"}, {0x008700, "PVIDEO_STOP"},
+		{0x008704, "PVIDEO_BUFFER"}, {0x008900, "BASE0"}, {0x008904, "BASE1"}, {0x008908, "LIMIT0"},
+		{0x00890c, "LIMIT1"}, {0x008910, "LUMINANCE0"}, {0x008914, "LUMINANCE1"},
+		{0x008918, "CHROMINANCE0"}, {0x00891c, "CHROMINANCE1"}, {0x008920, "OFFSET0"},
+		{0x008924, "OFFSET1"}, {0x008928, "SIZE_IN0"}, {0x00892c, "SIZE_IN1"}, {0x008930, "POINT_IN0"},
+		{0x008934, "POINT_IN1"}, {0x008938, "DS_DX0"}, {0x00893c, "DS_DX1"}, {0x008940, "DT_DY0"},
+		{0x008944, "DT_DY1"}, {0x008948, "POINT_OUT0"}, {0x00894c, "POINT_OUT1"},
+		{0x008950, "SIZE_OUT0"}, {0x008954, "SIZE_OUT1"}, {0x008958, "FORMAT0"}, {0x00895c, "FORMAT1"},
+		{0x008b00, "COLOR_KEY"},
+	};
+	for (const Name &n : names)
+		if (n.off == off)
+			return n.name;
+	return nullptr;
+}
+
+std::vector<std::string> reg_diff(const u32 *a1, const u32 *a2, const u32 *b1, const u32 *b2, usize n,
+                                  u32 base, unsigned *live)
+{
+	std::vector<std::string> out;
+	unsigned nlive = 0;
+	for (usize i = 0; i < n; i++) {
+		if (a1[i] != a2[i] || b1[i] != b2[i]) {
+			nlive++;
+			continue;
+		}
+		if (a1[i] == b1[i])
+			continue;
+		u32 off = base + 4 * (u32)i, a = a1[i], b = b1[i];
+		const char *name = nv_reg_name(off);
+		char line[160];
+		std::snprintf(line, sizeof(line), "0x%06x%s%s: 0x%08x -> 0x%08x (lo %u -> %u, hi %u -> %u)",
+		              (unsigned)off, name ? " " : "", name ? name : "", (unsigned)a, (unsigned)b,
+		              (unsigned)(a & 0xffff), (unsigned)(b & 0xffff), (unsigned)(a >> 16), (unsigned)(b >> 16));
+		out.push_back(line);
+	}
+	if (live != nullptr)
+		*live = nlive;
+	return out;
 }
 
 } // namespace pure

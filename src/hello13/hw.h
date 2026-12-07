@@ -3,7 +3,8 @@
  * and mmap_device_memory (as NvElfLoader does), nothing written to flash.
  *
  *  Gpu    the NV17/18's BAR0, the media port (PME) registers at
- *         0x200400-0x2004ff that capture the DSP's video signal. Read only.
+ *         0x200400-0x2004ff that capture the DSP's video signal, and any
+ *         other BAR0 page (the overlay, CRTC, RAMDAC). Read only.
  *  Dm642  the DSP (PCI 104c:9065). BAR1 maps the DSP's registers
  *         (0x01800000-0x01ffffff): the video port VP2 (0x01cc0000), read
  *         only, and the page register DSPP (BAR1 + 0x41fff8). BAR0 is a
@@ -52,10 +53,15 @@ public:
 	// aperture; the media port's buffer addresses are offsets in it).
 	// Mapped uncached for the call, read a word at a time. "" or what failed.
 	std::string read_vram(u32 off, u8 *out, u32 n) const;
+	// n words of BAR0 at off (page aligned), mapped uncached for the call,
+	// read a word at a time. Read only. "" or what failed.
+	std::string read_regs(u32 off, u32 *out, usize n) const;
 
 private:
 	void *handle_ = nullptr;
 	volatile u32 *pme_ = nullptr;     // BAR0 + 0x200000, one page
+	u64 regs_ = 0;                    // BAR0
+	u32 regs_size_ = 0;
 	u64 vram_ = 0;                    // BAR1
 	u32 vram_size_ = 0;
 };

@@ -146,6 +146,8 @@ std::string Gpu::open()
 		return errstr("mmap_device_memory BAR0 + 0x200000");
 	log_msg("gpu: BAR0 0x%08llx (cpu_base says 0x%08llx), media port page mapped",
 	        (unsigned long long)bar0, (unsigned long long)pure::bar_addr(d.cpu_base[0]));
+	regs_ = bar0;
+	regs_size_ = d.size[0];
 	vram_ = pure::bar_addr(d.pci_base[1] + d.mem_translation);
 	vram_size_ = d.size[1];
 	return "";
@@ -167,6 +169,23 @@ std::string Gpu::read_vram(u32 off, u8 *out, u32 n) const
 		u32 v = *(volatile u32 *)(p + (off - page) + i);
 		std::memcpy(out + i, &v, 4);
 	}
+	munmap_device_memory((void *)p, len);
+	return "";
+}
+
+std::string Gpu::read_regs(u32 off, u32 *out, usize n) const
+{
+	if (regs_ == 0 || regs_size_ == 0)
+		return "no BAR0";
+	usize len = n * 4;
+	if ((off & (pure::kPage - 1)) != 0 || off >= regs_size_ || len > regs_size_ - off)
+		return "outside BAR0";
+	len = (len + pure::kPage - 1) & ~(pure::kPage - 1);
+	volatile u32 *p = (volatile u32 *)map_phys(regs_ + off, len, PROT_READ | PROT_NOCACHE);
+	if (p == nullptr)
+		return errstr("mmap_device_memory BAR0");
+	for (usize i = 0; i < n; i++)
+		out[i] = p[i];
 	munmap_device_memory((void *)p, len);
 	return "";
 }

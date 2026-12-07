@@ -1,29 +1,29 @@
 // hello13 - 800x480 through the DSP (docs/hw-vid-research.md)
 //
-// With the DSP patched for 800 and devg-NVMiniRM's capture record set to
-// 800 samples a line, the 800x480 picture reaches the GPU's media port
-// whole on the right, but its left edge is missing and a dark band sits at
-// the right end. The two tests run by default read the pixels at both ends
-// of the video signal instead of judging from the film:
+// With the DSP patched for 800, the 800x480 picture is whole, sample for
+// sample, in the DSP's frames and in the GPU's capture buffers, yet the
+// panel shows it without its left ~12 columns and with a black band at the
+// right; a 720 signal through the same capture shows whole. The test run by
+// default looks at the stage after the capture:
 //
-//   dump720  the 720 ruler clip (c13r) at 30 fps, nothing patched. During
-//            the stream the capture record steps through 720 in / 720 out,
-//            800 / 720 (the port squeezes 800 samples into today's
-//            buffer) and 768 / 768 (1:1, exactly the 1536-byte line today's
-//            buffers have), then back. At each step: the media port and the
-//            DSP's register blocks (EMIF, PERCFG, VP0/1/2) and the capture
-//            buffers read from the GPU's memory (BAR1) to the card. After
-//            the stream: DSP memory scanned for the video-port frames'
-//            descriptors (Y/Cb/Cr at +0x34/+0x38/+0x3c) and their Y planes
-//            dumped: the decoder's own output.
-//   dump800  the same with io-media's size check and the DSP set for 800
-//            (as full800) and the 800 ruler clip. The NTSC table's default
-//            value (what the port sends outside the picture) is magenta
-//            instead of black: does the dark band turn magenta? Then all
-//            back, and 720 again.
+//   ovl      the 720 ruler clip, then the DSP and io-media set for 800 (as
+//            full800) and the 800 ruler clip. 4 s into each: four BAR0
+//            pages read twice (the overlay PVIDEO 0x8000, the media port
+//            0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000)
+//            and the stable words that differ between 720 and 800 logged.
+//            Then the DSP's h-sync moved (800..856, 832..856, 816..840
+//            instead of 816..856), a 25 fps kick and the 800 clip each
+//            time: does the missing left edge follow the sync? Then all
+//            back, and 720 again (its registers compared with the first).
 //
 // Answered, kept as evidence, run only when named (or with "all"):
 //
+//   dump720 the 720 ruler clip through capture sizes 720, 800->720, 768
+//           1:1; the media port, the DSP's register blocks, the capture
+//           buffers (GPU BAR1) and the DSP's own frames read back
+//   dump800 the same on the 800 signal, the NTSC default value magenta:
+//           all 800 columns in the frames and the buffers, magenta only
+//           below the picture
 //   port720 the capture record's input width 800 on today's 720 signal:
 //           the port takes it live (+0x4f0 1600 bytes, +0x46c 0x80011c71)
 //           and squeezes 800 samples into the 720 buffer
@@ -63,7 +63,7 @@
 // planes dspframe_*.y with their index files, devg-NVMiniRM's mappings,
 // pidin output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: dump720,dump800)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: ovl)
 #include "types.h"
 
 extern "C" {
@@ -107,7 +107,7 @@ constexpr const char *kClip720 = "c13_h264_480.h264";
 constexpr const char *kClip800 = "c13_h264_800.h264";
 constexpr const char *kClipR720 = "c13r_h264_480.h264";   // the ruler clips
 constexpr const char *kClipR800 = "c13r_h264_800.h264";
-constexpr const char *kDefaultTests = "dump720,dump800";
+constexpr const char *kDefaultTests = "ovl";
 constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
@@ -132,6 +132,12 @@ struct Test {
 };
 
 const Test kTests[] = {
+	{"ovl", "the overlay's registers, 720 vs 800, and the sync (about 3 min)",
+	 "The 720 ruler video, then the media service and the video processor set for 800 wide (in "
+	 "RAM only, put back afterwards) and the 800 ruler video four times, each with the video "
+	 "processor's sync moved. Each time: is the GREEN stripe at the left there? A black band at "
+	 "the right? If the video or radio stays broken afterwards, restart the MMI (MENU + main "
+	 "knob + top-right key)."},
 	{"dump720", "720 ruler video, the capture read back (about 1.5 min)",
 	 "The 720x480 ruler video for 28 s. The capture changes twice (squeezed, then cut at the "
 	 "right) and goes back; the picture is also read straight from memory. Then a short pause "
@@ -1197,9 +1203,12 @@ void undo_dsp()
 	}
 }
 
+void undo_hsync();
+
 void undo_all()
 {
 	rm_revert();
+	undo_hsync();   // before the plan: its h-sync word must hold 816..856 again
 	undo_dsp();
 	std::string err = size_page.revert();
 	if (!err.empty())
@@ -1490,16 +1499,15 @@ void dump_capture(const char *tag, u32 out_w)
 		}
 		n++;
 		const u8 *row = buf.data() + (usize)kReportLine * half;
-		int li = pure::packed_luma_index(row, out_w);
-		std::vector<u8> luma = pure::line_luma(row, out_w, 2, li);
-		log_msg("vram %s 0x%08x%s: %u KB in %u ms, %s; line %u (%s): %s", tag, (unsigned)base,
+		// the capture buffers are UYVY [confirmed: decoded colours]
+		std::vector<u8> luma = pure::line_luma(row, out_w, 2, 1);
+		log_msg("vram %s 0x%08x%s: %u KB in %u ms, %s; line %u (UYVY): %s", tag, (unsigned)base,
 		        base == cur ? " (port now)" : "", (unsigned)(buf.size() >> 10), read_ms, name,
-		        (unsigned)kReportLine, li == 1 ? "UYVY" : "YUYV", pure::line_report(luma, 40).c_str());
+		        (unsigned)kReportLine, pure::line_report(luma, 40).c_str());
 		char line[200];
 		std::snprintf(line, sizeof(line), "%s offset 0x%08x: %u lines of %u bytes (pitch 0x%x per field, "
-		              "fields interleaved), %u pixels written a line, %s", name, (unsigned)base,
-		              (unsigned)lines, (unsigned)half, (unsigned)pitch, (unsigned)out_w,
-		              li == 1 ? "UYVY" : "YUYV");
+		              "fields interleaved), %u pixels written a line, UYVY", name, (unsigned)base,
+		              (unsigned)lines, (unsigned)half, (unsigned)pitch, (unsigned)out_w);
 		index_line("vram_index.txt", line);
 	}
 }
@@ -1774,6 +1782,265 @@ bool run_dump800()
 	       play_live(clipr720, "after720", 30, 12000, 6000);
 }
 
+// ---- ovl: the overlay's registers, the h-sync sweep ----
+
+// Two reads of every GPU page, 200 ms apart (live words show up as changed).
+struct GpuSnap {
+	std::vector<u32> w[2];
+	bool ok = false;
+};
+std::vector<std::pair<std::string, GpuSnap>> snaps;
+
+const GpuSnap *find_snap(const char *tag)
+{
+	for (const auto &s : snaps)
+		if (s.first == tag)
+			return &s.second;
+	return nullptr;
+}
+
+void gpu_snap(const char *tag)
+{
+	constexpr usize kPages = sizeof(pure::kGpuPages) / sizeof(pure::kGpuPages[0]);
+	GpuSnap snap;
+	std::string err;
+	for (int k = 0; k < 2 && err.empty(); k++) {
+		snap.w[k].assign(kPages * pure::kGpuPageWords, 0);
+		for (usize p = 0; p < kPages && err.empty(); p++)
+			err = gpu.read_regs(pure::kGpuPages[p].off, snap.w[k].data() + p * pure::kGpuPageWords,
+			                    pure::kGpuPageWords);
+		if (k == 0)
+			usleep(200 * 1000);
+	}
+	snap.ok = err.empty();
+	std::string path = out_path((std::string("gpu_") + tag + ".txt").c_str());
+	FILE *f = snap.ok ? std::fopen(path.c_str(), "w") : nullptr;
+	if (f != nullptr) {
+		for (usize p = 0; p < kPages; p++) {
+			std::fprintf(f, "%s 0x%06x (first read; '*' = changed 200 ms later):\n", pure::kGpuPages[p].name,
+			             (unsigned)pure::kGpuPages[p].off);
+			for (usize i = 0; i < pure::kGpuPageWords; i++) {
+				u32 a = snap.w[0][p * pure::kGpuPageWords + i], b = snap.w[1][p * pure::kGpuPageWords + i];
+				if (a == 0 && b == 0)
+					continue;
+				u32 off = pure::kGpuPages[p].off + 4 * (u32)i;
+				const char *name = pure::nv_reg_name(off);
+				std::fprintf(f, "  0x%06x = 0x%08x%s%s%s\n", (unsigned)off, (unsigned)a, a != b ? " *" : "",
+				             name ? "  " : "", name ? name : "");
+			}
+		}
+		std::fclose(f);
+	}
+	log_msg("  gpu %s: %s", tag, snap.ok ? ("4 pages read twice -> " + path).c_str() : err.c_str());
+	snaps.emplace_back(tag, std::move(snap));
+}
+
+// The words that differ between two states, page by page; up to 24 lines
+// to the log, all of them to gpu_diff_<a>_<b>.txt.
+void gpu_diff(const char *a, const char *b)
+{
+	const GpuSnap *sa = find_snap(a), *sb = find_snap(b);
+	if (sa == nullptr || sb == nullptr || !sa->ok || !sb->ok) {
+		log_msg("RESULT ovl diff %s -> %s: no samples", a, b);
+		return;
+	}
+	std::string path = out_path((std::string("gpu_diff_") + a + "_" + b + ".txt").c_str());
+	FILE *f = std::fopen(path.c_str(), "w");
+	unsigned total = 0, logged = 0, live_all = 0;
+	std::string per_page;
+	for (usize p = 0; p < sizeof(pure::kGpuPages) / sizeof(pure::kGpuPages[0]); p++) {
+		usize o = p * pure::kGpuPageWords;
+		unsigned live = 0;
+		std::vector<std::string> d =
+		    pure::reg_diff(sa->w[0].data() + o, sa->w[1].data() + o, sb->w[0].data() + o, sb->w[1].data() + o,
+		                   pure::kGpuPageWords, pure::kGpuPages[p].off, &live);
+		live_all += live;
+		total += (unsigned)d.size();
+		per_page += std::string(per_page.empty() ? "" : ", ") + pure::kGpuPages[p].name + " " +
+		            std::to_string(d.size());
+		for (const std::string &l : d) {
+			if (f != nullptr)
+				std::fprintf(f, "%s %s\n", pure::kGpuPages[p].name, l.c_str());
+			if (logged < 24) {
+				logged++;
+				log_msg("  diff %s -> %s: %s %s", a, b, pure::kGpuPages[p].name, l.c_str());
+			}
+		}
+	}
+	if (f != nullptr)
+		std::fclose(f);
+	char line[200];
+	std::snprintf(line, sizeof(line), "ovl %s -> %s: %u word(s) differ (%s), %u live", a, b, total,
+	              per_page.c_str(), live_all);
+	log_msg("RESULT %s -> %s", line, path.c_str());
+	summary.push_back(line);
+}
+
+// The h-sync word moved from full800's 816..856 to another position, and back.
+std::vector<pure::WordPatch> hs_applied;
+std::atomic<bool> hs_active{false};
+
+void undo_hsync()
+{
+	if (!hs_active.exchange(false))
+		return;
+	unsigned held = 0;
+	std::string err = dsp.paged_write(nvts_pid, hs_applied, true, &held);
+	log_msg("RESULT h-sync back: %s", err.empty() ? "816..856" : err.c_str());
+	if (!err.empty()) {
+		summary.push_back("h-sync revert: " + err);
+		hs_active = true;
+	}
+}
+
+std::string set_hsync(u32 addr, u32 start, u32 stop)
+{
+	undo_hsync();
+	if (hs_active)
+		return "the last h-sync is not back";
+	u32 v = pure::hsync_word(start, stop);
+	if (v == pure::hsync_word(816, 856))
+		return "";
+	hs_applied = {{addr, pure::hsync_word(816, 856), v, "ntsc h-sync start / stop"}};
+	hs_active = true;
+	unsigned held = 0;
+	std::string err = dsp.paged_write(nvts_pid, hs_applied, false, &held);
+	if (!err.empty() && err.find(" holds ") != std::string::npos)
+		hs_active = false;   // nothing was written
+	return err;
+}
+
+// One 800 stream with h-sync at start..stop: a 25 fps kick first (the DSP
+// takes the NTSC table at the switch back to 30 fps), the GPU sampled 4 s in.
+bool hsync_stream(u32 addr, u32 start, u32 stop, const char *tag, int n, int total)
+{
+	char title[64], what[400];
+	std::snprintf(title, sizeof(title), "%d of %d: h-sync %u..%u", n, total, (unsigned)start, (unsigned)stop);
+	std::snprintf(what, sizeof(what),
+	              "A few seconds of a (maybe skewed) 720 video at 25 frames a second, then the 800x480 "
+	              "ruler video for 10 s with the video processor's sync at %u..%u. LOOK AT THE LEFT "
+	              "EDGE: green stripe, the \"0\" of the ruler? And the right: red stripe, black band?",
+	              (unsigned)start, (unsigned)stop);
+	if (!label(title, what) || !play_live(clipr720, "kick25", 25, 6000, 3000))
+		return false;
+	std::string err = set_hsync(addr, start, stop);
+	log_msg("RESULT %s h-sync %u..%u: %s", tag, (unsigned)start, (unsigned)stop, err.empty() ? "set" : err.c_str());
+	if (!err.empty()) {
+		summary.push_back(std::string(tag) + ": " + err);
+		return !quit::stopping();
+	}
+	bool sampled = false;
+	return play_live(clipr800, tag, 30, 10000, 60000, [&](unsigned t) {
+		if (!sampled && t >= 4000) {
+			sampled = true;
+			gpu_snap(tag);
+		}
+	});
+}
+
+bool run_ovl()
+{
+	std::string err = gpu.open();
+	if (err.empty())
+		err = load_clip(clipr720);
+	if (err.empty())
+		err = load_clip(clipr800);
+	if (err.empty())
+		err = ensure_dsp();
+	std::vector<pure::WordPatch> plan;
+	if (err.empty())
+		err = dsp_plan(plan);
+	u32 hs_addr = 0;
+	for (const pure::WordPatch &p : plan)
+		if (p.what == "ntsc h-sync start / stop")
+			hs_addr = p.addr;
+	if (err.empty() && hs_addr == 0)
+		err = "no h-sync word in the plan";
+	if (err.empty())
+		err = ensure_page(size_page);
+	if (!err.empty()) {
+		log_msg("FAIL ovl: %s", err.c_str());
+		summary.push_back("ovl: " + err);
+		return !quit::stopping();
+	}
+	constexpr int kSteps = 7;
+	bool sampled = false;
+	auto snap_at4 = [&](const char *tag) {
+		sampled = false;
+		return [&, tag](unsigned t) {
+			if (!sampled && t >= 4000) {
+				sampled = true;
+				gpu_snap(tag);
+			}
+		};
+	};
+	bool go = label("1 of 7: 720 ruler video", "The 720x480 ruler video for 10 s, nothing changed. "
+	                                           "Green stripe at the left, red at the right: both "
+	                                           "there?") &&
+	          play_live(clipr720, "ovl720", 30, 10000, 60000, snap_at4("720"));
+	if (!go)
+		return false;
+	err = size_page.set(800);
+	if (err.empty()) {
+		go = label("2 of 7: switching", "A few seconds of the 720 video at 25 frames a second so the "
+		                                "media service restarts its capture. Nothing to do.") &&
+		     play_live(clipr720, "kick25", 25, 6000, 3000);
+	}
+	if (go && err.empty()) {
+		for (const pure::WordPatch &p : plan)
+			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
+		unsigned held = 0;
+		dsp_applied = plan;
+		dsp_active = true;
+		err = dsp.paged_write(nvts_pid, plan, false, &held);
+		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
+		if (!err.empty() && err.find(" holds ") != std::string::npos)
+			dsp_active = false;
+	}
+	if (!err.empty()) {
+		log_msg("FAIL ovl: %s", err.c_str());
+		summary.push_back("ovl: " + err);
+		go = false;
+	}
+	go = go && label("3 of 7: 800x480 ruler video", "The 800x480 ruler video for 10 s (sync at "
+	                                                "816..856, as before). LEFT EDGE: green stripe, "
+	                                                "the \"0\"? RIGHT: red stripe, black band?") &&
+	     play_live(clipr800, "ovl800", 30, 10000, 60000, snap_at4("800"));
+	if (go)
+		gpu_diff("720", "800");
+	// h-sync start at the picture's end, 16 later (full800), 32 later; then
+	// the 816 start with a 24-sample pulse.
+	struct Hs {
+		u32 start, stop;
+		const char *tag;
+	};
+	const Hs sweep[] = {{800, 856, "hs800"}, {832, 856, "hs832"}, {816, 840, "hs816s"}};
+	int n = 4;
+	for (const Hs &h : sweep) {
+		if (!go)
+			break;
+		go = hsync_stream(hs_addr, h.start, h.stop, h.tag, n++, kSteps);
+		if (go)
+			gpu_diff("800", h.tag);
+	}
+	undo_hsync();
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	bool after = false;
+	return label("7 of 7: all back", "Everything set back; the normal video after a short 25 fps "
+	                                  "one. Green stripe at the left again?") &&
+	       play_live(clipr720, "back25", 25, 6000, 3000) &&
+	       play_live(clipr720, "after720", 30, 10000, 60000, [&](unsigned t) {
+		       if (!after && t >= 4000) {
+			       after = true;
+			       gpu_snap("after");
+			       gpu_diff("720", "after");
+		       }
+	       });
+}
+
 bool run_test(int n, int total, const Test &t)
 {
 	char title[120];
@@ -1783,6 +2050,8 @@ bool run_test(int n, int total, const Test &t)
 	if (sleep_quit(kLabelMs))
 		return false;
 	ui::hide();
+	if (std::strcmp(t.name, "ovl") == 0)
+		return run_ovl();
 	if (std::strcmp(t.name, "dump720") == 0)
 		return run_dump720();
 	if (std::strcmp(t.name, "dump800") == 0)
@@ -1817,10 +2086,11 @@ bool selected(const char *only, const Test &t)
 void release_hw()
 {
 	hw::resume_nvts();
-	if (!dsp_active && !size_page.active() && !cap_page.active() && !cap_obj.active && !rm.active)
+	if (!dsp_active && !hs_active && !size_page.active() && !cap_page.active() && !cap_obj.active &&
+	    !rm.active)
 		return;
 	undo_all();
-	if (dsp_active || size_page.active() || cap_page.active() || cap_obj.active || rm.active)
+	if (dsp_active || hs_active || size_page.active() || cap_page.active() || cap_obj.active || rm.active)
 		log_msg("restore: NOT everything is back (see above): restart the MMI");
 }
 

@@ -470,7 +470,6 @@ void test_lines()
 		uyvy.push_back(0x80);
 		uyvy.push_back(v);
 	}
-	CHECK_EQ(pure::packed_luma_index(uyvy.data(), 8), 1);
 	std::vector<u8> l = pure::line_luma(uyvy.data(), 8, 2, 1);
 	CHECK_EQ(l[2], 145);
 	CHECK_EQ(l[5], 200);
@@ -483,7 +482,6 @@ void test_lines()
 		yuyv.push_back(v);
 		yuyv.push_back(0x80);
 	}
-	CHECK_EQ(pure::packed_luma_index(yuyv.data(), 8), 0);
 	CHECK_EQ(pure::line_luma(yuyv.data(), 8, 2, 0)[4], 235);
 	// planar, all black
 	std::vector<u8> black(20, 16);
@@ -493,6 +491,22 @@ void test_lines()
 	std::string rep = pure::line_report(l, 40);
 	CHECK(rep.find("lit 2..5 of 8") == 0);
 	CHECK(rep.find("left 16 16 145 145 235 200 16 16") != std::string::npos);
+}
+
+void test_reg_diff()
+{
+	// word 0 live in A, word 1 equal, word 2 differs, word 3 live in B
+	const u32 a1[4] = {1, 5, 0x00000000, 7}, a2[4] = {2, 5, 0x00000000, 7};
+	const u32 b1[4] = {3, 5, 0x0001000c, 7}, b2[4] = {3, 5, 0x0001000c, 8};
+	unsigned live = 0;
+	std::vector<std::string> d = pure::reg_diff(a1, a2, b1, b2, 4, 0x008928, &live);
+	CHECK_EQ(live, 2);
+	CHECK_EQ(d.size(), 1);
+	CHECK_STR(d[0].c_str(), "0x008930 POINT_IN0: 0x00000000 -> 0x0001000c (lo 0 -> 12, hi 0 -> 1)");
+	CHECK(pure::nv_reg_name(0x008958) != nullptr);
+	CHECK(pure::nv_reg_name(0x008004) == nullptr);
+	CHECK_EQ(pure::hsync_word(816, 856), 0x03580330u);
+	CHECK_EQ(pure::hsync_word(736, 800), 0x032002e0u);
 }
 
 } // namespace
@@ -514,5 +528,6 @@ int main()
 	test_defval();
 	test_frame_descs();
 	test_lines();
+	test_reg_diff();
 	CHECK_DONE();
 }
