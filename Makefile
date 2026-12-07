@@ -65,7 +65,7 @@ sdk:
 $(addprefix build/,$(APPS)):
 	mkdir -p build
 	$(RUN) shle-nto-g++ $(CXXFLAGS) $(CXXFLAGS_$(@F)) -o $@ \
-	    $(foreach f,$(filter %.c,$^),-x c $(f)) -x none $(filter %.cpp,$^) $(filter %.o,$^) $(LIBS_$(@F))
+	    $(foreach f,$(filter %.c,$^),-x c $(f)) $(if $(filter %.c,$^),-x none) $(filter %.cpp,$^) $(filter %.o,$^) $(LIBS_$(@F))
 
 check: build/$(APP)
 	$(RUN) sh -c 'file build/$(APP); sh4-linux-gnu-readelf -h -l -d build/$(APP) | grep -E "Type:|Entry|interpreter|LOAD|NEEDED|HASH|FLAGS|Flags"'
@@ -107,6 +107,8 @@ build/clips/.done: media/mkclips.sh media/csmp4.py media/csav.py build/.media-im
 clips: build/clips/.done
 
 # Host tests: ASan/UBSan, include dirs = the directories of the listed headers.
+# -x none only after C files: GCC 16's g++ leaves libstdc++ out of the link
+# when -x none is followed by a single .cpp.
 # test_live and test_android_auto are also checked against ffmpeg and Google's
 # protobuf (tests/check_live.py, tests/check_aa_proto.py).
 TESTBIN := $(addprefix build/,$(TESTS))
@@ -114,7 +116,7 @@ $(TESTBIN): tests/check.h
 	mkdir -p build
 	$(RUN) g++ -O1 -g -Wall -Wextra -fsanitize=address,undefined -Isrc/common \
 	    $(addprefix -I,$(sort $(patsubst %/,%,$(dir $(filter %.h,$^))))) $(TESTFLAGS_$(@F)) -o $@ \
-	    $(foreach f,$(filter %.c,$^),-x c $(f)) -x none $(filter %.cpp,$^) $(filter %.a,$^) $(TESTLIBS_$(@F))
+	    $(foreach f,$(filter %.c,$^),-x c $(f)) $(if $(filter %.c,$^),-x none) $(filter %.cpp,$^) $(filter %.a,$^) $(TESTLIBS_$(@F))
 
 AA_PROTO_RUN = $(DOCKER) -e UV_CACHE_DIR=/tmp/uv mmi-aa-proto uv run --no-project python -I tests/check_aa_proto.py
 build/.aa-proto-image: tests/aa_proto/Dockerfile tests/aa_proto/requirements.txt
