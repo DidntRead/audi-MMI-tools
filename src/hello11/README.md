@@ -80,7 +80,7 @@ Run on the car once [confirmed]:
   The camera library now uses it.
 - **Lights and light sensor: no.** Nothing on ch4 or ch5 changed only with
   the light switch or the covered sensor; `DA01.0C0D` steps like a counter,
-  also in quiet steps. `/dev/ndr/.../ReverseGear` is not readable (ENOSYS).
+  also in quiet steps. `/dev/ndr/.../ReverseGear` gave ENOSYS: ndr refuses `pread()`, the call hello11 used ([vehicle-data.md §4.1](../../docs/vehicle-data.md)).
 - **Light sensor with the switch at 0** (steps then named covered / free): nothing follows covering the
   sensor. `DD01.0333/C` flips byte 1 between 0 and 1 every ~10–25 s in
   every step, covered or not; `FB01.0D06/C` and ch5 `0f.03` (temperature)

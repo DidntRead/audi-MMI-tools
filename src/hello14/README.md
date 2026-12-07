@@ -1,0 +1,62 @@
+# hello14
+
+Can a native app read the **car's own GPS**, so that Android Auto could use it
+instead of the phone's? hello14 is **read only**: it reads ndr's GPS nodes
+and writes nothing to any device. Written in C++
+([docs/cpp-apps.md](../../docs/cpp-apps.md)).
+
+## Where the GPS is
+
+The chain is in [docs/vehicle-data.md §4.1](../../docs/vehicle-data.md): the
+u-blox receiver → `vdev-flexgps` → `/dev/flexgps` → `ndr` → one node per
+value under `/dev/ndr/name/sensor/GPS/` (23 nodes, `/etc/hfs.cfg`).
+`/dev/flexgps` belongs to ndr, so hello14 never opens it.
+
+Every read is `O_NONBLOCK` from offset 0 (`lseek`, or a fresh `open` if
+`lseek` fails). `pread` is refused by ndr, and a blocking read waits for the
+next update (§4.1).
+
+## What it does
+
+1. **Inventory** (`hello14.log`): the entries of `/dev/ndr/name/sensor` and
+   of the GPS directory, then each node's `stat` and one read of the same
+   node in `/dev/ndr/debug/name/…` (hex text?).
+2. **Sampling** every 200 ms, until the time is up (default 1200 s, the
+   first argument) or the card is pulled. A node's first value is logged in
+   full. Every change goes to `var/hello14/gps.txt` (hex + decoded) and
+   `var/hello14/gps.bin` (`u32 ms, u16 node, u16 length, bytes`; node = the
+   index in `gps.cpp`'s table). Every 10 s the log names the nodes that
+   changed and shows Latitude / Longitude.
+3. **Live screen**: Latitude, Longitude, Height, Speed, Heading, Fix,
+   satellites, HDOP, Time, Date, antenna. Latitude and Longitude are shown
+   in every unit that gives a possible angle (1e-7°, 1e-6°, milliarcseconds,
+   2^31 = 180°), because the unit is not known yet. The screen is hidden
+   while the rear camera is up.
+4. **Knob click** (either way): `MARK n` in the log with every node's value.
+   Use it at moments that you can find on a map later: tunnel in, tunnel out,
+   stopped at a known place.
+5. At the end: every node's last value and a summary (reads, changes per
+   second, empty reads, `EAGAIN`, errors).
+
+A read that waits more than 3 s is logged as `STUCK` (ndr blocked it after
+all). The run then ends through quit's watchdog.
+
+## Test on the car
+
+Start hello14 from the runner, then drive with a view of the sky. If you
+can, include a tunnel or a multi-storey car park. Click the knob at moments
+you will remember: driving into and out of the tunnel, and when stopped at a
+known place. Note the place and roughly the time of each click.
+
+The answers:
+
+| Question | Where |
+|---|---|
+| Are the nodes there and readable? | `inventory:` lines, `sample: … first value` |
+| The record layouts, the angle unit | `first value` lines, `gps.txt` against the known places |
+| How often each value updates | `== summary`: changes per second |
+| What happens with no reception (tunnel) | `window` lines and `gps.txt` between the marks |
+
+## State
+
+Built and host-tested (`tests/test_hello14.cpp`). Not yet run on the car.

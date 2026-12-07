@@ -220,6 +220,43 @@ value u8, pad`. `value` is 1 when reversing, whichever tag set it
 temperature and speed pulses are decoded by ndr but **have no hfs node**.
 They only reach NavCore's devctl interface.
 
+### 4.1 Reading a node, and the GPS
+
+How ndr answers a read [inferred: `read_name` 0x08094fca, `read_id`
+0x080951da, both into `read_ID` 0x08094d64]:
+
+- `read()` returns the node's bytes from the file offset and moves the
+  offset on, so a second read returns nothing until `lseek(fd, 0, SEEK_SET)`
+  (or a fresh `open`).
+- `pread()` is refused: any read with an extra type (`_IO_XTYPE_OFFSET`)
+  logs "read special type requested" and returns ENOSYS. hello11's
+  `pread()` of `sensor/ReverseGear` got ENOSYS [confirmed: hello11.log],
+  which fits.
+- Without `O_NONBLOCK` a read waits for the node's next update ("blocking
+  on %d", the reply comes later). With `O_NONBLOCK` it returns the current
+  value.
+
+**The GPS** [inferred: `mmi3g-srv-starter.cfg`, ndr's strings]: the u-blox
+receiver on `/dev/ser2` is driven by `vdev-flexgps` (`-c/dev/ser2 -b9600
+-C115200 -g/etc/g5_1.7.cfg`), which serves `/dev/flexgps`. ndr opens it ("GPS
+Device opened"), converts the data to its 0x1b0-byte NormGpsData and
+`CProcessGPS_hfs` (0x0805df58) writes one node per value, ids 0x0002100a to
+0x00021023 in `/etc/hfs.cfg`: `Latitude`, `Longitude`, `Height`,
+`Heading`, `Speed`, `Time`, `Date`, `Fix`, `HDOP`/`PDOP`/`VDOP`,
+`AntennaState`, `SignalQuality`, `SatellitesUsed`/`Visible`,
+`Horizontal`/`VerticalPositionError`, `AllGps`, `SatelliteInfo`,
+`North`/`East`/`VerticalSpeed`, `LowLevel`. `Latitude`, `Longitude` and
+`Height` are 12-byte records: time u32, status u8, three bytes, value i32
+(NormGpsData +0x30/+0x34/+0x38) [inferred: the writers at 0x0805d260,
+0x0805d2d4, 0x0805d348]. The angle unit is not known. ndr's own height
+check prints the height as value / 10, so the height may be in dm
+[inferred]. This is the raw receiver position. NavCore's map-matched,
+dead-reckoned position is not in these nodes: it leaves through
+MMI3GNavigation's DSI service `SPHydraGoogle`
+(`CSPHydraGoogleServer::onMatchedCarPositionUpdate`), which the Google
+Earth app `gemmi_final` reads as a native DSI client [inferred: strings].
+hello14 reads the nodes.
+
 ## 5. BAP and car functions: ch3 and ch4
 
 MMI3GApplication's MOST subsystem talks to the IOC as if it were a MOST
@@ -382,8 +419,8 @@ protocol work and B adds speed, steering and gear.
 
 ## 7. Open questions
 
-- The `/dev/ndr/name/…` tree: is it really there, are the nodes readable,
-  and what does `debug/` print?
+- The `/dev/ndr/name/…` tree with `read()` (§4.1): what `debug/` prints,
+  the GPS records' layouts and units, and their update rate (hello14).
 - Which tags appear with the ignition on, the engine running, while
   driving, reversing and steering. Units and scaling of STR_ANGLE,
   SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.
