@@ -44,8 +44,8 @@
 //           800x480 stream at 30 fps (shown cut to ~720 columns). Then all
 //           back, and 720 again.
 //
-// The driver films the screen and turns the main knob ONE click whenever
-// the moving picture appears and at each change they see.
+// The driver films the screen and says out loud what they see; the film
+// is the record of what the screen showed.
 //
 // Output: <sd>/var/hello13.log (every step, RESULT lines, the summary) and
 // <sd>/var/hello13/ (register dumps, devg-NVMiniRM's mappings, pidin
@@ -55,7 +55,6 @@
 #include "types.h"
 
 extern "C" {
-#include "ipc.h"
 #include "lmgr.h"
 #include "log.h"
 #include "proc.h"
@@ -121,13 +120,13 @@ struct Test {
 const Test kTests[] = {
 	{"port720", "720 video, capture 800 wide (about 1 min)",
 	 "The 720x480 test video. After a few seconds the capture takes 800 samples a line (in RAM "
-	 "only, put back 15 s later). Knob ONE click at each change you see. If the video or radio "
-	 "stays broken afterwards, restart the MMI (MENU + main knob + top-right key)."},
+	 "only, put back 15 s later). If the video or radio stays broken afterwards, restart the "
+	 "MMI (MENU + main knob + top-right key)."},
 	{"port800", "800x480 video, capture 800 wide (about 2.5 min)",
 	 "The media service and the video processor are set for 800 wide (in RAM only, put back "
-	 "afterwards). The 800x480 video, then the capture set to take 800 samples a line. Knob "
-	 "ONE click at each change you see. If the video or radio stays broken afterwards, restart "
-	 "the MMI (MENU + main knob + top-right key)."},
+	 "afterwards). The 800x480 video, then the capture set to take 800 samples a line. If the "
+	 "video or radio stays broken afterwards, restart the MMI (MENU + main knob + top-right "
+	 "key)."},
 	{"gpu", "GPU media port (read only)", "Reads the GPU's capture registers. Nothing to do."},
 	{"dsp", "DSP registers and memory (read only)",
 	 "Reads the DSP's video port and part of its memory. The media service pauses for a few "
@@ -135,8 +134,7 @@ const Test kTests[] = {
 	{"page", "Find the media service's capture width in RAM (read only)",
 	 "Looks up one page of the media service. Nothing to do."},
 	{"fps", "720x480 video at 25, then 30 frames a second (about 1.5 min)",
-	 "Two test videos, 30 s each. Turn the main knob ONE click when the moving picture appears. "
-	 "Say out loud if one of them stutters, jumps or lags behind its counter."},
+	 "Two test videos, 30 s each. Say out loud if one of them stutters, jumps or lags behind its counter."},
 	{"cap800", "Capture 800 wide (about 1.5 min)",
 	 "The media service is set to capture 800 wide (in RAM only, put back afterwards). A short "
 	 "video at 25 frames a second first, then the 720x480 video: LOOK AT THE RIGHT EDGE. Then "
@@ -150,8 +148,6 @@ const Test kTests[] = {
 };
 
 const char *sd_path;
-std::mutex knob_mu;
-std::vector<unsigned> knob_times;
 std::vector<std::string> summary;
 
 hw::Gpu gpu;
@@ -179,22 +175,6 @@ std::vector<u8> dsp_elf;
 std::vector<pure::DspRecord> dsp_recs;
 std::vector<pure::Known> known;          // NTSC/PAL port table words
 int iom_pid = -1;
-
-void on_key(int, u32 ms, const u8 *, int, void *)
-{
-	std::lock_guard<std::mutex> lock(knob_mu);
-	knob_times.push_back(ms);
-}
-
-std::vector<unsigned> knobs_since(unsigned t0)
-{
-	std::lock_guard<std::mutex> lock(knob_mu);
-	std::vector<unsigned> out;
-	for (unsigned t : knob_times)
-		if (t >= t0)
-			out.push_back(t - t0);
-	return out;
-}
 
 std::string out_path(const char *name)
 {
@@ -836,7 +816,7 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 			lags.add(lag);
 	};
 	const unsigned t_feed = log_ms();
-	unsigned t_video = 0, last_stats = 0;
+	unsigned last_stats = 0;
 	bool sampled = false, stop = false;
 	while (!stop) {
 		err = hw.poll(on_time);
@@ -844,8 +824,6 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 			log_msg("FAIL %s: %s", name, err.c_str());
 			break;
 		}
-		if (hw.video_on() && t_video == 0)
-			t_video = hw.video_ms();
 		unsigned now = log_ms() - t_feed;
 		if (now - last_stats >= 5000) {
 			last_stats = now;
@@ -871,25 +849,17 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 	}
 	feeder.stop();
 	hw.poll(on_time);
-	unsigned t_play = hw.play_ms();
 	hw.stop();
 	const PlayStats &ps = hw.player().stats();
-	std::vector<unsigned> knobs = t_video ? knobs_since(t_video) : std::vector<unsigned>();
-	std::string ks;
-	for (unsigned k : knobs) {
-		char b[24];
-		std::snprintf(b, sizeof(b), "%s%.1f", ks.empty() ? "" : ",", (k + (t_video - t_play)) / 1000.0);
-		ks += b;
-	}
 	log_msg("RESULT %s: fps=%u time_events=%u pos_ms=%lld errors=%u%s%s pushed=%u refused=%u "
-	        "knob=%u at_s=[%s] lag=%s",
+	        "lag=%s",
 	        name, fps, ps.time_events, (long long)ps.max_pos_ms, ps.error_events,
 	        ps.error_events ? " first: " : "", ps.first_error.c_str(), feeder.pushed(),
-	        feeder.refused(), (unsigned)knobs.size(), ks.c_str(), lags.str().c_str());
+	        feeder.refused(), lags.str().c_str());
 	char line[200];
-	std::snprintf(line, sizeof(line), "%s: %u fps, TIME %u, pos %.1f s, knob %u%s, lag %s", name, fps,
+	std::snprintf(line, sizeof(line), "%s: %u fps, TIME %u, pos %.1f s%s, lag %s", name, fps,
 	              ps.time_events, ps.max_pos_ms < 0 ? 0.0 : ps.max_pos_ms / 1000.0,
-	              (unsigned)knobs.size(), ps.error_events ? ", ERRORS" : "", lags.str().c_str());
+	              ps.error_events ? ", ERRORS" : "", lags.str().c_str());
 	summary.push_back(line);
 	return !quit::stopping();
 }
@@ -910,13 +880,13 @@ bool run_fps()
 		summary.push_back("fps: " + err);
 		return !quit::stopping();
 	}
-	if (!label("1 of 2: 25 frames a second", "The 720x480 test video, 30 s. Knob ONE click when it "
-	                                          "appears. Watch the counter: smooth?"))
+	if (!label("1 of 2: 25 frames a second", "The 720x480 test video, 30 s. Watch the counter: "
+	                                          "smooth?"))
 		return false;
 	if (!play_live(clip720, "fps25", 25, 30000, 12000))
 		return false;
-	if (!label("2 of 2: 30 frames a second", "The same video at 30 frames a second, 30 s. Knob ONE "
-	                                          "click when it appears. Smooth? Smoother than before?"))
+	if (!label("2 of 2: 30 frames a second", "The same video at 30 frames a second, 30 s. "
+	                                          "Smooth? Smoother than before?"))
 		return false;
 	return play_live(clip720, "fps30", 30, 30000, 12000);
 }
@@ -1005,8 +975,7 @@ bool run_cap800()
 	go = go && label("2 of 3: capture 800 wide",
 	                 "The 720x480 video, the media service capturing 800 wide. LOOK AT THE RIGHT "
 	                 "EDGE (the red stripe) and say what you see: black or frozen strip on the "
-	                 "right? Picture slanted, torn or garbled? Nothing at all? Knob ONE click when "
-	                 "the video appears.") &&
+	                 "right? Picture slanted, torn or garbled? Nothing at all?") &&
 	     play_live(clip720, "cap800", 30, 25000, 10000);
 	cap_obj_log("after the 30 fps stream");
 	std::string line = pme_line();
@@ -1016,8 +985,7 @@ bool run_cap800()
 	if (!go)
 		return false;
 	return label("3 of 3: normal width again", "The video at the normal capture width, after a "
-	                                            "short 25 fps one. Normal again? Knob ONE click when "
-	                                            "it appears.") &&
+	                                            "short 25 fps one. Normal again?") &&
 	       kick("back25") && play_live(clip720, "cap720", 30, 12000, 6000);
 }
 
@@ -1160,8 +1128,7 @@ bool run_port720()
 	return label("1 of 1: 720 video, capture 800",
 	             "The 720x480 test video for 32 s. About 8 s after it appears, the capture takes 800 "
 	             "samples a line: the picture may shrink with a dark strip at the right, slant, tear, "
-	             "or not change. About 15 s later it goes back. Knob ONE click at each change, and "
-	             "say what you see.") &&
+	             "or not change. About 15 s later it goes back. Say what you see.") &&
 	       port_stream(clip720, "port720", 9000, 24000, 32000);
 }
 
@@ -1218,13 +1185,13 @@ bool run_port800()
 	                 "right. First cut as before (no red edge). About 9 s after it appears the "
 	                 "capture takes 800 samples a line: do both edge stripes appear, the whole "
 	                 "picture a little squeezed? Slanted, torn, black? About 16 s later it goes "
-	                 "back. Knob ONE click at each change.") &&
+	                 "back.") &&
 	     port_stream(clip800, "port800", 10000, 26000, 34000);
 	undo_all();
 	if (!go)
 		return false;
 	return label("3 of 3: all back", "Everything set back; the normal video after a short 25 fps "
-	                                  "one. Normal again? Knob ONE click when it appears.") &&
+	                                  "one. Normal again?") &&
 	       kick("back25") && play_live(clip720, "after720", 30, 12000, 6000);
 }
 
@@ -1280,8 +1247,7 @@ bool run_full800()
 	}
 	go = go && label("2 of 3: 800x480 at 30 frames a second",
 	                 "The 800x480 test video: green stripe at the left edge, red at the right. Is "
-	                 "all of it there, sharp, not stretched? Skewed, torn, black? Knob ONE click "
-	                 "when the video appears.") &&
+	                 "all of it there, sharp, not stretched? Skewed, torn, black?") &&
 	     play_live(clip800, "full800", 30, 30000, 12000);
 	cap_obj_log("after the 800 stream");
 	std::string line = pme_line();
@@ -1291,7 +1257,7 @@ bool run_full800()
 	if (!go)
 		return false;
 	return label("3 of 3: all back", "Everything set back; the normal video after a short 25 fps "
-	                                  "one. Normal again? Knob ONE click when it appears.") &&
+	                                  "one. Normal again?") &&
 	       kick("back25") && play_live(clip720, "after720", 30, 12000, 6000);
 }
 
@@ -1380,7 +1346,6 @@ int main(int argc, char *argv[])
 		release_screen();
 	};
 	quit::start(qc);
-	ipc_subscribe(8, on_key, nullptr, "hello13");
 
 	std::vector<const Test *> run;
 	for (const Test &t : kTests)
@@ -1389,8 +1354,7 @@ int main(int argc, char *argv[])
 	char intro[600];
 	std::snprintf(intro, sizeof(intro),
 	              "Park the car, radio on, and film the screen. %u test(s), each with a screen "
-	              "before it. Turn the main knob ONE click "
-	              "whenever the moving test video appears, and say out loud what you see.\n\nIf "
+	              "before it. Say out loud what you see.\n\nIf "
 	              "the radio, the video or the screen stays broken afterwards, restart the MMI "
 	              "(MENU + main knob + top-right key).",
 	              (unsigned)run.size());
