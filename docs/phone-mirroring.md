@@ -1197,9 +1197,11 @@ How to get the patches onto a running unit (efs-system stays untouched):
 
 **What is still open:**
 
-- **Whether the media port captures an 800-sample line.** With the DSP
-  patched, the 800×480 picture reaches the port, which takes 720 samples
-  of each line: hw-vid-research.md §3.2.
+- **Why the panel drops the 800 signal's left edge.** With the DSP
+  patched and the capture records set to 800 in, all 800 columns reach
+  the capture buffers sample for sample; the panel still shows them
+  without the left ~12 columns and with a black band at the right. The
+  loss is on the display side: hw-vid-research.md §3.2.
 - What CAL does if the picture is wider than the output pitch (only
   matters if the pitch patch is left out).
 - Internal-L2 headroom with other DSP tasks running, and whether
@@ -1209,7 +1211,8 @@ The decoder itself is no longer an unknown: with the four words above,
 written in the running DSP, it decodes 800×480 at 30 fps
 (hw-vid-research.md §3.2) [confirmed].
 
-If the VCAP refuses, 720×480 anamorphic is the best this hardware does.
+If the display side can't be fixed, 720×480 anamorphic is the best this
+hardware does.
 
 ### 7.15 Related work: Android Auto on the BMW CIC
 

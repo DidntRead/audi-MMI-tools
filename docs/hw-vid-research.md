@@ -118,7 +118,7 @@ Details and the NTSC table fields: phone-mirroring.md §7.14.
 | 1 | DSP image, NTSC `VPORTDIS_Params` + frame pool | picture width 720 → 800 per field, h-blank start 720 → 800 (stop stays 856), v-blank / sync x positions moved past 800, threshold 90 → 100; pool pitch 720/360 → 800/400 | 15 words written in the running DSP over PCI and put back; works [confirmed, hello13 `full800`] |
 | 2 | DSP image, decoder | maxWidth 720 → 800, maxHeight 576 → 480, SPS limit 46 → 51 MBs, output pitch 720 → 800 (4 words, table in §7.14) | written in the running DSP over PCI and put back; the 800×480 stream decodes [confirmed, hello13 `full800`]. `algAlloc` in a C64x emulator: fits, internal L2 +0.5 KB [confirmed] |
 | 3 | io-media, size check | file offset 0x918ea `d0 02` → `20 03` | patched in RAM (page 0x91000) and put back; the 800×480 stream is accepted [confirmed, hello13 `full800`] |
-| 4 | the media port's capture width | devg-NVMiniRM's `SIZE_IN` record: width 720 → 800 (§3.4) | written during a stream through `/proc`; the port takes 800 samples a line at once and squeezes them into today's 720-wide buffer [confirmed, hello13 `port720` / `port800`]. The 800 picture is then whole on the right but not on the left (§3.2). io-media's capture-width literals and its renderer's capture configs (§3.5) don't reach the port: patched to 800, nothing changed [confirmed, hello13 `cap800` / `full800`] |
+| 4 | the media port's capture width | devg-NVMiniRM's `SIZE_IN` record: width 720 → 800 (§3.4) | written during a stream through `/proc`; the port takes 800 samples a line at once and squeezes them into today's 720-wide buffer, all 800 columns intact [confirmed, hello13 `port720` / `dump800`]. The panel still drops the left ~12 columns of the 800 signal, after the capture (§3.2). io-media's capture-width literals and its renderer's capture configs (§3.5) don't reach the port: patched to 800, nothing changed [confirmed, hello13 `cap800` / `full800`] |
 
 The stream must be **30 fps** (or 24) so the NTSC table is used, with
 `avc1` saying 800×480. 800×480 is 1500 macroblocks, under the decoder's
@@ -131,30 +131,45 @@ while the patched image is loaded [inferred].
 
 ### 3.2 Open hardware questions
 
-1. **Does the media port capture an 800-sample line?** Yes [confirmed,
-   hello13 `port720` / `port800`]. With the capture records' input width
-   set to 800 during a stream (output 720), the port follows within a
-   second: `+0x4f0` 0x5a0 → 0x640, `+0x46c` 0x80010000 → 0x80011c71, and
-   the horizontal filter words `+0x4b0`–`+0x4ec`, all 0x00800000 at 1:1,
-   fill with filter taps. Put back, the port returns to 720.
-   - On today's 720 signal the picture shrinks to 90 % of the width.
-     After its red edge come ~80 samples of picture-like content (a cyan
-     strip, then red), not black [confirmed, filmed].
-   - On the patched DSP's 800 signal the red right edge appears and the
-     picture is evenly squeezed. But a dark band of ~40 samples (~5 %)
-     sits at the right end, and the 12-column green left stripe is still
-     missing [confirmed, filmed; measured from the film, ±3 %]. So the
-     800 signal doesn't carry source columns 0..799 in samples 0..799.
-   - The NTSC table has default value on (+0x10 = 1) with black
-     (+0x70 = 0x00808010): the port sends black for active samples
-     outside its picture window [confirmed in the image]. Whether the
-     dark band is that, or black in the frame itself, is open.
-   - hello13 `dump720` / `dump800` read the capture buffers from the
-     GPU's memory and the DSP's own frames over PCI to settle where the
-     columns go (built, not yet run on the car). A pixel-for-pixel 800
-     also needs `SIZE_OUT` 800, capture buffers 1600 bytes a line (today
-     1536, pitch 0xc00 for two interleaved fields) and an 800-wide layer
-     source.
+1. **Does the media port capture an 800-sample line?** Yes, sample for
+   sample [confirmed, hello13 `port720` / `dump720` / `dump800`]. With
+   the capture records' input width set to 800 during a stream (output
+   720), the port follows within a second: `+0x4f0` 0x5a0 → 0x640,
+   `+0x46c` 0x80010000 → 0x80011c71, and the horizontal filter words
+   `+0x4b0`–`+0x4ec`, all 0x00800000 at 1:1, fill with filter taps. Put
+   back, the port returns to 720.
+   - What reaches the GPU, read back from the capture buffers (BAR1,
+     UYVY) and the DSP's frames (over PCI): the patched DSP's frames are
+     800 wide with all 800 columns. In the buffers, sample *n* is source
+     column *n*: the 12-column green stripe at 0..11 and the luma ramp
+     exact at 768 in / 768 out, all 800 columns (green and red edges)
+     squeezed into 720 at 800 in / 720 out [confirmed, `dump800`].
+   - The port writes only the active samples of a line. With the NTSC
+     table's default value set to magenta, magenta shows only in the
+     capture lines below the 480-line picture, never at the sides: the
+     port's horizontal window is exactly the picture [confirmed,
+     `dump800`]. On today's 720 signal with 800 in, the port writes 648
+     samples (720 squeezed) and stops; the rest of the buffer line keeps
+     older frames, which is the cyan / red strip the panel shows there
+     [confirmed, `dump720`].
+   - **The panel loses the left edge after the capture.** The 800 signal
+     shows without its left ~12 columns and with a black band of ~45
+     samples at the right, at every capture size (720, 800 → 720, 768)
+     and even with the records as io-media set them; the 720 signal
+     through the same capture shows whole, green stripe included
+     [confirmed, filmed against the buffers]. The media port's registers
+     are the same for both signals apart from buffer addresses and
+     counters [confirmed, `dump720` / `dump800` register dumps]. So the
+     display side (overlay or panel timing) reacts to the DSP's 800 line
+     timing. The 800 patch moves the h-sync from 736..800 to 816..856
+     (64 → 40 samples wide) and the h-blank start from 720 to 800; the
+     h-blank stop (856), where the picture starts, stays [inferred: the
+     loss follows the sync]. hello13 `ovl` reads the overlay (PVIDEO),
+     CRTC and RAMDAC registers for both signals and moves the h-sync
+     (built, not yet run on the car).
+   - A pixel-for-pixel 800 also needs `SIZE_OUT` 800, capture buffers
+     1600 bytes a line (today 1536, pitch 0xc00 for two interleaved
+     fields) and an 800-wide layer source.
    - Lag at 800×480, 30 fps: median ~570 ms in `port800`, against ~327 ms
      in `full800` with the same patches; at 720×480, 30 fps: ~330 ms
      [confirmed]. Why the two 800 runs differ is not known.
@@ -168,8 +183,9 @@ while the patched image is loaded [inferred].
 The BMW CIC project, on the same DM642 but with different firmware,
 patched its decoder to accept 800 wide: the screen showed only the left
 720 columns, and further DSP patches for the full 800 gave line noise
-(phone-mirroring.md §7.15). Our DSP patches gave a clean picture, cut
-at the capture as theirs was.
+(phone-mirroring.md §7.15). Our DSP patches gave a clean picture.
+With the capture set to 800 in, all 800 columns reach the GPU, but the
+panel still drops the left edge (§3.2, point 1).
 
 ### 3.3 Getting the patches onto the unit
 
@@ -386,8 +402,12 @@ receiver's catch-up logic already handles the latter.
    good enough that 800 isn't worth it.
 2. Done: reading and writing the DSP and io-media in RAM, 720×480 and
    800×480 at 30 fps through the patched DSP (§3.2, §3.4).
-3. **hello13 `port720` / `port800`** (src/hello13/README.md): devg-NVMiniRM's
-   `SIZE_IN` width 800, on today's 720 signal and on the patched DSP's
-   800 signal. Does the whole 800-wide picture reach the panel?
-4. If it does: `SIZE_OUT` 800 with 1600-byte capture buffers and an
-   800-wide layer source, for pixel for pixel.
+3. Done: the 800 signal reaches the capture buffers sample for sample,
+   squeezed into 720 or 1:1 up to 768 (§3.2).
+4. **hello13 `ovl`** (src/hello13/README.md): which display-side register
+   drops the 800 signal's left edge. Fixing it gives the whole 800 picture
+   through today's 720-wide buffers (800 → 720 → 800 resampled).
+5. Then: `SIZE_OUT` 800 with 1600-byte capture buffers and an 800-wide
+   layer source, for pixel for pixel; and the patches applied only while
+   our stream runs (the HMI's own 720 video would skew under the patched
+   DSP).
