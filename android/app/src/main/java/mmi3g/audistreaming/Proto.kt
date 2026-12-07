@@ -21,7 +21,7 @@ package mmi3g.audistreaming
  *   u16, w u16, h u16, format u8 = FMT_H264, size u32, phoneMs u16 = 0) +
  *   VIDEO_DATA 0x07 (phone: id u16 + bytes). VIDEO_ACKS 0x0D (MMI: shown
  *   u16, bad u16, dropped u16: this many more frames are done, counted on
- *   arrival, in batches). VIDEO_STOP 0x09 (phone, empty). H264_STATUS 0x0C
+ *   arrival, one VIDEO_ACKS per frame). VIDEO_STOP 0x09 (phone, empty). H264_STATUS 0x0C
  *   (MMI: code u8): PLAYING, SYNC (send an IDR), REFUSED (pause H.264 on
  *   this link and try again later, [RefusedBackoff]), CONFIG (send
  *   H264_CONFIG again). 0x08 was VIDEO_ACK, one per picture, retired; 0x0A

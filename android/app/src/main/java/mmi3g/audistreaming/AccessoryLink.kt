@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
  * Video: the MMI announces what it can show in VIDEO_CAPS ([videoCaps],
  * null for an MMI app without video). [sendFrame] sends one H.264 frame;
  * the MMI counts each frame as done (shown, bad or dropped) as soon as it
- * is in its stream and acks them in batches, so up to [H264_IN_FLIGHT] are
+ * is in its stream and acks each one at once; up to [H264_IN_FLIGHT] are
  * allowed. Only how many are in flight is kept ([FlightWindow]): acks are
  * counts, for no id in particular. What the MMI says about the stream
  * (H264_STATUS) lands in [h264] for the streaming service to pick up.
@@ -220,7 +220,7 @@ class AccessoryLink(
     companion object {
         private const val TAG = "AudiStreaming"
         const val ACK_TIMEOUT_MS = 3000L
-        const val H264_IN_FLIGHT = 12      // ~0.5 s at 25 fps; acked every ~0.2 s
+        const val H264_IN_FLIGHT = 12      // ~0.5 s at 25 fps; each frame acked at once
         /** Who this is, in the MMI's log: the build first, then the phone. */
         val HELLO: String get() = "audi_streaming-android/1 build ${AppLog.version}, ${Build.MANUFACTURER} ${Build.MODEL}"
     }

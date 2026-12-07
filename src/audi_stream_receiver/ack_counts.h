@@ -1,20 +1,18 @@
-// ack_batch.h - the pictures done since the last VIDEO_ACKS (proto.h). Pure
-// (no locking: the owner holds its own), tests/test_proto.cpp.
+// ack_counts.h - the pictures done but not yet in a VIDEO_ACKS (proto.h).
+// Pure (no locking: the owner holds its own), tests/test_proto.cpp.
 //
-// Counts, not a queue of ids: however long the frame goes unsent, nothing is
-// lost, and what is unsent stays one frame.
-#ifndef AUDI_STREAM_ACK_BATCH_H
-#define AUDI_STREAM_ACK_BATCH_H
+// Every done picture wakes the manager, which sends what is counted here
+// (aoa.cpp), so normally a VIDEO_ACKS carries one picture. Counts, not a
+// queue of ids: while the link is stalled nothing is lost, and what could
+// not be sent goes out as one VIDEO_ACKS later.
+#ifndef AUDI_STREAM_ACK_COUNTS_H
+#define AUDI_STREAM_ACK_COUNTS_H
 
 #include "types.h"
 #include "proto.h"
 
-class AckBatch {
+class AckCounts {
 public:
-	// At 25 fps a batch is 200 ms, as often as the manager's tick sends what
-	// there is (aoa.cpp). Well under the phone's 12 H.264 frames in flight
-	// (AccessoryLink.kt), so batching never makes it wait.
-	static constexpr unsigned kEveryFrames = 5;
 	static constexpr unsigned kMaxCount = 0xffff;
 
 	struct Counts {
@@ -38,8 +36,6 @@ public:
 		case proto::PicStatus::Dropped: counts_.dropped++; break;
 		}
 	}
-
-	bool full() const { return counts_.total() >= kEveryFrames; }
 
 	// What fits in one VIDEO_ACKS, which then is no longer counted here.
 	Counts take()

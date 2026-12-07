@@ -31,7 +31,7 @@ extern "C" {
 #include "log.h"
 }
 
-#include "ack_batch.h"
+#include "ack_counts.h"
 #include "hwvideo.h"
 #include "model.h"
 #include "mono_cond.h"
@@ -78,7 +78,7 @@ constexpr unsigned kOutQueue = 16;
 constexpr unsigned kOutFrameMax = proto::kHdr + 128;
 constexpr int      kMaxDevices = 16;
 constexpr usize   kMaxEvents = 32;
-// The manager looks at everything this often; a batch of acks waits no longer.
+// The manager looks at everything this often (acks wake it at once).
 constexpr unsigned kManagerTickMs = 200;
 
 // --- events from io-usb callbacks -> manager thread ----------------------
@@ -95,7 +95,7 @@ MonoCond          qcond;
 std::deque<Event> queue;
 bool              stopping;      // stop() called
 bool              kick;          // manager has work besides events
-AckBatch          acks;
+AckCounts         acks;
 std::thread       manager_thread;
 bool              manager_started;
 // log_ms() + 1 of the last complete frame (0: none yet): while
@@ -349,8 +349,7 @@ void Link::send_caps()
 	send(proto::kVideoCaps, caps.data(), (unsigned)caps.size());
 }
 
-// VIDEO_START / VIDEO_DATA; usbd thread. Bad frames are acked at once,
-// the rest with a batch.
+// VIDEO_START / VIDEO_DATA; usbd thread. Every frame is acked at once.
 void Link::on_video(u8 type, const u8 *p, unsigned n)
 {
 	Assembler::Result r;
@@ -374,7 +373,7 @@ void Link::on_video(u8 type, const u8 *p, unsigned n)
 		Picture pic = assembler_.take();
 		video_rx_ms = log_ms() + 1;
 		// into the hardware stream (proto.h)
-		ack_later(hwvideo::frame(pic.data.get(), pic.size));
+		ack(hwvideo::frame(pic.data.get(), pic.size));
 	}
 }
 
@@ -1095,7 +1094,7 @@ void wait_locked(std::unique_lock<std::mutex> &lock, unsigned ms)
 // the next one, the phone's count stays right.
 void send_acks()
 {
-	AckBatch::Counts c;
+	AckCounts::Counts c;
 	{
 		std::lock_guard<std::mutex> lock(qlock);
 		c = acks.take();
@@ -1193,20 +1192,6 @@ void ack(PicStatus status)
 		kick = true;
 	}
 	qcond.notify();
-}
-
-void ack_later(PicStatus status)
-{
-	bool full;
-	{
-		std::lock_guard<std::mutex> lock(qlock);
-		acks.add(status);
-		full = acks.full();
-		if (full)
-			kick = true;
-	}
-	if (full)
-		qcond.notify();
 }
 
 bool start(const char *sd_path, unsigned scr_w, unsigned scr_h)

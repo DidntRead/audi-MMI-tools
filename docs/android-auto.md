@@ -75,7 +75,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | HU certificate + key | Fetched at build time | aasdk's `cert/headunit.crt` (issued by "Google Automotive Link" to JVC Kenwood, valid to 2045) + key, not in the repo. Its dates carry a `-0700` offset mbedTLS refuses without a one-line patch. The current app accepts it (section 7). |
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
-| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Built and unit-tested, not yet confirmed on the car. |
+| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Works on the car: Android Auto switches to its dark theme. |
 | Video | **Blocked at 800 wide** on the MMI | An SPS crop to 720 stays black (section 4.1). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
 
@@ -104,7 +104,7 @@ the same `HwStream`. What differs is who controls the encoder:
 | Width | 720: plays [repo] | 800: **io-media refuses width > 720 or height > 576** (`FUN_080d1760`), and the DSP decoder and its video signal are 720 wide (phone-mirroring §7.14) [repo]; cropped to 720 in the SPS it stays black [repo] |
 | Level | ≤ 3 | 800x480 at 30 fps is 45 000 MB/s, above level 3's 40 500; io-media only refuses `level_idc` > 39, so 3.1 passes the host (phone-mirroring §2.1) [repo] |
 | Frame rate | 25 | 30 or 60; 30 is allowed at 480 lines |
-| Pacing | batched `VIDEO_ACKS` | the protocol's media acks, held to 25 fps (ack pacing) |
+| Pacing | `VIDEO_ACKS`, one per frame | the protocol's media acks, held to 25 fps (ack pacing) |
 
 So the 720-wide limit is the one blocker, the same one an 800x480 clip hit
 in hello6's tests.
@@ -227,8 +227,9 @@ NDK). Differences from the car app:
   and 70 px rail were measured at 140 dpi. 80 % and 60 % in "800x480 1:1"
   looked the same as 100 % on the car, as expected: the app asked for 140
   dpi each time (`AA mode: asking for 800x480 1:1 video at 140 dpi (UI
-  80%)`) [repo: phone log]. The other sizes below 100 % are not yet seen
-  on the car; the lowest dpi Android Auto accepts: [unverified].
+  80%)`) [repo: phone log]. At 1280x720 it works on the car: lower
+  percentages give smaller buttons and text [repo]. The lowest dpi Android
+  Auto accepts: [unverified].
 - **Frame rate and stream settings.** Android Auto sends up to 30 fps; the
   GPU's frame clock draws exactly "Max fps" a second into the encoder (at
   most 25, the MMI's stream rate) and drops the rest. No ack pacing

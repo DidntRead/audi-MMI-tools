@@ -45,8 +45,9 @@
 //                            pictures are done, since the last VIDEO_ACKS,
 //                            in the order they were sent. The phone counts
 //                            its pictures in flight down by the sum. Sent
-//                            in batches (ack_batch.h); a bad or cut-short
-//                            frame at once.
+//                            for every frame as soon as it is done; more
+//                            than one only after a stalled link
+//                            (ack_counts.h).
 //   STREAM_SETTINGS 0x0E phone  ASCII "key=value key=value ...": the phone
 //                            app's streaming settings (video size, max fps,
 //                            bit rate, ...) and its uptime, for the MMI's log

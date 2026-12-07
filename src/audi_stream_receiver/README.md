@@ -51,7 +51,7 @@ test session only.
   ([docs/usb-stack.md](../../docs/usb-stack.md)).
 - **Protocol** (`proto.h` = `android/.../Proto.kt`): `type u8 | len u16 LE | payload`,
   max 2048 B. `HELLO`, `VIDEO_CAPS` (boxes, formats, limits), `VIDEO_START` +
-  `VIDEO_DATA`, batched `VIDEO_ACKS`, `VIDEO_STOP`, `H264_CONFIG`, `H264_STATUS`
+  `VIDEO_DATA`, `VIDEO_ACKS` (one per frame), `VIDEO_STOP`, `H264_CONFIG`, `H264_STATUS`
   (`PLAYING`/`SYNC`/`REFUSED`/`CONFIG`), `STREAM_SETTINGS` (phone settings, logged only).
   **Retired, never reuse:** `0x02` TEXT, `0x03` ACK, `0x08` VIDEO_ACK, `0x0A` status bar,
   `0x0F`–`0x12` AUDIO_CAPS / CONFIG / DATA / STOP (the screen mirroring's phone audio),

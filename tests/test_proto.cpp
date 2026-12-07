@@ -1,10 +1,10 @@
 // test_proto.cpp - frame encoder/decoder (src/audi_stream_receiver/proto.h),
-// video picture reassembly (vasm.h) and the VIDEO_ACKS batch (ack_batch.h).
+// video picture reassembly (vasm.h) and the VIDEO_ACKS counts (ack_counts.h).
 #include "types.h"
 #include <vector>
 
 #include "check.h"
-#include "ack_batch.h"
+#include "ack_counts.h"
 #include "proto.h"
 #include "vasm.h"
 
@@ -326,32 +326,25 @@ static void test_h264(void)
 
 // --- VIDEO_ACKS --------------------------------------------------------
 
-static void test_ack_batch(void)
+static void test_ack_counts(void)
 {
-	AckBatch b;
+	AckCounts b;
 
 	CHECK_EQ(b.take().total(), 0);
-	CHECK(!b.full());
-	for (unsigned i = 0; i + 2 < AckBatch::kEveryFrames; i++)
-		b.add(PicStatus::Shown);
-	b.add(PicStatus::Dropped);
-	CHECK(!b.full());
-	b.add(PicStatus::Bad);
-	CHECK(b.full());
-
-	AckBatch::Counts c = b.take();
-	CHECK_EQ(c.shown, AckBatch::kEveryFrames - 2);
-	CHECK_EQ(c.bad, 1);
-	CHECK_EQ(c.dropped, 1);
-	CHECK_EQ(c.total(), AckBatch::kEveryFrames);
-	CHECK(!b.full());
+	b.add(PicStatus::Shown);
+	AckCounts::Counts c = b.take();              // one frame, one VIDEO_ACKS
+	CHECK_EQ(c.shown, 1);
+	CHECK_EQ(c.total(), 1);
 	CHECK_EQ(b.take().total(), 0);               // taken means gone
 
 	b.put_back(c);                               // could not be sent
-	b.add(PicStatus::Shown);
-	c = b.take();
-	CHECK_EQ(c.shown, AckBatch::kEveryFrames - 1);
+	b.add(PicStatus::Bad);
+	b.add(PicStatus::Dropped);
+	c = b.take();                                // all of it in the next one
+	CHECK_EQ(c.shown, 1);
 	CHECK_EQ(c.bad, 1);
+	CHECK_EQ(c.dropped, 1);
+	CHECK_EQ(c.total(), 3);
 
 	b.put_back(c);
 	b.clear();
@@ -361,7 +354,7 @@ static void test_ack_batch(void)
 // proto.h, and Proto.kt's videoAcksOrNull: shown u16, bad u16, dropped u16
 static void test_ack_layout(void)
 {
-	AckBatch::Counts c;
+	AckCounts::Counts c;
 	u8 p[kVideoAcksLen];
 
 	c.shown = 0x0102;
@@ -376,13 +369,13 @@ static void test_ack_layout(void)
 // A count over u16 goes out in more than one frame, whole.
 static void test_ack_big_count(void)
 {
-	AckBatch b;
-	AckBatch::Counts many;
+	AckCounts b;
+	AckCounts::Counts many;
 
-	many.dropped = AckBatch::kMaxCount + 7;
+	many.dropped = AckCounts::kMaxCount + 7;
 	b.put_back(many);
-	AckBatch::Counts c = b.take();
-	CHECK_EQ(c.dropped, AckBatch::kMaxCount);
+	AckCounts::Counts c = b.take();
+	CHECK_EQ(c.dropped, AckCounts::kMaxCount);
 	c = b.take();
 	CHECK_EQ(c.dropped, 7);
 	CHECK_EQ(b.take().total(), 0);
@@ -402,7 +395,7 @@ int main(void)
 	test_oversized_skipped();
 	test_max_payload_accepted();
 	test_h264();
-	test_ack_batch();
+	test_ack_counts();
 	test_ack_layout();
 	test_ack_big_count();
 	delete dec;

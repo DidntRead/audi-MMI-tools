@@ -36,12 +36,9 @@ constexpr int kSlogSnapshots = 6;
 bool start(const char *sd_path, unsigned screen_w, unsigned screen_h);
 void stop();    // tear down and join; bounded by quit's hard alarm
 
-// A frame is done (any thread): goes out in the next VIDEO_ACKS, sent at
-// once (a bad or cut-short frame).
+// A frame is done (any thread): wakes the manager, which sends it in a
+// VIDEO_ACKS at once (ack_counts.h).
 void ack(proto::PicStatus status);
-// The same, sent with a full batch or on the manager's next tick, whichever
-// comes first (ack_batch.h).
-void ack_later(proto::PicStatus status);
 
 // Something for the manager to send (any thread).
 void wake();
