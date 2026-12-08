@@ -76,7 +76,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
 | Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Works on the car: Android Auto switches to its dark theme. |
-| Video | **Blocked at 800 wide** on the MMI | An SPS crop to 720 stays black (section 4.1). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
+| Video | **800 native built**, not yet on the car | Stock, 800 wide is blocked: an SPS crop to 720 stays black (section 4.1). The car app plays Android Auto's 800x480 as it comes with the unit's video path set for 800 in RAM (section 4.1, "Native 800"). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
 
 ### 4.1 Video
@@ -135,6 +135,8 @@ size (720x480), and the decoder, created for at most 720 wide, meets a
 [inferred]. Android Auto's smallest video (800x480) can't
 reach the screen through io-media. The options left:
 
+- **Native 800** (below): the unit's video path set for 800 in RAM.
+  Built, not yet on the car.
 - **Phone relay** (section 4.3): the phone decodes Android Auto and sends
   the MMI a 720-wide stream. Built.
 - **DSP driven directly** (phone-mirroring §4): bypasses io-media's check, but the
@@ -148,6 +150,35 @@ reach the screen through io-media. The options left:
   replaces it.
 - **Not usable:** the GPU's VCAP 1 "Partial Decode" is suspected MPEG-2 only
   [repo].
+
+**Native 800: the car app plays Android Auto's own stream** (built, not
+yet on the car). With the DSP and io-media patched in RAM, the DM642
+decodes 800x480 Baseline at 30 fps and all 800 columns reach the capture
+(hw-vid-research.md §3.2). The car app ([src/android_auto](../src/android_auto/README.md),
+`common/v800`) sets the unit up for 800 when it starts and puts everything
+back when it ends, and hands every frame to `HwStream` unchanged. What
+Android Auto's stream needs on top of the phone app's:
+
+- **IDRs are rare** [repo: the desk recording, 2544 frames]: one at the
+  start (right after the codec config, ~1 ms apart) and the next ~1800
+  frames later. A dropped frame freezes the picture until the next IDR.
+  So the setup (with its 25 fps switch video, hw-vid-research.md §3.2)
+  runs before any phone comes, the frames that arrive while the stream is
+  being made are kept and go in first, and nothing is dropped for pacing.
+- **Flow control by acks.** A frame is acked only when the stream is no
+  more than 100 ms ahead of its 30 fps clock (`Config::video_ack_by_host`);
+  the phone sends the next one only after the ack (`max_unacked` 1).
+- **Asking for an IDR**, when a frame had to be dropped (too big, io-media
+  fell behind, a new stream): video focus native, then projected again,
+  both unsolicited (`Session::request_idr()`) [unverified: does the phone
+  answer with an IDR?]. The log says how long after the request each IDR
+  came.
+- **Frame size.** Frames average ~5 KB, but an IDR of a busy screen was
+  157 KB [repo]: every frame is padded to 160 KB (`frame_kb=`), ~4.9 MB/s
+  for io-media at 30 fps. 128 KB at 25 fps (3.3 MB/s) keeps up, 256 KB
+  (6.7 MB/s) falls behind (phone-mirroring §7.13); 4.9 MB/s [unverified].
+- The edges of the 800 picture: hw-vid-research.md §3.2 and §3.6; the main
+  knob cycles io-media's picture rectangle while the video runs.
 
 ### 4.3 Phone relay: the phone app's Android Auto mode
 

@@ -208,6 +208,7 @@ public:
 	std::vector<u8> discovery;
 	std::map<u8, int> open_status;
 	int config_status = -1, config_unacked = -1;
+	std::vector<int> focus_modes;               // each VIDEO_FOCUS_NOTIFICATION: mode * 10 + unsolicited
 	int acks = 0, ack_session = -1;
 	int pings_from_hu = 0, pong = 0;
 	std::vector<u8> video_got;      // what the HU handed over
@@ -364,6 +365,9 @@ public:
 			config_unacked = (int)v;
 		} else if (ch == 3 && id == 0x8008) {            // VIDEO_FOCUS_NOTIFICATION
 			focus = pb::get_u(p, n, 1, v) && v == 1;
+			u64 unsol = 0;
+			pb::get_u(p, n, 2, unsol);
+			focus_modes.push_back((int)(v * 10 + unsol));   // mode, unsolicited
 		} else if (ch == 3 && id == 0x8004) {            // ACK
 			acks++;
 			pb::get_u(p, n, 1, v);
@@ -788,6 +792,66 @@ void test_video_size()
 	CHECK_EQ(o.touch_h, 480u);
 }
 
+// Config::video_ack_by_host: video frames wait for ack_video(); the codec
+// config and audio are acked as before; request_idr() sends focus native,
+// then projected, both unsolicited.
+void test_host_acks(const std::string &crt, const std::string &key)
+{
+	Phone phone;
+	CHECK(phone.tls.init(crt, key));
+	phone.tls.out = &phone.junk;
+	aa::Config cfg;
+	cfg.video_ack_by_host = true;
+	aa::Session hu(cfg, phone);
+	phone.hu = &hu;
+	hu.request_idr();                                // not running yet: nothing
+	CHECK(hu.start(crt, key));
+	for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+		phone.flush();
+	CHECK(hu.phase() == aa::Phase::Running);
+	CHECK(phone.focus_modes.empty());
+	hu.request_idr();                                // no video channel yet: nothing
+	phone.flush();
+	CHECK(phone.focus_modes.empty());
+
+	pb::Writer open, setup, start;
+	open.si(1, -1).i(2, 3);
+	phone.msg(3, aap::kEncrypted | aap::kControl, 7, phone.body("channel_open", open.buf));
+	setup.u(1, 3);
+	phone.msg(3, aap::kEncrypted, 0x8000, phone.body("setup", setup.buf));
+	start.i(1, 7).u(2, 0);
+	phone.msg(3, aap::kEncrypted, 0x8001, phone.body("start", start.buf));
+	phone.msg(3, aap::kEncrypted, 0x0001, {0, 0, 0, 1, 0x67, 0x42});
+	phone.flush();
+	CHECK_EQ(phone.acks, 1);                         // the codec config
+	CHECK(phone.focus_modes == std::vector<int>({10}));   // projected, solicited (SETUP)
+	CHECK_EQ(hu.video_unacked(), 0u);
+	for (int i = 0; i < 2; i++)
+		phone.msg(3, aap::kEncrypted, 0x0000, {0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 1, 0x41});
+	phone.flush();
+	CHECK_EQ(phone.acks, 1);
+	CHECK_EQ(hu.video_unacked(), 2u);
+	phone.clock += 1000;
+	hu.tick();                                       // no pacing of its own
+	phone.flush();
+	CHECK_EQ(phone.acks, 1);
+	hu.ack_video();
+	phone.flush();
+	CHECK_EQ(phone.acks, 2);
+	CHECK_EQ(phone.ack_session, 7);
+	CHECK_EQ(hu.video_unacked(), 1u);
+	hu.request_idr();
+	phone.flush();
+	CHECK(phone.focus_modes == std::vector<int>({10, 21, 11}));
+	// a new video session: the old frames' acks are not sent
+	phone.msg(3, aap::kEncrypted, 0x8001, phone.body("start", start.buf));
+	phone.flush();
+	CHECK_EQ(hu.video_unacked(), 0u);
+	hu.ack_video();
+	phone.flush();
+	CHECK_EQ(phone.acks, 2);
+}
+
 void test_bad_cert()
 {
 	struct Null : aa::Host {
@@ -824,6 +888,7 @@ int main(int argc, char **argv)
 	test_system_audio_only();
 	test_ui_config();
 	test_video_size();
+	test_host_acks(c, k);
 	test_bad_cert();
 	CHECK_DONE();
 }

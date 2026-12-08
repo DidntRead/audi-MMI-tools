@@ -477,6 +477,9 @@ receiver's catch-up logic already handles the latter.
    capture at 720 and with `SIZE_IN` 800 (§3.6). If the whole capture to
    the whole output shows the whole 800 picture, the edge problem is
    solved without a patch.
+   **android_auto** plays Android Auto's own 800x480 this way (built, not
+   yet on the car): patches, `SIZE_IN` 800 and a picture rectangle the
+   main knob cycles (android-auto.md §4.1, "Native 800").
 6. If `zoom` doesn't explain it:
    - **Where the shown picture is** (read only, one run): search the GPU's
      memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines

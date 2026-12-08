@@ -1,29 +1,38 @@
-// android_auto - an Android Auto head unit on the MMI, proof of
-// connectivity: a stock phone with the Android Auto app, plugged into the
-// car's USB port, gets as far as streaming its projected screen to us.
+// android_auto - an Android Auto head unit on the MMI: a stock phone with
+// the Android Auto app, plugged into the car's USB port, streams its
+// projected screen to us.
 //
-//   phone (Android Auto)  --USB, AOA bulk-->  aoa_host  -->  session  -->  SD
+//   phone (Android Auto)  --USB, AOA bulk-->  aoa_host  -->  session
+//                                                            --> native (DM642)
 //
-// The phone's H.264 video is counted, not kept (writing it to the card for
-// hours only risked the card); the audio channels are acked and counted,
-// not played. Nothing of the projection is shown: the DM642 refuses 800-wide
-// video (docs/android-auto.md). The screen is a CPU-drawn status page: a
-// checklist of the connection steps (done / in progress / failed) with a
-// hint for the current one, the details (phone, TLS, channels, frames,
-// ping), how the previous session ended and the last lines of the log.
+// The phone's 800x480 H.264 goes to the screen as it comes, through the
+// DM642 with the unit's video path set for 800 in RAM while the video runs
+// (native.h, common/v800/native800.h). The audio channels are acked and
+// counted, not played. Until the video comes, and after it, the screen is a
+// CPU-drawn status page: a checklist of the connection steps (done / in
+// progress / failed) with a hint for the current one, the details (phone,
+// TLS, channels, frames, ping), how the previous session ended and the last
+// lines of the log. The main knob, turned during the video, switches
+// io-media's picture rectangle (auto, whole, wide).
 //
 // Threads: io-usb's callback thread queues the bytes from bulk IN; the
-// session thread runs aa::Session on them (TLS, protocol, acks, the video
-// file); the USB manager thread (aoa_host) handles devices; main draws.
+// session thread runs aa::Session on them (TLS, protocol, acks, the frames
+// into native); native's own "hw" thread runs the stream; the USB manager
+// thread (aoa_host) handles devices; main draws.
 //
 // Runs until the SD card is pulled or it gets SIGTERM/INT/HUP.
 // Writes <sd>/var/android_auto.log (the previous run's: android_auto.prev.log).
 //
-// usage: android_auto <sd_path> [audio=0|1] [fps=N]
+// usage: android_auto <sd_path> [audio=0|1] [video=800|off] [rect=auto|whole|wide]
+//                     [sizein=0|1] [frame_kb=N] [fps=N]
 //   audio=0     advertise no audio channels (default 1: media, guidance,
 //               system; their PCM is counted and dropped)
-//   fps=N       ack video frames at most N per second (default 25; 0 = at
-//               once): the phone sends the next frame only after the ack
+//   video=off   count the video and drop it (default 800: on the screen)
+//   rect=       io-media's picture rectangle at the start (default whole)
+//   sizein=0    leave the capture at 720 samples a line (default 1: 800)
+//   frame_kb=N  frames padded to N KB, bigger ones dropped (default 160)
+//   fps=N       video=off only: ack video frames at most N per second
+//               (default 0 = at once); with video the stream paces the acks
 #include "types.h"
 #include <cstdarg>
 #include <cstdio>
@@ -43,6 +52,7 @@
 
 #include "aoa_host.h"
 #include "camera.h"
+#include "native.h"
 #include "takeover.h"
 #include "mono_cond.h"
 #include "session.h"
@@ -50,6 +60,7 @@
 extern "C" {
 #include "cpumon.h"
 #include "font_big.h"
+#include "ipc.h"
 #include "font_small.h"
 #include "log.h"
 #include "screen.h"
@@ -63,6 +74,7 @@ constexpr unsigned kCpuWarnPct = 50;
 constexpr unsigned kStatsEveryMs = 10000;
 constexpr unsigned kSessionTickMs = 50;
 constexpr usize   kRxQueueMax = 8u << 20;   // bytes waiting for the session thread
+constexpr unsigned kHeldAckMs = 5;          // a video ack held by the stream: checked this often
 
 // Identification for the AOA handshake: what the Android Auto app expects
 // from a head unit (aasdk's AccessoryModeQueryFactory). Model
@@ -76,6 +88,7 @@ const aoa_host::Config kUsb = {
 
 struct Options {
 	aa::Config cfg;
+	native::Options video;
 };
 
 // --- what the screen shows (written by the other threads) -----------------
@@ -203,7 +216,13 @@ public:
 			st.phase_detail = detail;
 		});
 	}
-	void video(const u8 *, usize, u64, bool) override {}  // counted in aa::Stats
+	void video(const u8 *p, usize n, u64, bool config) override  // also counted in aa::Stats
+	{
+		if (config)
+			native::config(p, n);
+		else
+			native::frame(p, n);
+	}
 	unsigned now_ms() override { return log_ms(); }
 
 private:
@@ -242,6 +261,7 @@ private:
 		u64 frames = s.video_frames;
 		std::string error = s.error;
 		session_.reset();
+		native::session_end(why);
 		update([&](Status &st) {
 			if (st.phase != aa::Phase::Failed)
 				st.phase = aa::Phase::Idle;
@@ -312,6 +332,8 @@ private:
 				std::unique_lock<std::mutex> lock(lock_);
 				// a held video ack may be due before the next tick
 				unsigned wait = session_ ? session_->ms_to_next(kSessionTickMs) : kSessionTickMs;
+				if (session_ && session_->video_unacked() > 0)
+					wait = std::min(wait, kHeldAckMs);   // the stream may take it soon
 				cond_.wait_ms(lock, wait,
 				              [this] { return stopping_ || !rx_.empty() || !events_.empty(); });
 				if (stopping_)
@@ -337,6 +359,10 @@ private:
 			events.clear();
 			if (session_) {
 				session_->tick();
+				if (native::idr_wanted())
+					session_->request_idr();
+				while (session_->video_unacked() > 0 && native::may_ack())
+					session_->ack_video();
 				report(log_ms());
 			}
 		}
@@ -510,6 +536,8 @@ void render(struct canvas *c, const Status &s, const std::deque<std::string> &lo
 		     (unsigned long long)st.video_frames, s.fps10 / 10, s.fps10 % 10, s.kbps);
 		line(c, col2, y, kText, "Pacing: %s, %u %% held (%u ms), age +%u ms", s.pace_label, s.held_pct,
 		     s.wait_avg, st.age_ms);
+		std::string v = native::state();
+		line(c, col2, y, kText, "Screen: %s", v.c_str());
 	}
 	if (st.audio_bytes[0] + st.audio_bytes[1] + st.audio_bytes[2] > 0)
 		line(c, col2, y, kText, "Audio (dropped): %llu / %llu / %llu KB",
@@ -589,6 +617,15 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.cfg.audio = a[6] != '0';
 		else if (std::strncmp(a, "fps=", 4) == 0 && std::atoi(a + 4) >= 0 && std::atoi(a + 4) <= 60)
 			o.cfg.video_fps = (unsigned)std::atoi(a + 4);
+		else if (std::strcmp(a, "video=800") == 0 || std::strcmp(a, "video=off") == 0)
+			o.video.on = a[6] == '8';
+		else if (std::strncmp(a, "rect=", 5) == 0) {
+			if (!v800::parse_rect(a + 5, o.video.rect))
+				return false;
+		} else if (std::strncmp(a, "sizein=", 7) == 0)
+			o.video.size_in = a[7] != '0';
+		else if (std::strncmp(a, "frame_kb=", 9) == 0 && std::atoi(a + 9) >= 32 && std::atoi(a + 9) <= 512)
+			o.video.frame_kb = (u32)std::atoi(a + 9);
 		else
 			return false;
 	}
@@ -598,6 +635,14 @@ bool parse_args(int argc, char *argv[], Options &o)
 } // namespace
 
 static App *the_app = nullptr;                // for teardown, once started
+
+// The main knob turned (ch8 bytes 6 / 7, either way): the next picture
+// rectangle, while the video runs.
+static void on_key(int, u32, const u8 *buf, int n, void *)
+{
+	if (n > 7 && (buf[6] != 0 || buf[7] != 0) && native::active())
+		native::next_rect();
+}
 static bool screen_up = false;          // our displayable is registered
 
 // quit::finish() or quit's hard path (the screen back only: the main thread
@@ -605,11 +650,13 @@ static bool screen_up = false;          // our displayable is registered
 static void teardown(bool hard)
 {
 	if (hard) {
+		native::hard_revert();        // the unit's video path back to 720
 		screen_release();
 		return;
 	}
 	if (the_app != nullptr)
 		the_app->stop();              // says bye-bye while the link is up
+	native::shutdown();               // the stream ends, the video path back to 720
 	aoa_host::stop();
 	if (screen_up) {
 		if (camera::active())
@@ -624,10 +671,11 @@ int main(int argc, char *argv[])
 {
 	char path[256];
 	Options opt;
+	opt.cfg.video_fps = 0;                // video=off: ack at once (25 made the phone queue)
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
-		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [fps=N]\n",
-		             argv[0]);
+		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [video=800|off] [rect=auto|whole|wide] "
+		             "[sizein=0|1] [frame_kb=N] [fps=N]\n", argv[0]);
 		return 2;
 	}
 	const char *sd_path = argv[1];
@@ -649,6 +697,14 @@ int main(int argc, char *argv[])
 	cpumon_start(kCpuWindowMs, kCpuWarnPct);
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
 
+	opt.video.sd_path = sd_path;
+	std::string verr = native::start(opt.video);
+	if (!verr.empty())
+		log_msg("FAIL video: %s; the video is counted and dropped", verr.c_str());
+	opt.cfg.video_ack_by_host = opt.video.on && verr.empty();
+	if (opt.cfg.video_ack_by_host)
+		ipc_subscribe(8, on_key, nullptr, "android_auto");
+
 	std::string cert = slurp(std::string(sd_path) + "/aa/headunit.crt");
 	std::string key = slurp(std::string(sd_path) + "/aa/headunit.key");
 	if (cert.empty() || key.empty())
@@ -660,14 +716,18 @@ int main(int argc, char *argv[])
 	// our first show would cover the rear camera
 	while (camera::active() && !quit::stopping())
 		usleep(100 * 1000);
-	screen_up = screen_open() == 0;
-	if (!screen_up)
-		log_msg("FAIL screen; running headless (log only)");
 	screen_set_partial(1);
+	bool shown = screen_open() == 0;
+	screen_up = shown;
+	if (!shown)
+		log_msg("FAIL screen; running headless (log only)");
+	native::screen_released(!shown);
 	camera::Takeover takeover;
 
 	update([&](Status &st) {
-		if (opt.cfg.video_fps)
+		if (opt.cfg.video_ack_by_host)
+			std::snprintf(st.pace_label, sizeof(st.pace_label), "by the stream");
+		else if (opt.cfg.video_fps)
 			std::snprintf(st.pace_label, sizeof(st.pace_label), "%u fps", opt.cfg.video_fps);
 		else
 			std::snprintf(st.pace_label, sizeof(st.pace_label), "off");
@@ -687,6 +747,24 @@ int main(int argc, char *argv[])
 	int last_done = -1;
 	unsigned step_t0 = 0;
 	while (!quit::stopping()) {
+		// the video takes the screen (vout replaces what the layer manager
+		// shows); the status page comes back when it ends
+		if (shown && native::active() && screen_up) {
+			log_msg("screen: closed for the video");
+			screen_close();
+			screen_up = false;
+			native::screen_released(true);
+		} else if (shown && !native::active() && !screen_up) {
+			log_msg("screen: back after the video");
+			native::screen_released(false);
+			screen_up = screen_open() == 0;
+			if (!screen_up) {
+				log_msg("FAIL screen: could not open it again; headless from now on");
+				shown = false;
+				native::screen_released(true);
+			}
+			last_version = ~0u;               // redraw
+		}
 		using Action = camera::Takeover::Action;
 		switch (takeover.tick(screen_up, camera::active(), camera::clear(), log_ms())) {
 		case Action::Retake:

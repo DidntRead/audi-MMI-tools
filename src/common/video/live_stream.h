@@ -109,8 +109,12 @@ inline bool near_declared_end(i64 pos_ms, u32 declared, unsigned fps, unsigned m
 // Will the unit's io-media and DM642 take this stream? "" or why not:
 // H.264 Baseline (profile 66), level 3.0 at most, at most 720x576
 // (io-media refuses wider / taller, FUN_080d1760), frames only, 1..30 fps
-// (more than 25 fps above 480 lines failed in hello6).
-std::string check_decodable(const h264::Sps &sps, unsigned fps);
+// (more than 25 fps above 480 lines failed in hello6). With the unit's
+// video path changed for 800 (common/v800/native800.h): max_w 800, and
+// max_level 31 (io-media itself refuses only level_idc above 39; Android
+// Auto sends 800x480 as Level 3.1).
+std::string check_decodable(const h264::Sps &sps, unsigned fps, unsigned max_w = 720,
+                            unsigned max_level = 30);
 
 struct Stats {
 	u32 frames = 0;        // in the stream (real + skips)

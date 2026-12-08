@@ -78,6 +78,10 @@ struct Config {
 	// Video frame acks at most this many per second, held back in tick()
 	// until due (0: acked at once, as every other media message).
 	unsigned    video_fps = 25;
+	// Video frames are not acked by the session: the app acks each one
+	// with ack_video() when it can take the next (video_fps then unused).
+	// The phone sends the next frame only after the ack (max unacked 1).
+	bool        video_ack_by_host = false;
 	// Pixels of the 800x480 video the phone leaves black (VideoConfiguration
 	// width_margin / height_margin): the car UI is drawn in the rest,
 	// centred unless ui_config is set.
@@ -166,6 +170,14 @@ public:
 	// action is about (PointerDown / PointerUp). Ignored until the phone
 	// has opened the input channel.
 	void touch(Touch action, unsigned index, const Pointer *p, usize n);
+	// With Config::video_ack_by_host: video frames received and not yet
+	// acked, and the ack for the oldest of them.
+	unsigned video_unacked() const { return host_unacked_; }
+	void ack_video();
+	// Ask the phone for a new IDR: video focus native, then projected
+	// again (unsolicited). The phone restarts its encoder, which starts
+	// with an IDR [unverified]. Ignored until the video channel is open.
+	void request_idr();
 	// Night mode for Android Auto (its dark map and UI). Kept for the
 	// phone's sensor request; once it has asked, a change is sent at once.
 	void set_night(bool night);
@@ -193,7 +205,7 @@ private:
 	void on_sensor(u16 id, const u8 *p, usize n);
 	void on_input(u16 id, const u8 *p, usize n);
 	void send_night();
-	void send_video_focus();
+	void send_video_focus(u64 mode = 1, bool unsolicited = false);
 	void ack_media(u8 ch);
 	void video_frame_in(u64 ts_us);
 	void send_due_acks();
@@ -215,6 +227,7 @@ private:
 	bool           night_ = false;
 	bool           night_asked_ = false; // the phone's SENSOR_REQUEST for night mode came
 	// ack pacing (times in us of now_ms())
+	unsigned       host_unacked_ = 0;   // video_ack_by_host: frames the app hasn't acked
 	unsigned       acks_due_ = 0;       // video frame acks held back
 	u64       next_ack_us_ = 0;    // when the first of them is due
 	u64       held_since_us_ = 0;  // when it arrived

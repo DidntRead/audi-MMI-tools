@@ -209,6 +209,7 @@ docs/                   this guide and the deep dives
 | `CPUMON` | `cpumon`, `cpustat` | own + whole-unit CPU load and memory lines |
 | `BUTTONS` | `src/common/buttons/` (C++, add `-Isrc/common/buttons`) | knob and button events from ch8, observers and an event queue (§12) |
 | `VIDEO` | `src/common/video/` (C++, on the include path for all), + `CAMERA`, `IOM` | a live H.264 stream on screen through io-media and the DM642 (§10, [README](../src/common/video/README.md)) |
+| `V800` | `src/common/v800/` (C++, on the include path for all), needs `PROC` and `VIDEO` | the unit's video path set for 800 wide in RAM and back (DSP over PCI, io-media's size check, the capture records, io-media's picture rectangle: [hw-vid-research.md](hw-vid-research.md) §3) |
 | `CAMERA` | `src/common/camera/` (C++, on the include path for all) | is the rear camera up (slog + its BAP session on ch4), change observers, ch4's telegrams ([README](../src/common/camera/README.md)) |
 
 Integer, size and float types use the short names from `src/common/types.h`

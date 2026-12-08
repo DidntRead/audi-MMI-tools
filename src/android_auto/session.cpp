@@ -535,11 +535,28 @@ void Session::on_channel_open(u8 ch, const u8 *p, usize n)
 		stats_.open_channels |= 1u << ch;
 }
 
-void Session::send_video_focus()
+void Session::send_video_focus(u64 mode, bool unsolicited)
 {
 	pb::Writer w;
-	w.u(1, 1).b(2, false);                               // VIDEO_FOCUS_PROJECTED, solicited
+	w.u(1, mode).b(2, unsolicited);                      // VideoFocusMode: 1 projected, 2 native
 	send_msg(kChVideo, aap::kEncrypted, kVideoFocusNotification, w.buf);
+}
+
+void Session::request_idr()
+{
+	if (phase_ != Phase::Running || !(stats_.open_channels & (1u << kChVideo)))
+		return;
+	log_msg("aa: asking for an IDR: video focus native, then projected");
+	send_video_focus(2, true);
+	send_video_focus(1, true);
+}
+
+void Session::ack_video()
+{
+	if (host_unacked_ == 0)
+		return;
+	host_unacked_--;
+	ack_media(kChVideo);
 }
 
 void Session::ack_media(u8 ch)
@@ -568,8 +585,10 @@ void Session::on_media(u8 ch, u16 id, const u8 *p, usize n)
 		pb::get_u(p, n, 1, v);
 		pb::get_u(p, n, 2, idx);
 		media_session_[ch] = (i32)v;
-		if (ch == kChVideo)
+		if (ch == kChVideo) {
 			stats_.video_session = (i32)v;
+			host_unacked_ = 0;   // a new session: the old frames' acks are not wanted
+		}
 		log_msg("aa: %s START session %d config %u", channel_name(ch), (int)(i32)v, (unsigned)idx);
 		return;
 	case kMediaStop:
@@ -600,6 +619,10 @@ void Session::on_media(u8 ch, u16 id, const u8 *p, usize n)
 			}
 			stats_.video_bytes += n;
 			host_.video(p, n, ts, config);
+			if (!config && cfg_.video_ack_by_host) {
+				host_unacked_++;
+				return;
+			}
 			if (!config && cfg_.video_fps > 0) {
 				video_frame_in(ts);
 				return;

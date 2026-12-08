@@ -33,16 +33,16 @@ const char *push_name(Push p)
 	return "?";
 }
 
-std::string check_decodable(const h264::Sps &s, unsigned fps)
+std::string check_decodable(const h264::Sps &s, unsigned fps, unsigned max_w, unsigned max_level)
 {
 	if (s.profile != 66)
 		return "profile " + std::to_string(s.profile) + ", not Baseline (66)";
-	if (s.level > 30)
+	if (s.level > max_level)
 		return "level " + std::to_string(s.level / 10) + "." + std::to_string(s.level % 10) +
-		       ", above 3.0";
-	if (s.width > 720 || s.height > 576)
+		       ", above " + std::to_string(max_level / 10) + "." + std::to_string(max_level % 10);
+	if (s.width > max_w || s.height > 576)
 		return std::to_string(s.width) + "x" + std::to_string(s.height) +
-		       ": io-media takes at most 720x576";
+		       ": io-media takes at most " + std::to_string(max_w) + "x576";
 	if (!s.frame_mbs_only)
 		return "interlaced (field) coding";
 	if (fps == 0 || fps > 30)

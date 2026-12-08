@@ -415,6 +415,13 @@ void test_bits()
 	h264::Sps big = s;
 	big.width = 800;
 	CHECK(!live::check_decodable(big, 25).empty());
+	// the unit set for 800 (native800.h): 800 wide, Level 3.1, 30 fps
+	CHECK_OK(live::check_decodable(big, 30, 800, 31));
+	big.level = 31;
+	CHECK(!live::check_decodable(big, 30).empty());
+	CHECK_OK(live::check_decodable(big, 30, 800, 31));
+	big.width = 816;
+	CHECK(!live::check_decodable(big, 30, 800, 31).empty());
 	big = s;
 	big.profile = 77;
 	CHECK(!live::check_decodable(big, 25).empty());
