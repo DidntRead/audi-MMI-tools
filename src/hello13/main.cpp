@@ -88,7 +88,7 @@ extern "C" {
 }
 #include "quit.h"
 
-#include "hw.h"
+#include "v800_hw.h"
 #include "hw_stream.h"
 #include "csmp4.h"
 #include "h264.h"

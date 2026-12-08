@@ -1,5 +1,6 @@
 /*
- * hw.h - hello13's hardware access, all through the unit's own PCI server
+ * v800_hw.h - hardware access for the 800-wide video path (hello13,
+ * android_auto), all through the unit's own PCI server
  * and mmap_device_memory (as NvElfLoader does), nothing written to flash.
  *
  *  Gpu    the NV17/18's BAR0, the media port (PME) registers at
@@ -23,10 +24,10 @@
  *  as_*   another process's memory through /proc/<pid>/as (devg-NVMiniRM's
  *         capture records) and its list of mappings.
  */
-#ifndef HELLO13_HW_H
-#define HELLO13_HW_H
+#ifndef COMMON_V800_HW_H
+#define COMMON_V800_HW_H
 
-#include "pure.h"
+#include "v800_pure.h"
 #include "types.h"
 
 #include <atomic>

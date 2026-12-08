@@ -17,6 +17,8 @@ SBCPARSE := $(call commonxx,sbc)
 CAMERA   := $(call dir_src,common/camera)
 VIDEO    := $(call dir_src,common/video) $(CAMERA) $(IOM)
 BUTTONS  := $(call dir_src,common/buttons) src/common/mono_cond.h
+# the 800-wide video path's hardware access (needs PROC)
+V800     := $(call dir_src,common/v800)
 
 build/gen/font_big.h:   FONT := Uni2-TerminusBold32x16
 build/gen/font_mid.h:   FONT := Uni2-TerminusBold24x12

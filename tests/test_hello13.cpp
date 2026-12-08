@@ -1,7 +1,7 @@
-// test_hello13.cpp - hello13's pure parts (src/hello13/pure.h): the PCI
-// driver's device info, the DSP image's records and cinit tables, register
-// notes, RAM ranges from pidin, the page search, io-media's width words and
-// devg-NVMiniRM's capture records.
+// test_hello13.cpp - the 800-wide video path's pure parts (src/hello13/pure.h,
+// src/common/v800/v800_pure.h): the PCI driver's device info, the DSP image's
+// records and cinit tables, register notes, RAM ranges from pidin, the page
+// search, io-media's width words and devg-NVMiniRM's capture records.
 #include "types.h"
 #include "check.h"
 #include "pure.h"

@@ -1,11 +1,11 @@
-// hw.cpp - see hw.h.
+// v800_hw.cpp - see v800_hw.h.
 extern "C" {
 #include "log.h"
 #include "proc.h"
 }
 #include "types.h"
 
-#include "hw.h"
+#include "v800_hw.h"
 
 #include <cerrno>
 #include <csignal>
@@ -442,7 +442,7 @@ std::string IomPage::find(int iom_pid)
 		return std::string("mem_offset64: ") + std::strerror(e);
 
 	std::vector<pure::Range> ram;
-	std::string asinfo = std::string("/tmp/hello13_asinfo.txt");
+	std::string asinfo = std::string("/tmp/v800_asinfo.txt");
 	if (proc_shell(asinfo.c_str(), 5, "pidin syspage=asinfo") >= 0) {
 		if (FILE *f = std::fopen(asinfo.c_str(), "r")) {
 			std::string text;
