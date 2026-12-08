@@ -471,4 +471,40 @@ std::vector<std::string> reg_diff(const u32 *a1, const u32 *a2, const u32 *b1, c
 	return out;
 }
 
+std::string video_status_str(const u8 *p)
+{
+	auto le = [p](int o, int n) {
+		u32 v = 0;
+		for (int i = n - 1; i >= 0; i--)
+			v = v << 8 | p[o + i];
+		return v;
+	};
+	char b[80];
+	std::snprintf(b, sizeof(b), "%ux%u, aspect %u/%u", (unsigned)le(0, 4), (unsigned)le(4, 4),
+	              (unsigned)le(8, 2), (unsigned)le(10, 2));
+	return b;
+}
+
+std::string words_str(const u8 *p, usize n)
+{
+	std::string out;
+	for (usize i = 0; i + 4 <= n; i += 4) {
+		char b[12];
+		std::snprintf(b, sizeof(b), "%s%08x", i ? " " : "",
+		              (unsigned)(p[i] | p[i + 1] << 8 | p[i + 2] << 16 | (u32)p[i + 3] << 24));
+		out += b;
+	}
+	return out;
+}
+
+std::string rect_str(bool automatic, const i32 *src, const i32 *dst)
+{
+	if (automatic)
+		return "auto";
+	char b[96];
+	std::snprintf(b, sizeof(b), "src %d,%d-%d,%d -> dst %d,%d-%d,%d", (int)src[0], (int)src[1],
+	              (int)src[2], (int)src[3], (int)dst[0], (int)dst[1], (int)dst[2], (int)dst[3]);
+	return b;
+}
+
 } // namespace pure

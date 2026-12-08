@@ -272,6 +272,16 @@ std::vector<std::string> reg_diff(const u32 *a1, const u32 *a2, const u32 *b1, c
 constexpr u32 kNtscHsync = 0x58;
 constexpr u32 hsync_word(u32 start, u32 stop) { return start | (stop << 16); }
 
+// ---- io-media's video rectangles (zoom) ----
+//
+// GETVIDEOSTATUS's 12 bytes (common/iom.h): u32 width, u32 height, u16
+// aspect num, u16 den: "800x480, aspect 166/100".
+std::string video_status_str(const u8 *p);
+// n bytes as little-endian words, "00000320 000001e0 ..." (n / 4 words).
+std::string words_str(const u8 *p, usize n);
+// "auto" or "src 0,0-720,480 -> dst 0,0-800,480" for the log.
+std::string rect_str(bool automatic, const i32 *src, const i32 *dst);
+
 } // namespace pure
 
 #endif

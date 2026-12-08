@@ -126,6 +126,21 @@ std::string Player::set_speed(int speed)
 	return rc == EOK ? "" : fail("set speed", rc);
 }
 
+int Player::video_status(u8 out[12])
+{
+	return g_ == nullptr ? ENODEV : iom_video_status(&g_->g, out);
+}
+
+int Player::video_info(u8 out[68])
+{
+	return g_ == nullptr ? ENODEV : iom_video_info(&g_->g, out);
+}
+
+int Player::set_video_props(const struct iom_video_props &p)
+{
+	return g_ == nullptr ? ENODEV : iom_set_video_props(&g_->g, &p);
+}
+
 void Player::remember(u32 type, i64 a, i64 b)
 {
 	PlayEvent &e = events_[events_n_++ % kEventHistory];

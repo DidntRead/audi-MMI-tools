@@ -8,18 +8,19 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 
 | Test | What | Question |
 |---|---|---|
-| `ovl` | the 720 ruler clip at 30 fps; then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip. 4 s into each: four BAR0 pages read twice, 200 ms apart (the overlay PVIDEO 0x8000, the media port 0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000), and the words that are stable within each signal but differ between them logged. Then three more 800 runs, each after a kick, with the NTSC table's h-sync moved from 816..856 to 800..856, 832..856 and 816..840. Then all back, and 720 again | which register makes the panel drop the 800 signal's left ~12 columns and show a black band at the right? Does the loss follow the DSP's h-sync? |
+| `zoom` | io-media's own picture rectangle (docs/hw-vid-research.md §3.6), set through the trackplayer graph's `SETVIDEOPROPERTIES` devctl. The 720 ruler clip at 30 fps: io-media's video status, then every 6 s a 2× zoom (src 180,120–540,360), the whole capture to the whole output (0,0–720,480 both), a quarter-size output (dst 0,0–360,240), auto. Then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip for 56 s: status under auto, then every 8 s the whole capture to the whole output, the same with dst on an 800 grid, devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns squeezed into the capture) with the whole-capture rectangle, auto, `SIZE_IN` back. Then all back, and 720 again | does the devctl move the picture at all? Is the 800 signal's lost left edge and black band io-media's automatic fit, and does a custom rectangle show the whole 800 picture? |
 
-This runs by default (about 3 minutes). It is answered too (see
-[State](#state)); no hello13 test is planned. Every change is in RAM, put back
-at the end of its stream and on every exit path, and a reboot undoes it
-in any case. The BAR0 pages are only read.
+This runs by default (about 3.5 minutes). Every change is in RAM or in
+io-media's renderer, put back at the end of its stream and on every exit
+path (auto again, through a graph made for it if the stream is gone), and a
+reboot undoes it in any case.
 
 Answered (see [State](#state)); the code stays as evidence, and each runs
 only when named (`hello13 <sd> cap800`) or with `all`:
 
 | Test | What | Question |
 |---|---|---|
+| `ovl` | the 720 ruler clip at 30 fps; then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip. 4 s into each: four BAR0 pages read twice, 200 ms apart (the overlay PVIDEO 0x8000, the media port 0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000), and the words that are stable within each signal but differ between them logged. Then three more 800 runs, each after a kick, with the NTSC table's h-sync moved from 816..856 to 800..856, 832..856 and 816..840. Then all back, and 720 again | which register makes the panel drop the 800 signal's left ~12 columns and show a black band at the right? Does the loss follow the DSP's h-sync? |
 | `dump720` | the 720 ruler clip (`c13r_h264_480.h264`) at 30 fps, nothing patched. The capture records step through 720 in / 720 out (as io-media set them), 800 / 720 at 7 s, 768 / 768 at 14 s, back at 21 s. 4 s into each step: the media port and the DSP's register blocks (EMIFA, PERCFG, VP0, VP1, VP2) and the capture buffers read from the GPU's memory. After the stream: DSP memory searched for the video-port frame descriptors, their Y planes read | what a capture buffer holds for today's 720 signal, sample for sample; what the port writes past the 720 picture; where the DSP's frames are |
 | `dump800` | io-media's size check and the DSP set for 800 as in `full800`, plus the NTSC table's default value black → magenta; the 800 ruler clip through the same steps, buffers and frames; then all back and 720 again | which samples does the 800 signal carry, and where is the panel's missing left edge lost? |
 | `port720` | the 720×480 stream at 30 fps; 9 s in, devg-NVMiniRM's capture records get input width 800 (output stays 720), 15 s later 720 again | does the media port take 800 samples a line? |
@@ -136,6 +137,14 @@ pixels of a line are written):
 A DSP Y plane is 8-bit luma, its pitch × 480 (or 576):
 `ffmpeg -f rawvideo -pix_fmt gray -s 800x480 -i dspframe_....y out.png`.
 
+| `zoom` line | Meaning |
+|---|---|
+| `zoom zoom800 2.5 s status: status 800x480, aspect 166/100; info ...` | io-media's video status (width, height, the aspect class it picked) and the 68 GETVIDEOINFO bytes as words, under auto |
+| `RESULT zoom zoom800 8.0 s whole: src 0,0-720,480 -> dst 0,0-720,480: set` | the custom rectangle went in (an errno instead: the graph refused it) |
+| `zoom zoom800 after whole: ...` | the status 1.5 s after the change |
+| `RESULT zoom ... SIZE_IN width 800: set` | the capture takes all 800 columns (as `port800`) |
+| `RESULT zoom restore ...: auto` | io-media's automatic fit is back (its renderer serves the HMI's video too) |
+
 | `ovl` line | Meaning |
 |---|---|
 | `RESULT ovl 720 -> 800: N word(s) differ (PVIDEO a, PME b, PCRTC c, PRAMDAC d), L live` | how many registers the 800 signal changes, per page |
@@ -183,7 +192,9 @@ The older line tables (port720 / port800):
 
 ## State
 
-All tests are answered. What they found [confirmed on the car; details in
+`zoom`: built, not yet run on the car.
+
+What the answered tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
 
 - `ovl`: the DSP's h-sync is not the knob. With it at 816..856, 800..856,

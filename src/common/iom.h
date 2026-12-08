@@ -22,6 +22,18 @@
  *            u64 value}                                     sub_8041780
  *   events   _IO_READ with xtype _IO_XFLAG_BLOCK (0x8000);
  *            here _IO_XFLAG_NONBLOCK (0x4000), EAGAIN = none sub_8042CE0
+ * The video devctls are from io-media-nvidia's own dcmd table (0x08284560:
+ * code, name, handler; the length must match the code), handled by the
+ * trackplayer graph's video ops (0x0827eee0):
+ *   GETVIDEOSTATUS     0x400C0FA1 -> {u32 width, u32 height, u16 aspect
+ *                      num, u16 den}: 235/100, 16/9, 166/100, 4/3 or w/h
+ *                      (0x08069dc0); refused unless the graph plays
+ *   SETVIDEOPROPERTIES 0x80340FA2 {u32 flags, s32 src x1 y1 x2 y2, s32 dst
+ *                      x1 y1 x2 y2, 4 words kept}: flags bit 0 = auto
+ *                      scale; otherwise the renderer's custom zoom rect,
+ *                      coordinates on a 720x480 grid (0x0806a09c ->
+ *                      0x081163c0)
+ *   GETVIDEOINFO       0x40440FA3 -> 68 bytes (0x0806a3e8), not decoded
  * Closing the fd destroys the graph. devctl returns EOK or an errno
  * value; so do these.
  */
@@ -69,6 +81,17 @@ int  iom_attach_input(struct iom *g, u64 track, const char *url);
 int  iom_detach_input(struct iom *g);
 int  iom_play(struct iom *g);
 int  iom_error_info(struct iom *g, struct iom_err *e);
+
+struct iom_video_props {
+	u32 flags;              /* bit 0: auto scale (the rects are ignored) */
+	i32 src[4];             /* x1, y1, x2, y2 */
+	i32 dst[4];
+	u32 spare[4];
+};
+
+int  iom_video_status(struct iom *g, u8 out[12]);
+int  iom_video_info(struct iom *g, u8 out[68]);
+int  iom_set_video_props(struct iom *g, const struct iom_video_props *p);
 
 /* Events waiting, without blocking: bytes read, 0 if none, -1 (errno). */
 int  iom_read_events(struct iom *g, void *buf, int len);

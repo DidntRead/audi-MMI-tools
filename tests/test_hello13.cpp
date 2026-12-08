@@ -511,6 +511,21 @@ void test_reg_diff()
 
 } // namespace
 
+void test_video_strs()
+{
+	u8 st[12] = {};
+	put32(st, 800);
+	put32(st + 4, 480);
+	st[8] = 166;
+	st[10] = 100;
+	CHECK(pure::video_status_str(st) == "800x480, aspect 166/100");
+	CHECK(pure::words_str(st, 8) == "00000320 000001e0");
+	CHECK(pure::words_str(st, 3).empty());
+	const i32 src[4] = {0, 0, 720, 480}, dst[4] = {0, 0, 800, 480};
+	CHECK(pure::rect_str(true, src, dst) == "auto");
+	CHECK(pure::rect_str(false, src, dst) == "src 0,0-720,480 -> dst 0,0-800,480");
+}
+
 int main()
 {
 	test_pci_info();
@@ -529,5 +544,6 @@ int main()
 	test_frame_descs();
 	test_lines();
 	test_reg_diff();
+	test_video_strs();
 	CHECK_DONE();
 }

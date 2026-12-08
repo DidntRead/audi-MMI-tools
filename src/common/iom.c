@@ -25,6 +25,11 @@
 #define DCMD_DETACH_INPUT 0x00000F02
 #define DCMD_PLAY         0x00000F06
 #define DCMD_ERROR_INFO   0x40100F11
+#define DCMD_VIDEO_STATUS 0x400C0FA1
+#define DCMD_VIDEO_PROPS  0x80340FA2
+#define DCMD_VIDEO_INFO   0x40440FA3
+
+_Static_assert(sizeof(struct iom_video_props) == 0x34, "SETVIDEOPROPERTIES is 52 bytes");
 
 static char root[96] = "/dev/io-media";
 
@@ -120,6 +125,25 @@ int iom_error_info(struct iom *g, struct iom_err *e)
 {
 	memset(e, 0, sizeof(*e));
 	return devctl(g->fd, DCMD_ERROR_INFO, e, sizeof(*e), NULL);
+}
+
+int iom_video_status(struct iom *g, u8 out[12])
+{
+	memset(out, 0, 12);
+	return devctl(g->fd, DCMD_VIDEO_STATUS, out, 12, NULL);
+}
+
+int iom_video_info(struct iom *g, u8 out[68])
+{
+	memset(out, 0, 68);
+	return devctl(g->fd, DCMD_VIDEO_INFO, out, 68, NULL);
+}
+
+int iom_set_video_props(struct iom *g, const struct iom_video_props *p)
+{
+	struct iom_video_props c = *p;
+
+	return devctl(g->fd, DCMD_VIDEO_PROPS, &c, sizeof(c), NULL);
 }
 
 int iom_read_events(struct iom *g, void *buf, int len)

@@ -50,8 +50,9 @@ dumps of io-media-nvidia, layermanagerV2 and dev-videoctrl are in
 **Not with the unit's own software. With patches in RAM the DSP decodes
 and sends an 800×480 picture at 30 fps, and the GPU's media port captures
 all 800 columns, but the panel shows the 800 signal without its left ~12
-columns and with a black band at the right. The stage that drops them is
-not found (§3.2).**
+columns and with a black band at the right. The most likely cause is
+io-media's own fit of the video into the layer, which a client can
+replace (§3.6); not yet tried on the car.**
 
 | Path | 800×480 @ 30 | Blocker |
 |---|---|---|
@@ -175,14 +176,14 @@ while the patched image is loaded [inferred].
      change between two reads 200 ms apart, and with the h-sync at
      832..856 0x458 reads its 720 value while the picture stays cropped.
      After the test the four pages equal the first 720 read word for word.
-   - **The video is probably not shown through these pages** [inferred].
-     The PVIDEO page holds stable values that are no real settings
-     (`BASE0` 0xdfff7d40, words like 0x07ff077e, repeating junk-like
-     blocks), none of them a capture buffer address, and the head-1
-     flat-panel timing words 0x680800–0x680838 read 0. Candidates: head 2
-     (PCRTC2 0x602000, PRAMDAC2 0x682000), or a copy of the capture into
-     another surface by io-media / devg-NVMiniRM (PGRAPH), which the layer
-     then shows.
+   - **The video is not shown through the overlay at all** [confirmed in
+     the binaries, §3.6]. The PVIDEO page holds stable values that are no
+     real settings (`BASE0` 0xdfff7d40, words like 0x07ff077e), none of
+     them a capture buffer address; devg-NVMiniRM has no overlay code. The
+     layers are composited in software, and io-media itself renders the
+     capture into the video layer, with its own source crop and black
+     bars (§3.6). That is the likely cause of the 800 signal's lost edge
+     [inferred]; hello13 `zoom` tests it (built, not yet run on the car).
    - **Fixing it gains little through today's buffers** [inferred from
      the numbers above]: the capture line holds 768 samples 1:1 (1536
      bytes), so the most detail is 768 columns (800 squeezed into 720
@@ -359,6 +360,50 @@ surfaces [confirmed in the binary]. A PAL stream (25 fps) between two
 NTSC ones did not change the media port either [confirmed, hello13
 `cap800`], so for the unit this path is a dead end.
 
+### 3.6 How the capture reaches the panel
+
+[confirmed in the binaries unless marked]
+
+- **Layers are emulated.** `etc/system/config/nv.conf` says
+  `dispidx=3,numlayers=8,videobind=6`: eight layers on a GPU whose one
+  overlay is not used. devg-nv.so (io-display's driver) hands every
+  `gf_layer_*` call to libned's layer emulator (`nedlEmulatorSpawn`,
+  `nedlCompositeMapping` with a source and a destination rectangle,
+  `nedlLayerBufferSet`), a thread that blits each layer's buffer into the
+  scan-out. layermanagerV2 binds VCAP 0 to the video layer with source and
+  destination 800×480 (rear-camera.md §5).
+- **io-media is the video server.** The gf VCAP calls (`nedvVideoSelect`
+  with a crop rectangle and size, `nedvVideoLayerAcquire`, enable /
+  disable) are IPC messages to io-media's render manager
+  (`RenderManagerIPC`: `CaptureUnitAcquire`, `VideoSelect`,
+  `LayerAcquire`, …). io-media has its own NEDL code: it connects to the
+  layer emulator, takes the video layer's buffers ("Layer connected,
+  hClient = %X, hMemory", "Buffer %d Offset = %X, Pitch = %d, Width"), and
+  its `NEDLDisplayThread` (in the renderer at 0x08179840, the one the unit
+  runs, §3.5) renders the capture surfaces into them through an "NVMA
+  Mixer" (deinterlace mode `NMSDK_DEINTERLACE_MODE` WEAVE / BOB / TOP).
+- **The renderer fits the video itself.** 0x08186f80 takes the video's
+  and the output's aspect ratios, a source and a destination rectangle,
+  and returns them adjusted: a centred source crop (x += (w − w′) / 2,
+  w −= 2 · that) and a narrower destination, the uncovered part filled
+  by `RenderBlackBar` (0x081873a4 / 0x081873a8). Its constants include
+  16:9 (1.778) and 8/9 (0.889, the 720×480 grid at 4:3). An 800-wide
+  stream gets a different aspect than a 720 one, so a different crop
+  [inferred: the left loss and the right band of the 800 signal, while
+  the capture buffers hold every column, §3.2].
+- **A client can replace the fit.** The trackplayer graph's devctl
+  `SETVIDEOPROPERTIES` (0x80340FA2, 52 bytes: flags, source x1 y1 x2 y2,
+  destination x1 y1 x2 y2, four more words) reaches `set_video_properties`
+  (0x0806a09c) and the render manager's `SetCustomVideoZoomRect`
+  (0x081163c0). Flags bit 0 = auto (the renderer's own fit); otherwise
+  the rectangles are used, on a 720×480 grid (720×576 for PAL) that the
+  render manager scales to the real capture. `GETVIDEOSTATUS`
+  (0x400C0FA1) returns width, height and the aspect class (2.35, 16:9,
+  1.66, 4:3 or w/h, 0x08069dc0); `GETVIDEOINFO` (0x40440FA3) 68 bytes.
+  The codes are in io-media's dcmd table at 0x08284560, next to the
+  ones `common/iom.c` already uses. The renderer is one for every graph,
+  so a custom rectangle must be set back to auto afterwards [inferred].
+
 ---
 
 ## 4. Without patches: 720×480 anamorphic at 30 fps
@@ -427,7 +472,12 @@ receiver's catch-up logic already handles the latter.
    squeezed into 720 or 1:1 up to 768 (§3.2).
 4. Done: the DSP's h-sync and the PVIDEO / PCRTC / PRAMDAC pages are not
    where the 800 signal loses its edges (§3.2).
-5. Parked. If the 800 path is taken up again, in this order:
+5. **hello13 `zoom`** (built, not yet run on the car): io-media's
+   automatic fit against a custom rectangle on the 800 signal, with the
+   capture at 720 and with `SIZE_IN` 800 (§3.6). If the whole capture to
+   the whole output shows the whole 800 picture, the edge problem is
+   solved without a patch.
+6. If `zoom` doesn't explain it:
    - **Where the shown picture is** (read only, one run): search the GPU's
      memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines
      while it plays at 720 and at 800. A second copy of the picture means

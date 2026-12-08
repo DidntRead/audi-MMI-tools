@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+struct iom_video_props;   // common/iom.h
+
 struct PlayStats {
 	unsigned playing_ms = 0;       // first STATUS state 4 (playing), after play()
 	unsigned first_time_ms = 0;    // first TIME event
@@ -44,6 +46,11 @@ public:
 	// Play speed, 1000 = normal (open() sets 1000). Any time, playing or not.
 	// "" or what failed.
 	std::string set_speed(int speed);
+	// io-media's video devctls (common/iom.h): EOK, an errno value, or
+	// ENODEV with no graph.
+	int video_status(u8 out[12]);
+	int video_info(u8 out[68]);
+	int set_video_props(const struct iom_video_props &p);
 	// Read and log the events waiting. on_time(ms since play, position ms)
 	// for every TIME event.
 	void poll(const std::function<void(unsigned, i64)> &on_time);

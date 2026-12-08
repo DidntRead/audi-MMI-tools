@@ -4,7 +4,23 @@
 // sample, in the DSP's frames and in the GPU's capture buffers, yet the
 // panel shows it without its left ~12 columns and with a black band at the
 // right; a 720 signal through the same capture shows whole. The test run by
-// default looks at the stage after the capture:
+// default asks io-media itself: its renderer fits every video into the
+// output with an automatic source crop and black bars (0x08186f80, with
+// RenderBlackBar), worked out on a 720x480 grid, so an 800-wide stream gets
+// a different rectangle than a 720 one. The trackplayer graph takes a
+// custom rectangle instead (SETVIDEOPROPERTIES, common/iom.h):
+//
+//   zoom     the 720 ruler clip: io-media's video status, then a 2x zoom
+//            (proves the devctl acts), the whole capture to the whole
+//            output, a quarter-size output, auto again. Then the DSP and
+//            io-media set for 800 (as full800) and the 800 ruler clip:
+//            status under auto, the whole capture to the whole output on
+//            the 720 and the 800 grid, then devg-NVMiniRM's SIZE_IN 800
+//            (all 800 columns squeezed into the capture, as port800) with
+//            the whole-capture rectangle, auto again, SIZE_IN back. Then
+//            all back, and 720 again.
+//
+// Answered, kept as evidence, run only when named (or with "all"):
 //
 //   ovl      the 720 ruler clip, then the DSP and io-media set for 800 (as
 //            full800) and the 800 ruler clip. 4 s into each: four BAR0
@@ -15,9 +31,7 @@
 //            instead of 816..856), a 25 fps kick and the 800 clip each
 //            time: does the missing left edge follow the sync? Then all
 //            back, and 720 again (its registers compared with the first).
-//
-// Answered, kept as evidence, run only when named (or with "all"):
-//
+//            Neither the sync nor these pages explain the crop.
 //   dump720 the 720 ruler clip through capture sizes 720, 800->720, 768
 //           1:1; the media port, the DSP's register blocks, the capture
 //           buffers (GPU BAR1) and the DSP's own frames read back
@@ -63,10 +77,11 @@
 // planes dspframe_*.y with their index files, devg-NVMiniRM's mappings,
 // pidin output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: ovl)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: zoom)
 #include "types.h"
 
 extern "C" {
+#include "iom.h"
 #include "lmgr.h"
 #include "log.h"
 #include "proc.h"
@@ -107,7 +122,7 @@ constexpr const char *kClip720 = "c13_h264_480.h264";
 constexpr const char *kClip800 = "c13_h264_800.h264";
 constexpr const char *kClipR720 = "c13r_h264_480.h264";   // the ruler clips
 constexpr const char *kClipR800 = "c13r_h264_800.h264";
-constexpr const char *kDefaultTests = "ovl";
+constexpr const char *kDefaultTests = "zoom";
 constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
@@ -132,6 +147,13 @@ struct Test {
 };
 
 const Test kTests[] = {
+	{"zoom", "the media service's own picture rectangle (about 3.5 min)",
+	 "The 720 ruler video: the picture changes every 6 s (2x zoom, normal, quarter size, "
+	 "normal). Then the media service and the video processor set for 800 wide (in RAM only, "
+	 "put back afterwards) and the 800 ruler video for about a minute: the picture changes "
+	 "every 8 s. Each time say out loud: GREEN stripe and the \"0\" at the LEFT? RED stripe at "
+	 "the right? A black band anywhere? If the video or radio stays broken afterwards, restart "
+	 "the MMI (MENU + main knob + top-right key)."},
 	{"ovl", "the overlay's registers, 720 vs 800, and the sync (about 3 min)",
 	 "The 720 ruler video, then the media service and the video processor set for 800 wide (in "
 	 "RAM only, put back afterwards) and the 800 ruler video four times, each with the video "
@@ -942,6 +964,67 @@ private:
 	std::thread thread_;
 };
 
+// The stream play_live is running (its graph takes the video devctls).
+HwStream *live_hw = nullptr;
+// A custom rectangle was sent: io-media's renderer keeps it for the HMI's
+// own video too, so auto goes back before we leave.
+bool zoom_custom = false;
+
+// io-media's video status and info, one line each, tagged.
+void zoom_log(const char *tag)
+{
+	if (live_hw == nullptr)
+		return;
+	u8 st[12], info[68];
+	int rc = live_hw->player().video_status(st);
+	int rc2 = live_hw->player().video_info(info);
+	log_msg("zoom %s: status %s; info %s", tag,
+	        rc == EOK ? pure::video_status_str(st).c_str() : std::strerror(rc),
+	        rc2 == EOK ? pure::words_str(info, sizeof(info)).c_str() : std::strerror(rc2));
+}
+
+// SETVIDEOPROPERTIES on the running graph; automatic = io-media's own fit.
+bool zoom_set(const char *tag, bool automatic, const i32 *src, const i32 *dst)
+{
+	if (live_hw == nullptr)
+		return false;
+	iom_video_props p = {};
+	p.flags = automatic ? 1 : 0;
+	if (!automatic) {
+		std::memcpy(p.src, src, sizeof(p.src));
+		std::memcpy(p.dst, dst, sizeof(p.dst));
+		zoom_custom = true;
+	}
+	int rc = live_hw->player().set_video_props(p);
+	if (automatic && rc == EOK)
+		zoom_custom = false;
+	log_msg("RESULT zoom %s: %s: %s", tag, pure::rect_str(automatic, p.src, p.dst).c_str(),
+	        rc == EOK ? "set" : std::strerror(rc));
+	return rc == EOK;
+}
+
+// Auto again, through the running graph or a graph made for it.
+void zoom_restore()
+{
+	if (!zoom_custom)
+		return;
+	if (live_hw != nullptr && zoom_set("restore", true, nullptr, nullptr))
+		return;
+	struct iom g;
+	char name[48];
+	std::snprintf(name, sizeof(name), "hello13_zr_%d", (int)getpid());
+	int rc = iom_create(&g, name);
+	if (rc == EOK) {
+		iom_video_props p = {};
+		p.flags = 1;
+		rc = iom_set_video_props(&g, &p);
+		iom_close(&g);
+	}
+	if (rc == EOK)
+		zoom_custom = false;
+	log_msg("RESULT zoom restore (own graph): %s", rc == EOK ? "auto" : std::strerror(rc));
+}
+
 // One live stream: watch_ms on screen, the registers sampled at sample_ms.
 // tick(ms since play) runs on every turn of the loop once the graph plays.
 bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_ms, unsigned sample_ms,
@@ -969,6 +1052,7 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 		summary.push_back(std::string(name) + ": " + err);
 		return !quit::stopping();
 	}
+	live_hw = &hw;
 	Feeder feeder(hw, clip, fps);
 	feeder.start();
 	Lags lags;
@@ -1011,6 +1095,8 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 	}
 	feeder.stop();
 	hw.poll(on_time);
+	zoom_restore();   // io-media's renderer is one for every graph
+	live_hw = nullptr;
 	hw.stop();
 	const PlayStats &ps = hw.player().stats();
 	log_msg("RESULT %s: fps=%u time_events=%u pos_ms=%lld errors=%u%s%s pushed=%u refused=%u "
@@ -1207,6 +1293,7 @@ void undo_hsync();
 
 void undo_all()
 {
+	zoom_restore();
 	rm_revert();
 	undo_hsync();   // before the plan: its h-sync word must hold 816..856 again
 	undo_dsp();
@@ -2041,6 +2128,156 @@ bool run_ovl()
 	       });
 }
 
+// ---- zoom: io-media's own source / destination rectangle ----
+
+struct ZoomStep {
+	unsigned at_ms;         // since play
+	const char *tag;
+	enum Kind { Log, Auto, Rect, SizeOn, SizeOff } kind;
+	i32 src[4], dst[4];
+};
+
+// One 30 fps stream through the steps; the status is logged 1.5 s after
+// each. SIZE_IN is held once a second while on.
+bool zoom_stream(const Clip &clip, const char *name, const std::vector<ZoomStep> &steps, unsigned watch_ms)
+{
+	usize next = 0;
+	unsigned logged_for = UINT_MAX, last_hold = 0;
+	auto tick = [&](unsigned t) {
+		if (next < steps.size() && t >= steps[next].at_ms) {
+			const ZoomStep &s = steps[next];
+			char tag[64];
+			std::snprintf(tag, sizeof(tag), "%s %.1f s %s", name, t / 1000.0, s.tag);
+			switch (s.kind) {
+			case ZoomStep::Log:
+				zoom_log(tag);
+				break;
+			case ZoomStep::Auto:
+				zoom_set(tag, true, nullptr, nullptr);
+				break;
+			case ZoomStep::Rect:
+				zoom_set(tag, false, s.src, s.dst);
+				break;
+			case ZoomStep::SizeOn: {
+				std::string err = rm_on();
+				log_msg("RESULT zoom %s: SIZE_IN width 800: %s", tag, err.empty() ? "set" : err.c_str());
+				last_hold = t;
+				break;
+			}
+			case ZoomStep::SizeOff: {
+				std::string err = rm_revert();
+				log_msg("RESULT zoom %s: SIZE_IN back: %s", tag, err.empty() ? "720" : err.c_str());
+				break;
+			}
+			}
+			logged_for = (unsigned)next;
+			next++;
+		}
+		if (logged_for != UINT_MAX && t >= steps[logged_for].at_ms + 1500) {
+			char tag[64];
+			std::snprintf(tag, sizeof(tag), "%s after %s", name, steps[logged_for].tag);
+			if (steps[logged_for].kind != ZoomStep::Log)
+				zoom_log(tag);
+			logged_for = UINT_MAX;
+		}
+		if (rm.active && t - last_hold >= 1000) {
+			last_hold = t;
+			rm_hold();
+		}
+	};
+	bool go = play_live(clip, name, 30, watch_ms, watch_ms + 60000, tick);
+	rm_revert();
+	return go;
+}
+
+bool run_zoom()
+{
+	if (!gpu.is_open())
+		gpu.open();
+	std::string err = load_clip(clip720);
+	if (err.empty())
+		err = load_clip(clipr720);
+	if (err.empty())
+		err = load_clip(clipr800);
+	if (err.empty())
+		err = ensure_dsp();
+	std::vector<pure::WordPatch> plan;
+	if (err.empty())
+		err = dsp_plan(plan);
+	if (err.empty())
+		err = ensure_page(size_page);
+	if (!err.empty()) {
+		log_msg("FAIL zoom: %s", err.c_str());
+		summary.push_back("zoom: " + err);
+		return !quit::stopping();
+	}
+	using K = ZoomStep::Kind;
+	const std::vector<ZoomStep> s720 = {
+		{2500, "status", K::Log, {}, {}},
+		{6000, "2x zoom", K::Rect, {180, 120, 540, 360}, {0, 0, 720, 480}},
+		{12000, "whole", K::Rect, {0, 0, 720, 480}, {0, 0, 720, 480}},
+		{18000, "quarter", K::Rect, {0, 0, 720, 480}, {0, 0, 360, 240}},
+		{24000, "auto", K::Auto, {}, {}},
+	};
+	bool go = label("1 of 4: 720 ruler video", "The 720x480 ruler video for 30 s. Every 6 s the "
+	                                           "picture changes: 2x zoom, normal, a quarter of the "
+	                                           "screen, normal. Say what you see each time.") &&
+	          zoom_stream(clipr720, "zoom720", s720, 30000);
+	if (!go)
+		return false;
+	err = size_page.set(800);
+	if (err.empty())
+		go = label("2 of 4: switching", "A few seconds of the 720 video at 25 frames a second so the "
+		                                "media service restarts its capture. Nothing to do.") &&
+		     kick("kick25");
+	if (go && err.empty()) {
+		for (const pure::WordPatch &p : plan)
+			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
+		unsigned held = 0;
+		dsp_applied = plan;
+		dsp_active = true;
+		err = dsp.paged_write(nvts_pid, plan, false, &held);
+		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
+		if (!err.empty() && err.find(" holds ") != std::string::npos)
+			dsp_active = false;
+	}
+	if (!err.empty()) {
+		log_msg("FAIL zoom: %s", err.c_str());
+		summary.push_back("zoom: " + err);
+		go = false;
+	}
+	// The capture holds source columns 0..719 until SIZE_IN 800 squeezes all
+	// 800 into it.
+	const std::vector<ZoomStep> s800 = {
+		{2500, "status", K::Log, {}, {}},
+		{8000, "whole", K::Rect, {0, 0, 720, 480}, {0, 0, 720, 480}},
+		{16000, "dst 800", K::Rect, {0, 0, 720, 480}, {0, 0, 800, 480}},
+		{24000, "whole again", K::Rect, {0, 0, 720, 480}, {0, 0, 720, 480}},
+		{25000, "capture 800", K::SizeOn, {}, {}},
+		{32000, "dst 800", K::Rect, {0, 0, 720, 480}, {0, 0, 800, 480}},
+		{40000, "auto", K::Auto, {}, {}},
+		{48000, "capture back", K::SizeOff, {}, {}},
+	};
+	go = go && label("3 of 4: 800x480 ruler video",
+	                 "The 800x480 ruler video for 56 s. First as io-media shows it (left edge "
+	                 "missing?), then every 8 s a change. At each: GREEN stripe and \"0\" at the "
+	                 "left? RED stripe at the right? Black band? Squeezed?") &&
+	     zoom_stream(clipr800, "zoom800", s800, 56000);
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	return label("4 of 4: all back", "Everything set back; the normal video after a short 25 fps "
+	                                  "one. Green stripe at the left, normal size?") &&
+	       kick("back25") && play_live(clipr720, "after720", 30, 10000, 60000, [](unsigned t) {
+		       static bool done = false;
+		       if (!done && t >= 3000) {
+			       done = true;
+			       zoom_log("after720");
+		       }
+	       });
+}
+
 bool run_test(int n, int total, const Test &t)
 {
 	char title[120];
@@ -2050,6 +2287,8 @@ bool run_test(int n, int total, const Test &t)
 	if (sleep_quit(kLabelMs))
 		return false;
 	ui::hide();
+	if (std::strcmp(t.name, "zoom") == 0)
+		return run_zoom();
 	if (std::strcmp(t.name, "ovl") == 0)
 		return run_ovl();
 	if (std::strcmp(t.name, "dump720") == 0)
@@ -2087,7 +2326,7 @@ void release_hw()
 {
 	hw::resume_nvts();
 	if (!dsp_active && !hs_active && !size_page.active() && !cap_page.active() && !cap_obj.active &&
-	    !rm.active)
+	    !rm.active && !zoom_custom)
 		return;
 	undo_all();
 	if (dsp_active || hs_active || size_page.active() || cap_page.active() || cap_obj.active || rm.active)
