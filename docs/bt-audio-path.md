@@ -193,16 +193,27 @@ What that takes, and costs:
 - While we serve the path, the real stack's stream is not read. Detaching
   gives the path back to PSSBSSProcess for the next open. Nothing is
   killed or replaced, and nothing is written to the stack.
-- hello12 step `W` does this with a looped test clip (built, not yet run
-  on the car).
+- It works [confirmed: hello12 `W`, filmed with sound]. io-media is the
+  only process that opens the stand-in or sends it devctls; it reads the
+  SBC in 512-byte reads at real time, and asks the two devctls about once
+  a second while it plays. It opens the stand-in only when the HMI starts
+  Bluetooth audio, so taking over a stream already playing needs a switch
+  to another source and back. While the stand-in serves, the HMI shows
+  the phone's track as stopped.
+- Giving the path back is clean [confirmed: hello12 `W`, slog, the
+  film]. After the detach the MME can't play ("Could not find fid to
+  play") and the phone's AVRCP state goes to PAUSED while the HMI still
+  shows the track playing, silent. The next play (the steering-wheel
+  play / pause key, 0x21) brings the phone's music back. No MMI restart
+  is needed.
 
 ## 6. Open questions
 
-- What the two devctls return while a phone streams (hello12 `w` / `W`
-  with music playing). With no phone streaming: connected 0, state 1,
-  codec 1 (SBC), rate 0 [confirmed: hello12 `w`].
-- Does the MME's graph take our stand-in, and does anything besides
-  io-media open or devctl `/dev/wms/player1` (hello12 `W`)?
+- The rate code the real stack reports while the phone plays: connected
+  1, state 1, codec 1 (SBC), **rate 2**, last word 2 [confirmed: hello12
+  `w`]; with no phone streaming connected 0, rate 0. io-media's code
+  names only 0 (44100) and 1 (48000). The stand-in's rate 0 plays
+  correctly.
 - What sets graph flag `0x40` (whether a direct `wms:` input is safe)?
 - The read framing on `/dev/wms/player1`: whole SBC frames, or with a
   header? The DSP's SBC demuxer syncs on the frame header, so plain

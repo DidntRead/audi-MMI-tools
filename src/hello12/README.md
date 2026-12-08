@@ -58,9 +58,12 @@ first 30 reads (size, offset, wait), every devctl code (answered by
 
 All four steps work [confirmed: hello12.log, a video with sound]:
 
-- `w`: `/dev/wms` holds `headphone1` and `player1`. On `player1`,
-  `0x4004051e` answers 0 (no phone streaming) and `0x40100520` answers
-  state 1, codec 1 (SBC), rate 0 (44100 Hz).
+- `w`: `/dev/wms` holds `headphone1` and `player1`. On `player1`, with no
+  phone streaming, `0x4004051e` answers 0 and `0x40100520` answers state
+  1, codec 1 (SBC), rate 0 (44100 Hz). With the phone playing music:
+  connected 1, state 1, codec 1 (SBC), rate 2, last word 2. io-media's
+  code names only rate 0 (44100) and 1 (48000), so what 2 means is not
+  known.
 - `f`, `s`, `S`: io-media plays all three on `mixer:DSPOUT_TDM1_20_SAD`:
   `FINISHED`, 31 `TIME` events, first after ~140 ms, ~20.1–20.3 s for a
   19,998 ms clip. On the video the pings and both rising tones are heard
@@ -89,7 +92,17 @@ the radio and back (then within 0.5 s, and 62.3 s of SBC read in 62 s,
 held reads up to 20 ms) [confirmed]. While the stand-in serves, the HMI
 shows the phone's track as stopped.
 
-After the stand-in goes, the HMI shows the phone's track playing again
-(the play time moves), but the car stays silent for at least 20 s
-[confirmed, the film]. Whether switching Media to another source and back
-brings the music back is not yet seen.
+Only io-media opened the stand-in or sent it devctls [confirmed: the pids
+in hello12.log]. While it read, it asked `0x4004051e` and `0x40100520`
+about once a second.
+
+After the stand-in goes, the phone's music comes back once playback is
+resumed; the MMI needs no restart [confirmed: slog, the film]. Right
+after the detach the MME logs "Could not find fid to play" and the phone's
+AVRCP state goes to PAUSED, while the HMI still shows the track playing,
+silent. The steering-wheel key 0x21 is play / pause and sends the phone a
+pause or play command each press; after the next play the HMI's track
+clock runs and the music is heard.
+
+hello12 is answered. `W` shows that a stand-in at `/dev/wms/player1` can
+feed the HMI's Bluetooth player and give the path back cleanly.

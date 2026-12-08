@@ -30,7 +30,7 @@ next update (§4.1).
 3. **Live screen**: Latitude, Longitude, Height, Speed, Heading, Fix,
    satellites, HDOP, Time, Date, antenna. Latitude and Longitude are shown
    in every unit that gives a possible angle (1e-7°, 1e-6°, milliarcseconds,
-   2^31 = 180°), because the unit is not known yet. The screen is hidden
+   2^31 = 180°); the unit is 1e-6° (docs/vehicle-data.md §4.1). The screen is hidden
    while the rear camera is up.
 4. **Knob click** (either way): `MARK n` in the log with every node's value.
    Use it at moments that you can find on a map later: tunnel in, tunnel out,
@@ -53,10 +53,18 @@ The answers:
 | Question | Where |
 |---|---|
 | Are the nodes there and readable? | `inventory:` lines, `sample: … first value` |
-| The record layouts, the angle unit | `first value` lines, `gps.txt` against the known places |
+| The speed and heading units | `gps.txt` against the drive |
 | How often each value updates | `== summary`: changes per second |
 | What happens with no reception (tunnel) | `window` lines and `gps.txt` between the marks |
 
 ## State
 
-Built and host-tested (`tests/test_hello14.cpp`). Not yet run on the car.
+Parked [confirmed on the car]: all 23 GPS nodes read without blocking
+(no `STUCK`), `debug/` gives the same bytes as hex text. The record
+layouts and units are in [docs/vehicle-data.md §4.1](../../docs/vehicle-data.md):
+latitude and longitude in 1e-6°, height in dm, UTC time, DOPs in tenths,
+10-byte satellite records. Every node is rewritten once a second
+(`LowLevel` twice).
+
+Still open, needs a drive: the units of `Speed`, `Heading` and the
+velocity nodes, and the nodes with no reception (tunnel).

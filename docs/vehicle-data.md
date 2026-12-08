@@ -200,7 +200,11 @@ parked. Whether they need the ignition on or a moving car is [unknown].
   `CIDNode::read` (0x080963c8) returns the node's current value from the
   read offset. With a flag set in the open control block it renders the
   bytes as hex text instead ("0123456789ABCDEF", 3 characters per byte)
-  [confirmed]. That the `debug/` trees are the hex ones is [inferred].
+  [confirmed]. The `debug/` trees are the hex ones: a 12-byte node reads
+  as 36 characters there [confirmed: hello14]. Each node is a regular
+  file (mode 0100555) whose size is its record length [confirmed:
+  hello14]; `/dev/ndr/name/sensor` holds `Version`, `GPS`, `Temperature`,
+  `ReverseGear`, `Accelerometer`, `WheelCounter` and `Gyro`.
 
 The vehicle nodes in `hfs.cfg`, and the ch5 tags that fill them
 (`CProcessCh5_hfs::interpretBuffer`, 0x0806071c) [confirmed]:
@@ -245,17 +249,42 @@ Device opened"), converts the data to its 0x1b0-byte NormGpsData and
 `Heading`, `Speed`, `Time`, `Date`, `Fix`, `HDOP`/`PDOP`/`VDOP`,
 `AntennaState`, `SignalQuality`, `SatellitesUsed`/`Visible`,
 `Horizontal`/`VerticalPositionError`, `AllGps`, `SatelliteInfo`,
-`North`/`East`/`VerticalSpeed`, `LowLevel`. `Latitude`, `Longitude` and
-`Height` are 12-byte records: time u32, status u8, three bytes, value i32
-(NormGpsData +0x30/+0x34/+0x38) [inferred: the writers at 0x0805d260,
-0x0805d2d4, 0x0805d348]. The angle unit is not known. ndr's own height
-check prints the height as value / 10, so the height may be in dm
-[inferred]. This is the raw receiver position. NavCore's map-matched,
+`North`/`East`/`VerticalSpeed`, `LowLevel`.
+
+**The GPS records** [confirmed: hello14, parked, the position checked
+against the parking place, the DOPs against each other]. Every record
+starts with a 6-byte header: a u32 timestamp in ms (ndr's clock) and a u16
+status (0 with a fix). Then:
+
+| Node | Bytes | Value after the header |
+|---|---|---|
+| `Latitude`, `Longitude` | 12 | 2 bytes padding, s32 in **1e-6°** |
+| `Height` | 12 | 2 bytes padding, s32 in dm (2163 = 216.3 m) |
+| `Speed` | 12 | 6 bytes, 0 while parked; unit not known |
+| `Heading` | 8 | u16, 0 while parked; unit not known |
+| `Time` | 12 | hour, minute, second as u8, **UTC**; 3 bytes padding |
+| `Date` | 12 | u16 year, u8 month, u8 day; 2 bytes padding |
+| `Fix` | 8 | u16, 3 = 3D |
+| `HDOP`, `PDOP`, `VDOP` | 8 | u16 in tenths (1.5, 2.7, 2.2: PDOP² = HDOP² + VDOP²) |
+| `AntennaState`, `SignalQuality` | 8 | u16 (1 and 4 with a fix) |
+| `SatellitesUsed`, `SatellitesVisible` | 8 | u16 (7 and 12) |
+| `Horizontal`/`VerticalPositionError` | 8 | u16 (2 and 2; unit not known) |
+| `North`/`East`/`VerticalSpeed` | 8 | u16, 0 while parked |
+| `AllGps` | 56 | u8 antenna, u8 quality, latitude, longitude, height (s32 each), 8 bytes (heading and speed, 0 while parked), date (u16 + 2 × u8), time (3 × u8), u8 fix, HDOP, PDOP, VDOP, used, visible, horizontal and vertical error (u16 each), then zeros |
+| `SatelliteInfo` | 168 | up to 16 records of 10 bytes: u16 flags, u8 PRN, u8 SNR (dB), u16 elevation (°), u16 azimuth (°), s16 residual; 0x0d = used in the fix, 0x0c = tracked, 0x04 = visible only. The used ones add up to `SatellitesUsed`, all of them to `SatellitesVisible` |
+| `LowLevel` | 50 | not decoded |
+
+ndr rewrites every node once a second (`LowLevel` twice), with a new
+timestamp even when the values stay the same. Non-blocking reads from
+offset 0 never block (no read took over 3 s). How the speed, heading and
+velocity nodes are scaled, and what the nodes hold without reception, is
+still open (§7).
+
+This is the raw receiver position. NavCore's map-matched,
 dead-reckoned position is not in these nodes: it leaves through
 MMI3GNavigation's DSI service `SPHydraGoogle`
 (`CSPHydraGoogleServer::onMatchedCarPositionUpdate`), which the Google
 Earth app `gemmi_final` reads as a native DSI client [inferred: strings].
-hello14 reads the nodes.
 
 ## 5. BAP and car functions: ch3 and ch4
 
@@ -419,8 +448,9 @@ protocol work and B adds speed, steering and gear.
 
 ## 7. Open questions
 
-- The `/dev/ndr/name/…` tree with `read()` (§4.1): what `debug/` prints,
-  the GPS records' layouts and units, and their update rate (hello14).
+- The GPS nodes while driving (§4.1, hello14): the units of `Speed`,
+  `Heading` and the `North`/`East`/`VerticalSpeed` nodes, and what the
+  nodes hold with no reception (a tunnel).
 - Which tags appear with the ignition on, the engine running, while
   driving, reversing and steering. Units and scaling of STR_ANGLE,
   SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.

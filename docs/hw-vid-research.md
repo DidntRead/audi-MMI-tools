@@ -48,14 +48,15 @@ dumps of io-media-nvidia, layermanagerV2 and dev-videoctrl are in
 ## 1. Verdict
 
 **Not with the unit's own software. With patches in RAM the DSP decodes
-and sends an 800×480 picture at 30 fps, but the GPU's media port still
-captures 720 samples a line. Whether it can capture 800 is the one open
-question.**
+and sends an 800×480 picture at 30 fps, and the GPU's media port captures
+all 800 columns, but the panel shows the 800 signal without its left ~12
+columns and with a black band at the right. The stage that drops them is
+not found (§3.2).**
 
 | Path | 800×480 @ 30 | Blocker |
 |---|---|---|
 | DSP H.264 through stock io-media | **No** [confirmed] | io-media refuses width > 720; the DSP decoder and its video signal are 720 wide; an SPS cropped to 720 stays black |
-| DSP H.264 with the DSP and io-media patched in RAM | **Maybe** | The DSP decodes 800×480 at 30 fps and the picture shows, but only ~720 of its columns [confirmed]: the media port captures 720 samples a line, set by io-media through devg-NVMiniRM (§3.2, §3.4) |
+| DSP H.264 with the DSP and io-media patched in RAM | **Maybe, little gain** | The DSP decodes 800×480 at 30 fps and the capture buffers hold all 800 columns, but the panel loses the left ~12 and shows a ~45-sample black band at the right [confirmed]. Today's buffers hold at most 768 samples a line 1:1 (§3.2) |
 | Software H.264 on the SH4 + GL / 2D draw | **No** [confirmed] | Decode keeps up (~38 fps), getting pixels on screen doesn't (~5 fps; GL upload froze the unit) |
 | GPU "Partial Decode" (VCAP 1) | **No** [confirmed for file playback] | Nothing ever showed on VCAP 1; probably the GPU's MPEG-2 helper, never driven directly |
 | **720×480 anamorphic at 30 fps** | **Closest without patches** [inferred, untested] | 720 columns stretched ×1.11 to 800; all 480 lines kept |
@@ -160,13 +161,33 @@ while the patched image is loaded [inferred].
      [confirmed, filmed against the buffers]. The media port's registers
      are the same for both signals apart from buffer addresses and
      counters [confirmed, `dump720` / `dump800` register dumps]. So the
-     display side (overlay or panel timing) reacts to the DSP's 800 line
-     timing. The 800 patch moves the h-sync from 736..800 to 816..856
-     (64 → 40 samples wide) and the h-blank start from 720 to 800; the
-     h-blank stop (856), where the picture starts, stays [inferred: the
-     loss follows the sync]. hello13 `ovl` reads the overlay (PVIDEO),
-     CRTC and RAMDAC registers for both signals and moves the h-sync
-     (built, not yet run on the car).
+     stage after the capture reacts to the DSP's 800 signal.
+   - **The DSP's h-sync is not the cause** [confirmed, hello13 `ovl`,
+     filmed]. The 800 patch moves the h-sync from 736..800 to 816..856;
+     with it at 800..856, 832..856 and 816..840 the panel shows the same
+     loss at the left and the same black band at the right, and the 720
+     signal afterwards is whole again.
+   - **No register on the four GPU pages read explains it** [confirmed,
+     hello13 `ovl`]. Between the 720 and the 800 signal, nothing differs
+     in PVIDEO (BAR0 + 0x8000), PCRTC (0x600000) or PRAMDAC (0x680000).
+     In the media port only 0x200458 / 0x20045c / 0x200460 differ
+     (0x0f110011 → 0x0e000000 for 0x458), and those are status words: they
+     change between two reads 200 ms apart, and with the h-sync at
+     832..856 0x458 reads its 720 value while the picture stays cropped.
+     After the test the four pages equal the first 720 read word for word.
+   - **The video is probably not shown through these pages** [inferred].
+     The PVIDEO page holds stable values that are no real settings
+     (`BASE0` 0xdfff7d40, words like 0x07ff077e, repeating junk-like
+     blocks), none of them a capture buffer address, and the head-1
+     flat-panel timing words 0x680800–0x680838 read 0. Candidates: head 2
+     (PCRTC2 0x602000, PRAMDAC2 0x682000), or a copy of the capture into
+     another surface by io-media / devg-NVMiniRM (PGRAPH), which the layer
+     then shows.
+   - **Fixing it gains little through today's buffers** [inferred from
+     the numbers above]: the capture line holds 768 samples 1:1 (1536
+     bytes), so the most detail is 768 columns (800 squeezed into 720
+     gives 720, the same as the anamorphic stream of §4). True 800 needs
+     bigger capture buffers too (next point).
    - A pixel-for-pixel 800 also needs `SIZE_OUT` 800, capture buffers
      1600 bytes a line (today 1536, pitch 0xc00 for two interleaved
      fields) and an 800-wide layer source.
@@ -404,10 +425,27 @@ receiver's catch-up logic already handles the latter.
    800×480 at 30 fps through the patched DSP (§3.2, §3.4).
 3. Done: the 800 signal reaches the capture buffers sample for sample,
    squeezed into 720 or 1:1 up to 768 (§3.2).
-4. **hello13 `ovl`** (src/hello13/README.md): which display-side register
-   drops the 800 signal's left edge. Fixing it gives the whole 800 picture
-   through today's 720-wide buffers (800 → 720 → 800 resampled).
-5. Then: `SIZE_OUT` 800 with 1600-byte capture buffers and an 800-wide
-   layer source, for pixel for pixel; and the patches applied only while
-   our stream runs (the HMI's own 720 video would skew under the patched
-   DSP).
+4. Done: the DSP's h-sync and the PVIDEO / PCRTC / PRAMDAC pages are not
+   where the 800 signal loses its edges (§3.2).
+5. Parked. If the 800 path is taken up again, in this order:
+   - **Where the shown picture is** (read only, one run): search the GPU's
+     memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines
+     while it plays at 720 and at 800. A second copy of the picture means
+     a copy stage, and its first column says where the 12 columns go; no
+     copy means the layer shows the capture buffer itself, with a source
+     offset somewhere.
+   - In the same run, read only: devg-NVMiniRM's and io-media's private
+     writable memory at 720 and at 800, diffed (the way the capture
+     records were found, §3.4); and the GPU pages not yet read: PMC
+     (0x000000, which engines are on), head 2 (0x602000, and 0x682000 with
+     its flat-panel words at +0x800), PGRAPH (0x400000).
+   - Static RE: io-media's `CNvmRenderManagerIpc` layer calls
+     (`LayerAcquire`, "NEDL: Enabling Capture") into devg-NVMiniRM: which
+     object shows a capture on a layer, and which method sets its source
+     position and size; who reads the media port's status words
+     0x200458–0x200460.
+   - Then `SIZE_OUT` 800 with capture buffers of 1600 bytes a line
+     (io-media allocates them: a further patch) and an 800-wide layer
+     source, for pixel for pixel; and the patches applied only while our
+     stream runs (the HMI's own 720 video would skew under the patched
+     DSP).

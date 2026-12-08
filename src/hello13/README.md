@@ -10,7 +10,8 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 |---|---|---|
 | `ovl` | the 720 ruler clip at 30 fps; then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip. 4 s into each: four BAR0 pages read twice, 200 ms apart (the overlay PVIDEO 0x8000, the media port 0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000), and the words that are stable within each signal but differ between them logged. Then three more 800 runs, each after a kick, with the NTSC table's h-sync moved from 816..856 to 800..856, 832..856 and 816..840. Then all back, and 720 again | which register makes the panel drop the 800 signal's left ~12 columns and show a black band at the right? Does the loss follow the DSP's h-sync? |
 
-This runs by default (about 3 minutes). Every change is in RAM, put back
+This runs by default (about 3 minutes). It is answered too (see
+[State](#state)); no hello13 test is planned. Every change is in RAM, put back
 at the end of its stream and on every exit path, and a reboot undoes it
 in any case. The BAR0 pages are only read.
 
@@ -182,11 +183,19 @@ The older line tables (port720 / port800):
 
 ## State
 
-`ovl`: built, not yet run on the car.
-
-What the answered tests found [confirmed on the car; details in
+All tests are answered. What they found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
 
+- `ovl`: the DSP's h-sync is not the knob. With it at 816..856, 800..856,
+  832..856 and 816..840 the panel shows the same loss at the left and the
+  same black band at the right (filmed); the 720 signal afterwards is
+  whole. PVIDEO, PCRTC and PRAMDAC are the same word for word at 720 and
+  800; only the media port's status words 0x200458–0x200460 differ, and
+  they change within 200 ms. The PVIDEO page holds no capture buffer
+  address and the head-1 flat-panel timing reads 0: the picture likely
+  reaches the panel some other way. The 25 fps kick after the DSP's 800
+  patch shows striped garbage (a 720 clip on an 800 pitch), as expected.
+  Everything back afterwards (the pages equal the first 720 read).
 - `dump720` / `dump800`: the patched DSP's frames are 800 wide with all
   800 columns, and the 800 signal reaches the capture buffers sample for
   sample: column 0 (the green stripe) at sample 0, the luma ramp exact at
