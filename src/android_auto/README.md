@@ -8,12 +8,13 @@ with the unit's video path set for 800 in RAM
 Before the video, and after it, the MMI shows a status page.
 
 - **Run:** `android_auto <sd_path> [audio=0|1] [video=800|off]
-  [rect=auto|whole|wide] [sizein=0|1] [frame_kb=N] [fps=N]` — runs until the
+  [rect=full|inset|auto|whole] [sizein=0|1] [frame_kb=N] [fps=N]` — runs until the
   SD card is pulled or SIGTERM/INT/HUP.
   - `video=off`: the video is counted and dropped, nothing is patched.
-  - `rect=`: io-media's picture rectangle at the start (default `whole`);
+  - `rect=`: io-media's picture rectangle at the start (default `full`);
     the main knob, turned while the video runs, goes to the next one
-    (auto → whole → wide).
+    (full → inset → auto → whole). Destinations in
+    [native800.h](../common/v800/native800.h).
   - `sizein=0`: the capture stays at 720 samples a line (default 800).
   - `frame_kb=N`: every frame padded to N KB, bigger ones dropped
     (default 160).
@@ -47,7 +48,11 @@ Before the video, and after it, the MMI shows a status page.
   it is being made are kept and go in first (Android Auto's first IDR
   follows its codec config at once). 2 s after the graph plays, the
   capture records take 800 samples a line (`SIZE_IN`, held once a second);
-  io-media's picture rectangle is set. A frame is acked only when the
+  io-media's picture rectangle is set. While the rear camera is up the
+  stream goes on behind it, with `SIZE_IN` back at 720 and io-media's fit
+  at auto for the camera; 1 s after it the picture is taken back
+  (`camera::Takeover`), then 800 and the rectangle again. The switch
+  videos wait for the camera to go. A frame is acked only when the
   stream is at most 100 ms ahead of its clock. When a frame had to be
   dropped, the phone is asked for an IDR (video focus native, then
   projected).
@@ -66,19 +71,29 @@ Before the video, and after it, the MMI shows a status page.
 ## Results
 
 **Works**
-- Connects on the car (Redmi Note 8 Pro): all 7 channels open, TLS in ~370 ms,
-  800×480 Baseline L3.1 at ~30 fps (plays on a PC).
-- CPU: app 15–26 %.
+- Connects on the car (Redmi Note 8 Pro): all 7 channels open, TLS in ~300–370 ms.
+- Android Auto's 800×480 on screen (native 800) at ~30 fps, lag median
+  ~345 ms (MMI side). CPU: app 30–40 %, the unit ~80 %.
+- The IDR request: the phone sends an IDR 0.7–1.0 s after it.
+- 160 KB frames at 30 fps: io-media 0–1 frames behind, two catch-ups in
+  4 min. Every start has one (io-media starts reading late).
 
 **Built, not yet on the car**
-- The video on screen (native 800). Open: the picture's edges (hello13
-  `zoom`), whether the phone answers the IDR request, whether io-media keeps
-  up with 160 KB frames at 30 fps.
+- `rect=full` (destination 0,0–889,480). With `whole` the picture was squeezed
+  to ~80 % of the panel's width, black on the right.
+- The rear camera while the video runs: `SIZE_IN` 720 and auto fit for the
+  camera, the picture taken back after it. Before this, the camera showed a
+  garbage band on the right (the app wrote 800 back while it was up) and the
+  picture never came back after it.
+- The end-of-run switch video: it never played before (the loop stopped on
+  the quit flag at once). Nothing at the end of a run has been logged on the
+  car yet; the card pull ends the log.
 
 **Doesn't work / open**
 - Stock, without the 800 setup, the DM642 shows nothing from an 800-wide coded picture.
 - Ack pacing at a fixed 25 fps makes the phone queue frames (4–7 fps, growing lag).
-- The rear camera is not handled while the video runs.
+- Once, the rear camera stopped working at the end of a run
+  (docs/rear-camera.md §9); why is open.
 - The first ~20 s are slow (phone side).
 - Maps needs the phone's own GPS (no location sensor offered).
 - Touch / knob input and audio output not done.

@@ -76,7 +76,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
 | Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Works on the car: Android Auto switches to its dark theme. |
-| Video | **800 native built**, not yet on the car | Stock, 800 wide is blocked: an SPS crop to 720 stays black (section 4.1). The car app plays Android Auto's 800x480 as it comes with the unit's video path set for 800 in RAM (section 4.1, "Native 800"). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
+| Video | **800 native works** on the car; picture width and rear camera fixes built | Stock, 800 wide is blocked: an SPS crop to 720 stays black (section 4.1). The car app plays Android Auto's 800x480 as it comes, at ~30 fps, with the unit's video path set for 800 in RAM (section 4.1, "Native 800"). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
 
 ### 4.1 Video
@@ -136,7 +136,7 @@ size (720x480), and the decoder, created for at most 720 wide, meets a
 reach the screen through io-media. The options left:
 
 - **Native 800** (below): the unit's video path set for 800 in RAM.
-  Built, not yet on the car.
+  Works on the car.
 - **Phone relay** (section 4.3): the phone decodes Android Auto and sends
   the MMI a 720-wide stream. Built.
 - **DSP driven directly** (phone-mirroring §4): bypasses io-media's check, but the
@@ -151,8 +151,8 @@ reach the screen through io-media. The options left:
 - **Not usable:** the GPU's VCAP 1 "Partial Decode" is suspected MPEG-2 only
   [repo].
 
-**Native 800: the car app plays Android Auto's own stream** (built, not
-yet on the car). With the DSP and io-media patched in RAM, the DM642
+**Native 800: the car app plays Android Auto's own stream** (works on
+the car). With the DSP and io-media patched in RAM, the DM642
 decodes 800x480 Baseline at 30 fps and all 800 columns reach the capture
 (hw-vid-research.md §3.2). The car app ([src/android_auto](../src/android_auto/README.md),
 `common/v800`) sets the unit up for 800 when it starts and puts everything
@@ -170,15 +170,38 @@ Android Auto's stream needs on top of the phone app's:
   the phone sends the next one only after the ack (`max_unacked` 1).
 - **Asking for an IDR**, when a frame had to be dropped (too big, io-media
   fell behind, a new stream): video focus native, then projected again,
-  both unsolicited (`Session::request_idr()`) [unverified: does the phone
-  answer with an IDR?]. The log says how long after the request each IDR
-  came.
+  both unsolicited (`Session::request_idr()`). The phone answers with a
+  video STOP, START and codec config, and the IDR comes 0.7–1.0 s after the
+  request [repo: on the car, 5 requests, 5 IDRs].
 - **Frame size.** Frames average ~5 KB, but an IDR of a busy screen was
   157 KB [repo]: every frame is padded to 160 KB (`frame_kb=`), ~4.9 MB/s
   for io-media at 30 fps. 128 KB at 25 fps (3.3 MB/s) keeps up, 256 KB
-  (6.7 MB/s) falls behind (phone-mirroring §7.13); 4.9 MB/s [unverified].
-- The edges of the 800 picture: hw-vid-research.md §3.2 and §3.6; the main
-  knob cycles io-media's picture rectangle while the video runs.
+  (6.7 MB/s) falls behind (phone-mirroring §7.13). 160 KB at 30 fps mostly
+  keeps up: io-media 0–1 frames behind, with two catch-ups in 4 min (6–8
+  frames refused each, an IDR asked for) [repo: on the car].
+- **The picture's width.** With the whole capture (source 0,0–720,480) to
+  destination 0,0–720,480, the picture filled the panel's height but only
+  ~80 % of its width, black on the right, round icons ~0.82 as wide as tall
+  [repo: photos on the car]. That is io-media's scale of 720 / 800 on the
+  destination (hw-vid-research.md §3.6). The app now starts with destination
+  0,0–889,480 (`full`), the panel's width; the main knob cycles `full`,
+  `inset` (12,0–889,480, past the panel's hidden left columns), `auto` and
+  `whole` [estimate: from the scale, not yet on the car].
+- **The rear camera** shares the capture (rear-camera.md §9). While it is up,
+  the app leaves `SIZE_IN` at the camera's 720 and io-media's fit at auto;
+  1 s after it, the picture is taken back as audi_stream_receiver does
+  (rear-camera.md §9.1), then 800 and the rectangle again. A switch video
+  (start and end of the app) waits for the camera to go: it changes the TV
+  standard, which restarts the shared capture. Built, not yet on the car;
+  without it the camera showed a garbage band on the right (rear-camera.md §9).
+- **On the car** [repo: two runs, 4 min and 1 min, Redmi Note 8 Pro]:
+  - 800x480 Baseline L3.1 at ~30 fps on screen; lag median ~345 ms
+    (MMI side), CPU: app 30–40 %, the unit ~80 %.
+  - The start always costs one catch-up: io-media starts reading ~1 s after
+    the first frames, so ~35–40 frames are refused and an IDR is asked for;
+    the first 10 s have a lag max of ~2.4 s.
+  - When little changes on screen, the phone sends only 11–24 frames a
+    second; the gap fill keeps the stream at 30.
 
 ### 4.3 Phone relay: the phone app's Android Auto mode
 

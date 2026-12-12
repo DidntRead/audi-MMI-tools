@@ -243,7 +243,7 @@ existing `usbd_setup_vendor` path (§5).
 | Talking to the DSP driver directly (`/dev/nvdsprm0`, `/dev/nvminirm0`, `NVshm-*`) | Reverse engineering a private NVIDIA protocol with no symbols; only worth it to cut io-media's ~0.5 s lag |
 | Software H.264 on the SH4 | Decoding keeps up: 800×480 Baseline at ~38 fps decode only, ~25 ms per P frame, ~54 ms per IDR (h264bsd) **[confirmed]**. Getting the picture on screen doesn't: CPU writes into the VFB and `gf_draw_blit2` from a RAM surface show it at ~5 fps (~155 ms of ~200 ms per picture in the draw) **[confirmed]**; `gf_draw_image` (BGRA, RGB565, planar I420) returns 0 and draws nothing **[confirmed]**; the first GL texture upload after those tests froze the whole unit (gpu-results.md §6). The test and the decoder were removed from the repo. H.264 through the DSP costs ~10% CPU |
 | scrcpy over adb (the MMI as adb host) | Needs USB debugging always on, and its video still needs the DSP path |
-| Android Auto receiver on the MMI | Works up to the video, which is 800 wide and can't be shown (android-auto.md §4.1); the phone relay (§1) replaces it |
+| Android Auto receiver on the MMI | Stock, the 800-wide video can't be shown; with the unit set for 800 in RAM it plays at ~30 fps (android-auto.md §4.1). The phone relay (§1) needs no patches |
 
 ---
 

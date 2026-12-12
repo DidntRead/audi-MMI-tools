@@ -472,9 +472,23 @@ hello9, live streaming) uses input 1. These HMI facts matter
   camera's show replaces the app's displayables; at the end of the session the
   HMI shows its own list, and VCAP 0 is left disabled on input 0 (§4.3). An app
   has to retake the screen itself (§9.1).
+- **The camera shares the capture records too.** With the unit set for 800
+  (hw-vid-research.md §3.4), devg-NVMiniRM's capture records hold
+  `SIZE_IN` 800. When the HMI takes VCAP 0 for the camera, they are back at
+  720 within ~0.7 s [confirmed: two camera sessions under android_auto].
+  An app that writes 800 back while the camera is up feeds the camera's
+  720-sample line through the 800 setting: the camera showed a garbage band
+  on the right [confirmed: seen; the cause inferred from the log, which has
+  the app writing 800 back ~0.7 s after the HMI took VCAP 0]. A later camera
+  session showed nothing at all; that log ends ~1 s after the camera's BAP
+  session started, with no exit line, so whether the app had ended there
+  is not known [unverified].
 - **Rules for apps.**
   - Don't touch `/dev/videoctrl` VP0 at all: it is camera-only in
     practice.
+  - While the camera is up, leave the capture records and io-media's
+    picture rectangle as the HMI sets them, and play no video that changes
+    the TV standard (io-media restarts the capture the camera uses).
   - Before switching VP1 or showing anything, make sure the camera is not
     active (§9.1).
   - On exit, **restore VP1 source 0** as well as ENABLE 0. Our teardown
@@ -589,6 +603,9 @@ scopes (`project_presctrl_onoff_COnOffPresCtrl_*`).
 - Display power state 6 = `POWERSTATE_ON_REARVIEW`? Popup values 6, 8, 9
   and 10.
 - Whether the camera B input (ADV7180 AIN3) is wired on this car.
+- Why the camera showed nothing after the garbage band (§9): android_auto's
+  `SIZE_IN` writes, its end-of-run revert during a camera session, or the
+  unit.
 
 ---
 

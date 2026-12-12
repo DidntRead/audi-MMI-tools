@@ -410,7 +410,9 @@ NTSC ones did not change the media port either [confirmed, hello13
   measured against the panel's lit area, ±2 %]:
   - The devctl works. The 2× zoom (source 180,120–540,360) and the quarter
     size (destination 0,0–360,240) show exactly as asked; auto brings the
-    fit back. `GETVIDEOSTATUS` gives 720×480 aspect 4/3 and 800×480 aspect
+    fit back. Android Auto's 800 stream under destination 0..720 showed the
+    same scale: ~80 % of the panel's width, round icons ~0.82 as wide as
+    tall [confirmed: photos, android_auto]. `GETVIDEOSTATUS` gives 720×480 aspect 4/3 and 800×480 aspect
     166/100.
   - **The destination is scaled by 720 / the stream's width.** For the 720
     clip, destination 0..720 covers 720 panel columns from the left edge
@@ -481,10 +483,10 @@ receiver's catch-up logic already handles the latter.
 - **Anything above 720×576** (720p, 1080p): the decoder is sized for SD
   and nothing on the chain scales down. A bigger source must be scaled
   before it reaches the MMI.
-- **Android Auto straight to the MMI** (`src/android_auto`): AA's
-  smallest video is 800×480, so it is blocked by the same 720 limit
-  (android-auto.md §4.1); with §3 done, it would become possible
-  without the phone relay.
+- **Android Auto straight to the MMI on stock software**
+  (`src/android_auto`): AA's smallest video is 800×480, so it is blocked
+  by the same 720 limit. With the RAM patches of §3 it plays on the car
+  (android-auto.md §4.1).
 
 ---
 
@@ -503,9 +505,11 @@ receiver's catch-up logic already handles the latter.
    the panel's left edge (§3.6). Next: `SIZE_IN` 800 with destination
    ~12,0–889,480, the whole 800 picture on screen (the 720-sample capture
    still limits the detail to ~720 columns).
-   **android_auto** plays Android Auto's own 800x480 this way (built, not
-   yet on the car): patches, `SIZE_IN` 800 and a picture rectangle the
-   main knob cycles (android-auto.md §4.1, "Native 800").
+   **android_auto** plays Android Auto's own 800x480 this way on the car
+   (patches, `SIZE_IN` 800, ~30 fps). With destination 0..720 its picture
+   covered ~80 % of the panel's width, as the scale predicts (§3.6); it now
+   starts with 0,0–889,480, and the main knob cycles the others
+   (android-auto.md §4.1, "Native 800").
 6. If `zoom` doesn't explain it:
    - **Where the shown picture is** (read only, one run): search the GPU's
      memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines
