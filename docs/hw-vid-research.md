@@ -53,13 +53,14 @@ width at 800 every column reaches the screen, squeezed into a 720-sample
 capture line. Two losses are left, both in how io-media places the
 picture (§3.6): the panel hides the first ~10 columns of the video layer,
 and io-media's fit of an 800-wide stream covers only ~720 panel columns,
-black to the right. A custom picture rectangle (destination from ~12 to
-~889) should fix both; not yet tried on the car.**
+black to the right. A custom picture rectangle, destination
+12,0–889,480, fixes both: all 800 columns across the panel (squeezed
+~1.4 %), both edge stripes on screen [confirmed].**
 
 | Path | 800×480 @ 30 | Blocker |
 |---|---|---|
 | DSP H.264 through stock io-media | **No** [confirmed] | io-media refuses width > 720; the DSP decoder and its video signal are 720 wide; an SPS cropped to 720 stays black |
-| DSP H.264 with the DSP and io-media patched in RAM | **Maybe, little gain** | The DSP decodes 800×480 at 30 fps; with `SIZE_IN` 800 all 800 columns reach the screen [confirmed], squeezed into 720 samples. io-media's fit leaves ~80 columns black at the right and the panel hides the left ~10 [confirmed]; a custom rectangle should fix both [untested]. Today's buffers hold at most 768 samples a line 1:1 (§3.2) |
+| DSP H.264 with the DSP and io-media patched in RAM | **Maybe, little gain** | The DSP decodes 800×480 at 30 fps; with `SIZE_IN` 800 all 800 columns reach the screen [confirmed], squeezed into 720 samples. io-media's fit leaves ~80 columns black at the right and the panel hides the left ~10 [confirmed]; destination 12,0–889,480 fixes both [confirmed]. Today's buffers hold at most 768 samples a line 1:1 (§3.2) |
 | Software H.264 on the SH4 + GL / 2D draw | **No** [confirmed] | Decode keeps up (~38 fps), getting pixels on screen doesn't (~5 fps; GL upload froze the unit) |
 | GPU "Partial Decode" (VCAP 1) | **No** [confirmed for file playback] | Nothing ever showed on VCAP 1; probably the GPU's MPEG-2 helper, never driven directly |
 | **720×480 anamorphic at 30 fps** | **Closest without patches** [inferred, untested] | 720 columns stretched ×1.11 to 800; all 480 lines kept |
@@ -432,6 +433,21 @@ NTSC ones did not change the media port either [confirmed, hello13
     edge, not in the source: the first ~10 columns of the video layer don't
     show [inferred]. A destination starting at x ≥ ~12 should keep them
     [untested].
+- **The rectangle for all 800 columns** [confirmed, hello13 `fit`, filmed,
+  ~1 film pixel per panel column; the ruler's green stripe at the left,
+  red at the right, 8 columns each]. `SIZE_IN` 800, source 0,0–720,480:
+
+  | Destination | Green (left) | Red (right) |
+  |---|---|---|
+  | 0,0–889,480 (1:1) | lost | whole |
+  | 12,0–889,480 (squeezed ~1.4 %) | whole | on screen, blended with the cyan next to it: at the panel's edge |
+  | 8 / 12 / 16 to x1 + 889 (1:1, shifted) | partly / whole / whole | lost |
+  | auto | whole | whole, ~80 columns black after it |
+
+  io-media takes x2 past 889 (up to 905) without an error. So the panel
+  shows destination columns from ~10 to ~889, and 12,0–889,480 is the one
+  rectangle with both stripes. android_auto shows the same order on
+  Android Auto's own picture (android-auto.md §4.1).
 
 ---
 
@@ -501,17 +517,13 @@ receiver's catch-up logic already handles the latter.
    squeezed into 720 or 1:1 up to 768 (§3.2).
 4. Done: the DSP's h-sync and the PVIDEO / PCRTC / PRAMDAC pages are not
    where the 800 signal loses its edges (§3.2).
-5. Done: hello13 `zoom`. The edges are io-media's fit (black band) and
-   the panel's left edge (§3.6). Next: `SIZE_IN` 800 with destination
-   ~12,0–889,480, the whole 800 picture on screen (the 720-sample capture
-   still limits the detail to ~720 columns). hello13 `fit` measures it on
-   the ruler clip (0–889, 12–889, and 1:1 shifted by 8 / 12 / 16 columns);
-   built, not yet run on the car.
+5. Done: hello13 `zoom` and `fit`. The edges are io-media's fit (black
+   band) and the panel's left edge; `SIZE_IN` 800 with destination
+   12,0–889,480 puts the whole 800 picture on screen (§3.6; the
+   720-sample capture still limits the detail to ~720 columns).
    **android_auto** plays Android Auto's own 800x480 this way on the car
-   (patches, `SIZE_IN` 800, ~30 fps). With destination 0..720 its picture
-   covered ~80 % of the panel's width, as the scale predicts (§3.6); it now
-   starts with 0,0–889,480, and the main knob cycles the others
-   (android-auto.md §4.1, "Native 800").
+   (patches, `SIZE_IN` 800, ~30 fps, destination 12,0–889,480 by default;
+   android-auto.md §4.1, "Native 800").
 6. If `zoom` doesn't explain it:
    - **Where the shown picture is** (read only, one run): search the GPU's
      memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines

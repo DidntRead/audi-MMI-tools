@@ -18,7 +18,7 @@ Before the video, and after it, the MMI shows a status page.
   - `night=`: `auto` (default) from the car's GPS time and position, `day`
     or `night` fixed.
   - `video=off`: the video is counted and dropped, nothing is patched.
-  - `rect=`: io-media's picture rectangle at the start (default `full`);
+  - `rect=`: io-media's picture rectangle at the start (default `inset`);
     the main knob, turned while the video runs, goes to the next one
     (full → inset → auto → whole). Destinations in
     [native800.h](../common/v800/native800.h).
@@ -92,19 +92,27 @@ Before the video, and after it, the MMI shows a status page.
 - Android Auto's 800×480 on screen (native 800) at ~30 fps, lag median
   ~345 ms (MMI side). CPU: app 30–40 %, the unit ~80 %.
 - The IDR request: the phone sends an IDR 0.7–1.0 s after it.
-- 160 KB frames at 30 fps: io-media 0–1 frames behind, two catch-ups in
-  4 min. Every start has one (io-media starts reading late).
+- 160 KB frames at 30 fps: io-media 0–1 frames behind; from ~3 min a
+  catch-up every 30–70 s, not noticed. Every start has one (io-media
+  starts reading late).
+- The picture rectangle: `inset` (12,0–889,480) shows the whole picture
+  across the panel; `full` loses a few columns at the left, `auto` and
+  `whole` leave a black band at the right.
+- The rear camera while the video runs: `SIZE_IN` 720 and auto fit for the
+  camera, the picture taken back ~1 s after it; the camera looks normal.
+- Night mode from the car's GPS time: Android Auto turns dark.
+- The car's GPS as Android Auto's location: asked for, one a second
+  (log: `aa: first location sent`, the `locations` count in `stats:`).
 
 **Built, not yet on the car**
-- `rect=full` (destination 0,0–889,480). With `whole` the picture was squeezed
-  to ~80 % of the panel's width, black on the right.
-- The rear camera while the video runs: `SIZE_IN` 720 and auto fit for the
-  camera, the picture taken back after it. Before this, the camera showed a
-  garbage band on the right (the app wrote 800 back while it was up) and the
-  picture never came back after it.
-- The car's GPS as Android Auto's location (log: `gps: the car has a fix`,
-  `aa: SENSOR_REQUEST type 1 ... ok`, `aa: first location sent`, and the
-  `locations` count in each `stats:` line).
+- The restart every ~7 min (io-media's 2 GiB at 160 KB a frame): its
+  catch-up's IDR request was rate-limited and lost, so the new stream refused
+  every frame and the screen stayed black. Now a request that comes too soon
+  waits, and a stream still refusing frames for an IDR asks again every
+  2.5 s (log: `IDR wanted (none came, asking again)`; the stream-ended line
+  counts them as `IDR asked again`).
+- Whether Maps shows the car's position (and keeps it with the phone's own
+  location off).
 - The end-of-run switch video: it never played before (the loop stopped on
   the quit flag at once). Nothing at the end of a run has been logged on the
   car yet; the card pull ends the log.

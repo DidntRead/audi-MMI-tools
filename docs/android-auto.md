@@ -75,7 +75,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | HU certificate + key | Fetched at build time | aasdk's `cert/headunit.crt` (issued by "Google Automotive Link" to JVC Kenwood, valid to 2045) + key, not in the repo. Its dates carry a `-0700` offset mbedTLS refuses without a one-line patch. The current app accepts it (section 7). |
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
-| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The phone app's relay mode sets it from the phone's clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). The car app uses the same rule with the car's GPS time and position (`common/cargps/sun.h`; the time is taken only with a fix, then carried on by the monotonic clock; day until the first fix; `night=day|night` fixes it; built, not yet on the car). Works on the car: Android Auto switches to its dark theme. Location (`SENSOR_LOCATION`, built, not yet on the car): the car app sends the car's GPS fix (ndr's `AllGps`, `common/cargps`, docs/vehicle-data.md §4.1) once a second while it is valid (status 0, 2D or 3D fix), never the phone's; with no fix it sends nothing. The phone app's relay mode gets the car's fix from the receiver (appended to `VIDEO_ACKS`, `proto.h`) and sends it while valid and at most 3 s old, else the phone's own GPS (at most 5 s old, `LocationChooser.kt`). Accuracy = HDOP × 5 m, at least 5 m [estimate]; bearing only above 1 km/h (ndr's heading is 0 parked); no timestamp (the MMI has no wall clock). What Android Auto does with a head unit position, and when it stops coming, is not known [unverified]. |
+| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The phone app's relay mode sets it from the phone's clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). The car app uses the same rule with the car's GPS time and position (`common/cargps/sun.h`; the time is taken only with a fix, then carried on by the monotonic clock; day until the first fix; `night=day|night` fixes it). Works on the car, both apps: Android Auto switches to its dark theme. Location (`SENSOR_LOCATION`): the car app sends the car's GPS fix (ndr's `AllGps`, `common/cargps`, docs/vehicle-data.md §4.1) once a second while it is valid (status 0, 2D or 3D fix), never the phone's; with no fix it sends nothing. The phone app's relay mode gets the car's fix from the receiver (appended to `VIDEO_ACKS`, `proto.h`) and sends it while valid and at most 3 s old, else the phone's own GPS (at most 5 s old, `LocationChooser.kt`). Accuracy = HDOP × 5 m, at least 5 m [estimate]; bearing only above 1 km/h (ndr's heading is 0 parked); no timestamp (the MMI has no wall clock). On the car Android Auto asks for it and gets one a second [repo]. What Android Auto does with a head unit position, and when it stops coming, is not known [unverified]. |
 | Video | **800 native works** on the car; picture width and rear camera fixes built | Stock, 800 wide is blocked: an SPS crop to 720 stays black (section 4.1). The car app plays Android Auto's 800x480 as it comes, at ~30 fps, with the unit's video path set for 800 in RAM (section 4.1, "Native 800"). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. Both apps offer only the system sound sink by default, so Android Auto plays music and navigation on the phone (its speaker, or Bluetooth to the car); offered media and guidance sinks take that sound, and the car app can only drop it (navigation prompts arrived on the guidance channel and went silent) [repo]. |
 
@@ -183,17 +183,20 @@ Android Auto's stream needs on top of the phone app's:
   destination 0,0–720,480, the picture filled the panel's height but only
   ~80 % of its width, black on the right, round icons ~0.82 as wide as tall
   [repo: photos on the car]. That is io-media's scale of 720 / 800 on the
-  destination (hw-vid-research.md §3.6). The app now starts with destination
-  0,0–889,480 (`full`), the panel's width; the main knob cycles `full`,
-  `inset` (12,0–889,480, past the panel's hidden left columns), `auto` and
-  `whole` [estimate: from the scale, not yet on the car].
+  destination (hw-vid-research.md §3.6). The main knob cycles `full`
+  (0,0–889,480), `inset` (12,0–889,480), `auto` and `whole` [repo: on the
+  car]. `full` fills the panel but loses a few columns at the left (the
+  panel's hidden edge); `inset` shows the whole picture and is the default;
+  `auto` and `whole` leave a black band at the right. The ruler clip gives
+  the same order (hw-vid-research.md §3.6).
 - **The rear camera** shares the capture (rear-camera.md §9). While it is up,
   the app leaves `SIZE_IN` at the camera's 720 and io-media's fit at auto;
   1 s after it, the picture is taken back as audi_stream_receiver does
   (rear-camera.md §9.1), then 800 and the rectangle again. A switch video
   (start and end of the app) waits for the camera to go: it changes the TV
-  standard, which restarts the shared capture. Built, not yet on the car;
-  without it the camera showed a garbage band on the right (rear-camera.md §9).
+  standard, which restarts the shared capture. Works on the car: the camera
+  looks normal and Android Auto is back after it [repo]. Without it the
+  camera showed a garbage band on the right (rear-camera.md §9).
 - **On the car** [repo: two runs, 4 min and 1 min, Redmi Note 8 Pro]:
   - 800x480 Baseline L3.1 at ~30 fps on screen; lag median ~345 ms
     (MMI side), CPU: app 30–40 %, the unit ~80 %.
@@ -202,6 +205,17 @@ Android Auto's stream needs on top of the phone app's:
     the first 10 s have a lag max of ~2.4 s.
   - When little changes on screen, the phone sends only 11–24 frames a
     second; the gap fill keeps the stream at 30.
+  - From ~3 min into a stream, a catch-up every 30–70 s (6 frames refused,
+    the IDR 0.7–0.8 s after the request); not noticed on screen.
+  - The stream starts again every ~7 min: 160 KB frames fill io-media's
+    2 GiB in 13107 frames, and io-media's clock reaches that length first.
+    The new stream's start costs a catch-up. It came less than 3 s after
+    the "new stream" IDR request, so its own request was rate-limited
+    and then lost: no IDR came, every frame was refused, and the screen
+    stayed black. Fixed, not yet on the car: a request too soon after the
+    last one waits and goes out later (`live::IdrRequest`, shared with
+    audi_stream_receiver), and a stream still refusing frames for an IDR
+    asks again every 2.5 s (`live::Config::resync_ms`).
 
 ### 4.3 Phone relay: the phone app's Android Auto mode
 

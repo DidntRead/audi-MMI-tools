@@ -209,7 +209,11 @@ The older line tables (port720 / port800):
 What the tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
 
-- `fit`: built, not yet run on the car.
+- `fit` (filmed): every rectangle went in, x2 up to 905 included. 0–889
+  keeps the red stripe and loses the green; 12–889 shows both (the red at
+  the panel's edge, blended with the cyan); shifted 1:1 by 8 / 12 / 16 the
+  green comes in and the red goes; auto as before. 12,0–889,480 is the
+  rectangle for all 800 columns (android_auto's default).
 
 - `zoom` (filmed): `SETVIDEOPROPERTIES` works: the 2× zoom and the
   quarter-size picture show as asked, auto restores the fit. The

@@ -31,7 +31,7 @@
 //               guidance, which then go silent (counted and dropped);
 //               audio=0 offers none
 //   video=off   count the video and drop it (default 800: on the screen)
-//   rect=       io-media's picture rectangle at the start (default full)
+//   rect=       io-media's picture rectangle at the start (default inset)
 //   sizein=0    leave the capture at 720 samples a line (default 1: 800)
 //   frame_kb=N  frames padded to N KB, bigger ones dropped (default 160)
 //   fps=N       video=off only: ack video frames at most N per second
