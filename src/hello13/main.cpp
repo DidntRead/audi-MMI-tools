@@ -8,18 +8,30 @@
 // and black bars (0x08186f80, with RenderBlackBar); the trackplayer graph
 // takes a custom rectangle instead (SETVIDEOPROPERTIES, common/iom.h). Its
 // destination is scaled by 720 / the stream's width, and the panel hides the
-// video layer's first ~10 columns (zoom). The test run by default:
+// video layer's first ~10 columns (zoom); destination 12,0-889,480 puts
+// all 800 columns on the panel (fit), squeezed into a 720-sample capture
+// line. The tests run by default:
 //
-//   fit      the DSP and io-media set for 800 (as full800), devg-NVMiniRM's
-//            SIZE_IN 800 (all 800 columns in the capture) and the 800 ruler
-//            clip; every 8 s a destination: A 0-889 (the panel's width,
-//            1:1), B 12-889 (squeezed past the hidden columns), C/D/E 12, 8,
-//            16 to x1 + 889 (1:1, moved right: does io-media take x2 past
-//            889?), F auto. Then all back, and 720 again. The ruler's
-//            8-pixel columns count the columns lost at each edge on film.
+//   ana      nothing patched: the 800 ruler squeezed to 720x480
+//            (anamorphic), io-media's own fit. The detail an unpatched unit
+//            gives, to compare on film with w768's G and H.
+//   w768     the DSP and io-media set for 800, the 800 ruler clip: G the
+//            capture 800 -> 720 with fit's rectangle, H 800 -> 768 (the
+//            widest line today's buffers hold) with src 0-768, I the same
+//            capture with src 0-720. Does io-media take src past 720, and
+//            are the 8-pixel columns sharper at 768?
+//   lag      the DSP and io-media set for 800: the 800 ruler for 60 s with
+//            SIZE_IN 800 only from 20 to 40 s, then twice 15 s with SIZE_IN
+//            from 3 s. Lag per 5 s window and the frames io-media has not
+//            read yet: does SIZE_IN add lag, or the start (some streams lag
+//            ~570 ms instead of ~330 from their first frame)?
 //
 // Answered, kept as evidence, run only when named (or with "all"):
 //
+//   fit      SIZE_IN 800 and the 800 ruler clip; every 8 s a destination:
+//            A 0-889 (1:1) loses the left columns under the panel's edge,
+//            B 12-889 (squeezed ~1.4 %) shows both stripes, C/D/E (moved
+//            right, x2 up to 905 taken) lose the red one, F auto.
 //   zoom     the 720 ruler clip: a 2x zoom, the whole capture to the whole
 //            output, a quarter-size output, auto. Then the 800 ruler clip
 //            (DSP and io-media set for 800): the whole capture to dst
@@ -82,7 +94,7 @@
 // planes dspframe_*.y with their index files, devg-NVMiniRM's mappings,
 // pidin output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: fit)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: ana,w768,lag)
 #include "types.h"
 
 extern "C" {
@@ -118,7 +130,7 @@ extern "C" {
 
 namespace {
 
-constexpr unsigned kWatchdogS = 540;
+constexpr unsigned kWatchdogS = 660;
 constexpr unsigned kIntroMs = 12000;
 constexpr unsigned kLabelMs = 7000;
 constexpr unsigned kStartMs = 1000;     // play -> picture on
@@ -127,7 +139,9 @@ constexpr const char *kClip720 = "c13_h264_480.h264";
 constexpr const char *kClip800 = "c13_h264_800.h264";
 constexpr const char *kClipR720 = "c13r_h264_480.h264";   // the ruler clips
 constexpr const char *kClipR800 = "c13r_h264_800.h264";
-constexpr const char *kDefaultTests = "fit";
+// the 800 ruler squeezed to 720x480 (anamorphic): what an unpatched unit can show
+constexpr const char *kClipA720 = "c13a_h264_480.h264";
+constexpr const char *kDefaultTests = "ana,w768,lag";
 constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
@@ -152,6 +166,23 @@ struct Test {
 };
 
 const Test kTests[] = {
+	{"ana", "the 800 picture squeezed to 720, nothing patched (about 40 s)",
+	 "The 800 ruler video squeezed to 720 wide, played the normal way (nothing patched), "
+	 "stretched back to the screen's width. 20 s. Film the bottom bands up close for a few "
+	 "seconds: are the black / white columns sharp, even, or grey and uneven in places? Are the "
+	 "numbers readable?"},
+	{"w768", "800 wide, 720 vs 768 samples a line (about 2 min)",
+	 "The media service and the video processor set for 800 wide (in RAM only, put back "
+	 "afterwards), then the 800 ruler video for 46 s: G, H and I every 12 s (the letter is in "
+	 "the log). Film the bottom bands up close for a few seconds at each, then both edges: "
+	 "are the black / white columns sharper than in the test before? GREEN stripe at the left "
+	 "whole? RED stripe at the right whole? If the video or radio stays broken afterwards, "
+	 "restart the MMI (MENU + main knob + top-right key)."},
+	{"lag", "800 wide, where the lag comes from (about 2.5 min)",
+	 "The media service and the video processor set for 800 wide (in RAM only, put back "
+	 "afterwards), then the 800 ruler video: once for 60 s, twice more for 15 s. Nothing to "
+	 "watch for: the log measures it. If the video or radio stays broken afterwards, restart "
+	 "the MMI (MENU + main knob + top-right key)."},
 	{"fit", "800 wide to the panel's edges (about 2.5 min)",
 	 "The media service and the video processor set for 800 wide (in RAM only, put back "
 	 "afterwards), then the 800 ruler video for about a minute: the picture's size and place "
@@ -879,6 +910,7 @@ Clip clip720{kClip720, {}, {}, {}, {}, 0};
 Clip clip800{kClip800, {}, {}, {}, {}, 0};
 Clip clipr720{kClipR720, {}, {}, {}, {}, 0};
 Clip clipr800{kClipR800, {}, {}, {}, {}, 0};
+Clip clipa720{kClipA720, {}, {}, {}, {}, 0};
 
 std::string load_clip(Clip &clip)
 {
@@ -1068,10 +1100,13 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 	Feeder feeder(hw, clip, fps);
 	feeder.start();
 	Lags lags;
+	std::vector<i64> win;      // this 5 s window's lags
 	auto on_time = [&](unsigned, i64 pos) {
 		i64 lag = hw.lag_ms(pos);
-		if (lag != INT64_MIN)
+		if (lag != INT64_MIN) {
 			lags.add(lag);
+			win.push_back(lag);
+		}
 	};
 	const unsigned t_feed = log_ms();
 	unsigned last_stats = 0;
@@ -1086,10 +1121,21 @@ bool play_live(const Clip &clip, const char *name, unsigned fps, unsigned watch_
 		if (now - last_stats >= 5000) {
 			last_stats = now;
 			live::Stats ls = hw.stream().stats();
-			log_msg("  %s t=%4.1f s: pushed %u (+%u skips), refused %u, pos %lld ms, lag %lld ms", name,
+			// frames pushed that io-media has not read yet (our ring's share
+			// of the lag; the rest is inside io-media and the DSP)
+			u64 served = hw.server().stats().served_end;
+			i64 behind = served <= hw.stream().data_off() ? -1 :
+				((i64)hw.stream().available() - (i64)served) / (i64)hw.stream().config().sample_size;
+			std::sort(win.begin(), win.end());
+			log_msg("  %s t=%4.1f s: pushed %u (+%u skips), refused %u, pos %lld ms, lag %lld ms "
+			        "(window %lld/%lld/%lld), io-media %lld frames behind", name,
 			        now / 1000.0, ls.real, ls.skips, feeder.refused(),
 			        (long long)hw.player().stats().max_pos_ms,
-			        lags.v.empty() ? -1LL : (long long)lags.v.back());
+			        lags.v.empty() ? -1LL : (long long)lags.v.back(),
+			        win.empty() ? -1LL : (long long)win.front(),
+			        win.empty() ? -1LL : (long long)win[win.size() / 2],
+			        win.empty() ? -1LL : (long long)win.back(), (long long)behind);
+			win.clear();
 		}
 		if (hw.playing() && tick)
 			tick(log_ms() - hw.play_ms());
@@ -2145,8 +2191,9 @@ bool run_ovl()
 struct ZoomStep {
 	unsigned at_ms;         // since play
 	const char *tag;
-	enum Kind { Log, Auto, Rect, SizeOn, SizeOff } kind;
+	enum Kind { Log, Auto, Rect, SizeOn, SizeOff, Size } kind;
 	i32 src[4], dst[4];
+	u32 in_w = 0, out_w = 0;   // Size: the capture records' widths (rm_size)
 };
 
 // One 30 fps stream through the steps; the status is logged 1.5 s after
@@ -2181,6 +2228,13 @@ bool zoom_stream(const Clip &clip, const char *name, const std::vector<ZoomStep>
 				log_msg("RESULT zoom %s: SIZE_IN back: %s", tag, err.empty() ? "720" : err.c_str());
 				break;
 			}
+			case ZoomStep::Size: {
+				std::string err = rm_size(s.in_w, s.out_w);
+				log_msg("RESULT zoom %s: capture %u in, %u out: %s", tag, (unsigned)s.in_w,
+				        (unsigned)s.out_w, err.empty() ? "set" : err.c_str());
+				last_hold = t;
+				break;
+			}
 			}
 			logged_for = (unsigned)next;
 			next++;
@@ -2190,6 +2244,11 @@ bool zoom_stream(const Clip &clip, const char *name, const std::vector<ZoomStep>
 			std::snprintf(tag, sizeof(tag), "%s after %s", name, steps[logged_for].tag);
 			if (steps[logged_for].kind != ZoomStep::Log)
 				zoom_log(tag);
+			if (steps[logged_for].kind == ZoomStep::Size && gpu.is_open()) {
+				u32 w[hw::kPmeWords];
+				gpu.dump(w);
+				log_msg("zoom %s: port %s", tag, pme_regs(w).c_str());
+			}
 			logged_for = UINT_MAX;
 		}
 		if (rm.active && t - last_hold >= 1000) {
@@ -2197,6 +2256,8 @@ bool zoom_stream(const Clip &clip, const char *name, const std::vector<ZoomStep>
 			rm_hold();
 		}
 	};
+	if (!rm.active)
+		rm.at.clear();   // a new stream: its records are found again
 	bool go = play_live(clip, name, 30, watch_ms, watch_ms + 60000, tick);
 	rm_revert();
 	return go;
@@ -2364,6 +2425,130 @@ bool run_fit()
 	return after_720("3 of 3: all back");
 }
 
+// ---- ana: the 800 picture squeezed to 720, nothing patched ----
+//
+// What an unpatched unit can show of an 800-wide source: the 800 ruler
+// scaled to 720x480 (anamorphic), io-media's own fit stretching it back to
+// the panel. The same 720 samples a line as w768's step G, so on film the
+// 8-pixel columns should look alike; step H (768) is the only one with more.
+bool run_ana()
+{
+	std::string err = load_clip(clipa720);
+	if (!err.empty()) {
+		log_msg("FAIL ana: %s", err.c_str());
+		summary.push_back("ana: " + err);
+		return !quit::stopping();
+	}
+	bool logged = false;
+	return label("1 of 1: the 800 ruler squeezed to 720",
+	             "Nothing patched: the 800 ruler video squeezed to 720 wide, stretched to the "
+	             "screen as usual, 20 s. Film the bottom bands up close: black / white columns "
+	             "even or grey in places? Numbers readable?") &&
+	       play_live(clipa720, "ana720", 30, 20000, 60000, [&logged](unsigned t) {
+		       if (!logged && t >= 3000) {
+			       logged = true;
+			       zoom_log("ana720");
+		       }
+	       });
+}
+
+// ---- w768: 768 samples a line, the most today's capture buffers hold 1:1 ----
+//
+// With SIZE_IN 800 the port squeezes the 800 columns into a 720-sample line
+// (fit's B). The buffer line holds 1536 bytes, so the records can ask for
+// 768 out (800 -> 768, scale 0x80010aaa) without new buffers: 768 columns
+// of detail instead of 720. io-media's source rectangle is in capture
+// samples, so 768 out needs src x2 768: does io-media take it, and does its
+// renderer read past 720? H (src 0..720 on the 768 capture) shows what src
+// means: the right 48 samples cut (red stripe gone) if it is samples.
+bool run_w768()
+{
+	std::vector<pure::WordPatch> plan;
+	std::string err = prepare_800(plan);
+	if (!err.empty()) {
+		log_msg("FAIL w768: %s", err.c_str());
+		summary.push_back("w768: " + err);
+		return !quit::stopping();
+	}
+	if (!apply_800("w768", "1 of 3: switching", plan)) {
+		undo_all();
+		return false;
+	}
+	using K = ZoomStep::Kind;
+	auto rect = [](unsigned at, const char *tag, i32 sx2) {
+		return ZoomStep{at, tag, K::Rect, {0, 0, sx2, 480}, {12, 0, 889, 480}};
+	};
+	auto size = [](unsigned at, const char *tag, u32 in_w, u32 out_w) {
+		ZoomStep st{at, tag, K::Size, {}, {}};
+		st.in_w = in_w;
+		st.out_w = out_w;
+		return st;
+	};
+	const std::vector<ZoomStep> steps = {
+		size(3000, "capture 800 -> 720", 800, 720),
+		{4500, "status", K::Log, {}, {}},
+		rect(6000, "G 720 samples (fit B)", 720),
+		size(17000, "capture 800 -> 768", 800, 768),
+		rect(18000, "H 768 samples, src 768", 768),
+		rect(30000, "I 768 samples, src 720", 720),
+		{40000, "auto", K::Auto, {}, {}},
+		{43000, "capture back", K::SizeOff, {}, {}},
+	};
+	bool go = label("2 of 3: 800x480 ruler video",
+	                "The 800x480 ruler video for 46 s: G, then H and I every 12 s (the letter is in "
+	                "the log). At each: film the bottom bands up close (columns sharper than "
+	                "before?), then both edges (GREEN stripe at the left, RED at the right whole?).") &&
+	          zoom_stream(clipr800, "w768", steps, 46000);
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	return after_720("3 of 3: all back");
+}
+
+// ---- lag: where the 800 stream's lag comes from ----
+//
+// Most 800 streams lag ~330 ms (as 720), some ~570 ms from their first
+// frame on, the 25 fps kick before them too. In those io-media's position
+// 5 s in reads 250-500 ms less: it started its clock later. One 60 s stream
+// with SIZE_IN 800 only from 20 to 40 s (does the lag move with it?), then
+// two 15 s streams with SIZE_IN from 3 s, as android_auto runs it (does the
+// start vary?). The 5 s lines give the window's lag and how many frames
+// io-media has still to read (our ring's share of the lag).
+bool run_lag()
+{
+	std::vector<pure::WordPatch> plan;
+	std::string err = prepare_800(plan);
+	if (!err.empty()) {
+		log_msg("FAIL lag: %s", err.c_str());
+		summary.push_back("lag: " + err);
+		return !quit::stopping();
+	}
+	if (!apply_800("lag", "1 of 4: switching", plan)) {
+		undo_all();
+		return false;
+	}
+	using K = ZoomStep::Kind;
+	const std::vector<ZoomStep> toggle = {
+		{2500, "status", K::Log, {}, {}},
+		{20000, "capture 800", K::SizeOn, {}, {}},
+		{40000, "capture back", K::SizeOff, {}, {}},
+	};
+	const std::vector<ZoomStep> as_aa = {
+		{3000, "capture 800", K::SizeOn, {}, {}},
+	};
+	bool go = label("2 of 4: 800x480 ruler video, 60 s",
+	                "The 800x480 ruler video for 60 s; the capture changes at 20 s and back at 40 s "
+	                "(the right part comes and goes). Nothing to watch for.") &&
+	          zoom_stream(clipr800, "lag800", toggle, 60000);
+	go = go && label("3 of 4: two short 800x480 videos",
+	                 "The 800x480 ruler video twice, 15 s each. Nothing to watch for.") &&
+	     zoom_stream(clipr800, "lag800b", as_aa, 15000) && zoom_stream(clipr800, "lag800c", as_aa, 15000);
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	return after_720("4 of 4: all back");
+}
+
 bool run_test(int n, int total, const Test &t)
 {
 	char title[120];
@@ -2373,6 +2558,12 @@ bool run_test(int n, int total, const Test &t)
 	if (sleep_quit(kLabelMs))
 		return false;
 	ui::hide();
+	if (std::strcmp(t.name, "ana") == 0)
+		return run_ana();
+	if (std::strcmp(t.name, "w768") == 0)
+		return run_w768();
+	if (std::strcmp(t.name, "lag") == 0)
+		return run_lag();
 	if (std::strcmp(t.name, "fit") == 0)
 		return run_fit();
 	if (std::strcmp(t.name, "zoom") == 0)

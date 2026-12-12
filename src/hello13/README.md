@@ -8,9 +8,11 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 
 | Test | What | Question |
 |---|---|---|
-| `fit` | the rectangle that puts all 800 columns on the panel. io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick, then the 800 ruler clip for 56 s with devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns in the capture; src stays 0,0–720,480). Every 8 s a destination: A 0,0–889,480 (the panel's width: 889 × 720 / 800 = 800 columns, 1:1), B 12,0–889,480 (squeezed ~1.4 % past the hidden columns), C/D/E 12, 8 and 16 to x1 + 889 (1:1, moved right), F auto; `SIZE_IN` back. Then all back, and 720 again | how many columns does each edge lose under A (the ruler's 8-pixel columns, 1:1)? Are both stripes whole under B? Does io-media take x2 past 889 (C–E), and which x1 brings the green stripe in whole? |
+| `ana` | nothing patched: the 800 ruler squeezed to 720×480 (anamorphic, `c13a_h264_480.h264`) at 30 fps for 20 s, io-media's own fit stretching it back | the detail an unpatched unit gives of an 800-wide source: the 8-pixel columns and the numbers on film, to compare with `w768` G and H |
+| `w768` | io-media's size check and the DSP set for 800, a 25 fps kick, the 800 ruler clip for 46 s, destination 12,0–889,480 throughout. G: capture records 800 in / 720 out, src 0,0–720,480 (`fit`'s B). H: 800 in / 768 out (the widest line today's 1536-byte buffer lines hold), src 0,0–768,480. I: the same capture, src 0,0–720,480. Auto, records back, then all back and 720 again | does io-media take a source past 720, and does its renderer show samples 720–767? Are the 8-pixel columns sharper under H than under G and `ana`? Does I cut the right 48 samples (src counts capture samples)? |
+| `lag` | io-media and the DSP set for 800, the 800 ruler clip: 60 s with `SIZE_IN` 800 only from 20 to 40 s, then two 15 s streams with `SIZE_IN` from 3 s (as android_auto). Every 5 s: the window's lag min / median / max and the frames io-media has not read yet | does `SIZE_IN` add lag (it would move at 20 and 40 s)? Does a stream's start set it (~330 vs ~570 ms from the first frame), and is the extra in our ring (frames behind) or inside io-media and the DSP? |
 
-This runs by default (about 2.5 minutes). Every change is in RAM or in
+These run by default (about 6 minutes). Every change is in RAM or in
 io-media's renderer, put back at the end of its stream and on every exit
 path (auto again, through a graph made for it if the stream is gone), and a
 reboot undoes it in any case.
@@ -20,6 +22,7 @@ only when named (`hello13 <sd> cap800`) or with `all`:
 
 | Test | What | Question |
 |---|---|---|
+| `fit` | the rectangle that puts all 800 columns on the panel. io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick, then the 800 ruler clip for 56 s with devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns in the capture; src stays 0,0–720,480). Every 8 s a destination: A 0,0–889,480 (the panel's width: 889 × 720 / 800 = 800 columns, 1:1), B 12,0–889,480 (squeezed ~1.4 % past the hidden columns), C/D/E 12, 8 and 16 to x1 + 889 (1:1, moved right), F auto; `SIZE_IN` back. Then all back, and 720 again | how many columns does each edge lose under A (the ruler's 8-pixel columns, 1:1)? Are both stripes whole under B? Does io-media take x2 past 889 (C–E), and which x1 brings the green stripe in whole? |
 | `zoom` | io-media's own picture rectangle (docs/hw-vid-research.md §3.6), set through the trackplayer graph's `SETVIDEOPROPERTIES` devctl. The 720 ruler clip at 30 fps: io-media's video status, then every 6 s a 2× zoom (src 180,120–540,360), the whole capture to the whole output (0,0–720,480 both), a quarter-size output (dst 0,0–360,240), auto. Then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip for 56 s: status under auto, then every 8 s the whole capture to the whole output, the same with dst on an 800 grid, devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns squeezed into the capture) with the whole-capture rectangle, auto, `SIZE_IN` back. Then all back, and 720 again | does the devctl move the picture at all? Is the 800 signal's lost left edge and black band io-media's automatic fit, and does a custom rectangle show the whole 800 picture? |
 | `ovl` | the 720 ruler clip at 30 fps; then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip. 4 s into each: four BAR0 pages read twice, 200 ms apart (the overlay PVIDEO 0x8000, the media port 0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000), and the words that are stable within each signal but differ between them logged. Then three more 800 runs, each after a kick, with the NTSC table's h-sync moved from 816..856 to 800..856, 832..856 and 816..840. Then all back, and 720 again | which register makes the panel drop the 800 signal's left ~12 columns and show a black band at the right? Does the loss follow the DSP's h-sync? |
 | `dump720` | the 720 ruler clip (`c13r_h264_480.h264`) at 30 fps, nothing patched. The capture records step through 720 in / 720 out (as io-media set them), 800 / 720 at 7 s, 768 / 768 at 14 s, back at 21 s. 4 s into each step: the media port and the DSP's register blocks (EMIFA, PERCFG, VP0, VP1, VP2) and the capture buffers read from the GPU's memory. After the stream: DSP memory searched for the video-port frame descriptors, their Y planes read | what a capture buffer holds for today's 720 signal, sample for sample; what the port writes past the 720 picture; where the DSP's frames are |
@@ -70,7 +73,9 @@ only when named (`hello13 <sd> cap800`) or with `all`:
   `c13r_h264_800.h264` keep that picture down to line 359 and add three
   40-line bands: a luma ramp (Y 16 at column 0 to 235 at the last), white
   ticks every 50 columns with numbers every 100, and 8-pixel black / white
-  columns. Fed through VIDEO's `HwStream` at 25 or 30 frames a second.
+  columns. `c13a_h264_480.h264` is the 800 ruler scaled to 720×480
+  (Lanczos), the anamorphic picture an unpatched unit can play. Fed
+  through VIDEO's `HwStream` at 25 or 30 frames a second.
 - **Capture buffers.** The media port writes each frame to a buffer in the
   GPU's memory at the record's offset (+0x440 = the one in use), the two
   fields interleaved: frame line *n* at offset *n* × 0x600 (pitch 0xc00 per

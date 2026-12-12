@@ -127,6 +127,14 @@ for w in 720 800; do
     -preset veryfast -b:v 2000k -maxrate 2000k -bufsize 530k -g 30 -keyint_min 30 -sc_threshold 0 \
     -bf 0 -refs 1 -an -f h264 "$OUT/$name"
 done
+# c13a: the 800 ruler squeezed to 720x480 (anamorphic, hello13 ana): what an
+# unpatched unit can show of an 800-wide source, stretched back by io-media.
+C13A_VF="$(c13r_vf 800)"
+C13A_VF="${C13A_VF//c13r 800x480 ruler/c13a 800 squeezed to 720}"
+C13A_VF="${C13A_VF%\[out0\]},scale=720:480:flags=lanczos[out0]"
+ff -f lavfi -i "$C13A_VF" -c:v libx264 -profile:v baseline -level:v 3.0 -pix_fmt yuv420p \
+  -preset veryfast -b:v 2000k -maxrate 2000k -bufsize 530k -g 30 -keyint_min 30 -sc_threshold 0 \
+  -bf 0 -refs 1 -an -f h264 "$OUT/c13a_h264_480.h264"
 
 # v1-v4: hello9's sound tests. Each second starts with a white flash (3
 # frames) and a 1 kHz beep (120 ms, -12 dBFS), so a film shows whether

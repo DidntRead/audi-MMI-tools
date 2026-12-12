@@ -196,9 +196,15 @@ while the patched image is loaded [inferred].
    - A pixel-for-pixel 800 also needs `SIZE_OUT` 800, capture buffers
      1600 bytes a line (today 1536, pitch 0xc00 for two interleaved
      fields) and an 800-wide layer source.
-   - Lag at 800×480, 30 fps: median ~570 ms in `port800`, against ~327 ms
-     in `full800` with the same patches; at 720×480, 30 fps: ~330 ms
-     [confirmed]. Why the two 800 runs differ is not known.
+   - Lag at 800×480, 30 fps: ~330 ms median, the same as 720×480 at 30
+     fps (`full800`, `zoom`, `fit`) [confirmed]. Some streams lag ~570 ms
+     instead (`port800`, `ovl`), and it is set at the stream's start, not
+     by the 800: they lag that much from their first frame and stay there,
+     the 720 kick at 25 fps before them too, and io-media's position 5 s in
+     reads 250–500 ms less than in the ~330 ms streams, so io-media
+     started its clock later [confirmed, hello13 logs]. Whether
+     `SIZE_IN` adds any, and whether the extra frames wait in our ring or
+     inside io-media, is what hello13 `lag` measures.
 2. **Can the DSP decode 800×480 at 30 fps?** Yes [confirmed, hello13
    `full800`]: the patched DSP decoded the 800×480 Baseline clip at 30
    fps (45 000 macroblocks a second, above Level 3's 40 500) for 30 s,
@@ -510,7 +516,8 @@ receiver's catch-up logic already handles the latter.
 
 1. **720×480 anamorphic at 30 fps** (phone side only). Answers whether
    the DSP keeps up at Level 3's maximum and whether the result looks
-   good enough that 800 isn't worth it.
+   good enough that 800 isn't worth it. hello13 `ana` plays the 800 ruler
+   squeezed to 720 (built, not yet on the car), to film next to `w768`.
 2. Done: reading and writing the DSP and io-media in RAM, 720×480 and
    800×480 at 30 fps through the patched DSP (§3.2, §3.4).
 3. Done: the 800 signal reaches the capture buffers sample for sample,
@@ -524,7 +531,11 @@ receiver's catch-up logic already handles the latter.
    **android_auto** plays Android Auto's own 800x480 this way on the car
    (patches, `SIZE_IN` 800, ~30 fps, destination 12,0–889,480 by default;
    android-auto.md §4.1, "Native 800").
-6. If `zoom` doesn't explain it:
+6. Built, not yet on the car: hello13 `w768`, the capture at 800 in /
+   768 out (the widest line today's buffers hold) with source 0,0–768,480:
+   does io-media's renderer show samples 720–767, and is the detail
+   visibly better than 720? And `lag` (above, §3.2).
+7. If `zoom` doesn't explain it:
    - **Where the shown picture is** (read only, one run): search the GPU's
      memory (BAR1, 128 MB, uncached windows) for the ruler clip's lines
      while it plays at 720 and at 800. A second copy of the picture means
