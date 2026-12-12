@@ -38,8 +38,9 @@ phone: android/ app  --USB (AOA bulk)-->  MMI: audi_stream_receiver  -->  screen
 Test option `gap=<MiB>` (after `<sd_path>`, in the card's `apps.conf` line,
 at most 1000): every stream's frame 0 starts that far into the file, the
 bytes before it zeros inside `mdat`. It tells whether io-media's slowdown
-~160 s into a stream comes from the read offset (with `gap=512` it is slow
-from the start) or from time (it still starts ~160 s in). Streams start
+~160–190 s into a stream comes from the read offset (with `gap=512` it is
+slow from the start) or from time (it still starts that late in). 128 KB
+slots already moved the onset past 512 MiB, which points to time. Streams start
 again sooner (512 MiB fewer: ~8.2 min with 128 KB slots), so it is for one
 test session only.
 
@@ -114,8 +115,9 @@ the frames io-media holds (learnt before), counted as `from the read position`.
   frame over 64 KB raises the frame size to 128 KB with one restart.
   Small steps (over 5 behind on two looks 20 ms apart, then as many frames
   dropped as it was behind less one, the IDR asked for a frame before the
-  last) and 128 KB slots (2 reads a frame instead of 2.06): built, not yet
-  confirmed on the car.
+  last) with 128 KB slots: a catch-up every 10–18 s after the onset, 4–5
+  frames dropped and the IDR in after ~200 ms each, not visible on screen.
+  Lag median ~410 ms.
 - Restart after an io-media error: the stream comes back by itself (but see
   below: its picture stayed hidden).
 
@@ -125,7 +127,9 @@ the frames io-media holds (learnt before), counted as `from the read position`.
   at either picture size, at any phone frame rate (gap fill keeps the
   stream at 25) and at 2.5, 4 or 6 Mbit/s. With 132 KB slots it read
   516–518 reads of 64 KB per 10 s before (51.6/s needed) and 505–511 after,
-  ~24.7 frames/s [confirmed, 17 streams of ~10.6 min].
+  ~24.7 frames/s [confirmed, 17 streams of ~10.6 min]. With 128 KB slots
+  (2 reads a frame) the onset came at 180–190 s, past 512 MiB, so the byte
+  offset is not the trigger.
 - io-media ends the stream by its own clock: catch-ups drop frames its
   clock still counts, so it reached the declared length with frames left
   (`INPUT_EOF`, `FINISHED`), stopped reading, and every later frame was

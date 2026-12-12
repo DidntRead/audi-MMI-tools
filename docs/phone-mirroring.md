@@ -905,12 +905,18 @@ well in use: 720×432 or 720×464 Baseline, POC type 0, sharp text.
   reads 64 KB at a time: 516–518 reads per 10 s before the onset (a 132 KB
   slot is 2.06 reads, 51.6 a second needed), 505–511 after, ~24.7 frames
   a second, unit CPU flat [confirmed, 17 streams of ~10.6 min]. The onset
-  is close to 512 MiB into the stream (2^29 / 135168 bytes = 3972 frames =
-  159 s), and as close to a 32-bit 27 MHz counter's wrap (2^32 / 27 MHz =
-  159.07 s) [inferred]. The receiver's `gap=512` test (frame 0 at 512 MiB)
-  tells the two apart. Against the deficit: 128 KB slots (2 reads a frame,
-  50 a second) and small catch-ups (over 5 frames behind, ~0.2 s dropped)
-  [built, not yet confirmed on the car].
+  came close to 512 MiB into the stream (2^29 / 135168 bytes = 3972 frames
+  = 159 s), but not at the offset: with 128 KB slots (2^29 bytes = 4096
+  frames = 164 s) io-media still read exactly 50 reads a second, every
+  frame waiting at the live edge, until 180–190 s (564–596 MiB), then
+  24.5–25.0 frames a second [confirmed, 1 stream of ~7 min]. So the byte
+  offset is not the trigger; a 32-bit 27 MHz counter's wrap (2^32 / 27 MHz
+  = 159.07 s) fits that stream no better [inferred].
+- **Small catch-ups don't show.** With 128 KB slots and catch-ups at over
+  5 frames behind, the receiver caught up every 10–18 s after the onset,
+  each time 4–5 frames dropped and the IDR in after 165–215 ms. Lag median
+  ~400–460 ms (max ~600 ms), 24.6–25.1 fps, and nothing visible on screen
+  during a 7 min drive [confirmed].
 - **CPU:** the unit ~45–50 % during Android Auto (receiver 11–15 %).
 
 **Restarts cost a short break in the picture.** An `H264_CONFIG` with other
@@ -954,8 +960,9 @@ like the fps slider. Higher rates cost bigger IDRs, frames padded to 132 KB
 
 - Whether lag grows on the phone side over long sessions, and whether the
   1:1 mode's visible lag is on the phone (whole-delay photo, `adb logcat`).
-- Why io-media falls behind ~160 s into a stream: whether 64 KB frames
-  move the onset to ~310 s (byte offset 512 MiB) [unverified].
+- Why io-media falls behind ~160–190 s into a stream. Not the byte offset
+  (128 KB slots passed 512 MiB first); time since the stream started,
+  or something io-media counts per frame, is left [inferred].
 - **Uneven motion** ("frames back and forth" while the map scrolls): three
   candidates, none measured yet [inferred]. (1) Android Auto renders 30 fps
   and the phone's 25 Hz frame clock keeps the newest frame on each tick,
@@ -1257,8 +1264,8 @@ them:
   queue is empty.
 
 Lag then stays around 190 ms and never goes above ~350 ms. Whether this
-explains io-media falling behind (§7.13) is open: the onset there fits a
-byte offset better than a time [inferred]. io-media keeps the DSP's
+explains io-media falling behind (§7.13) is open: the onset there is not
+a byte offset (it moved past 512 MiB with 128 KB slots) [confirmed]. io-media keeps the DSP's
 messages to itself, so the nearest stand-in for the watchdog is the TIME
 position io-media reports.
 
