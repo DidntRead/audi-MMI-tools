@@ -7,9 +7,16 @@ with the unit's video path set for 800 in RAM
 ([docs/android-auto.md §4.1](../../docs/android-auto.md), "Native 800").
 Before the video, and after it, the MMI shows a status page.
 
-- **Run:** `android_auto <sd_path> [audio=0|1] [video=800|off]
-  [rect=full|inset|auto|whole] [sizein=0|1] [frame_kb=N] [fps=N]` — runs until the
-  SD card is pulled or SIGTERM/INT/HUP.
+- **Run:** `android_auto <sd_path> [audio=0|1|all] [video=800|off]
+  [rect=full|inset|auto|whole] [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]
+  [night=auto|day|night]` — runs until the SD card is pulled or
+  SIGTERM/INT/HUP.
+  - `audio=`: by default only Android Auto's system sounds are offered, so
+    the phone plays music and navigation itself (its speaker, or Bluetooth
+    to the car). `all` also offers media and guidance, which then go silent
+    (the app counts and drops all sound); `0` offers none.
+  - `night=`: `auto` (default) from the car's GPS time and position, `day`
+    or `night` fixed.
   - `video=off`: the video is counted and dropped, nothing is patched.
   - `rect=`: io-media's picture rectangle at the start (default `full`);
     the main knob, turned while the video runs, goes to the next one
@@ -60,11 +67,17 @@ Before the video, and after it, the MMI shows a status page.
   [common/cargps](../common/cargps/cargps.h)) goes to Android Auto as its
   location sensor, once a second while the fix is valid; the phone's GPS
   is never used. `gps=0` offers no location.
+- **Night mode:** from the car's GPS time (UTC, taken only with a fix, then
+  carried on by the monotonic clock) and position: night from sunset + 15
+  min to sunrise − 15 min, NOAA's approximation as in the phone app's
+  `NightMode.kt` ([common/cargps/sun.h](../common/cargps/sun.h)); worked
+  out every 10 s, sent on each change. Day until the first fix after the
+  start. Built, not yet on the car.
 - **USB:** the AOA host from audi_stream_receiver ([common/aoa_host.cpp](../common/aoa_host.cpp)),
   announcing itself as `Android` / `Android Auto`, so the phone starts Android Auto itself.
 - **Frames** ([frame.h](frame.h)) and **session** ([session.cpp](session.cpp)):
   version 1.1 → TLS 1.2 → service discovery → channels (input, sensors,
-  800×480 H.264 video, audio sinks) → video focus → acks and pings.
+  800×480 H.264 video, the system sound sink) → video focus → acks and pings.
   Protobufs written by hand ([common/pb.h](../common/pb.h)) after aasdk's `.proto` files.
 - **TLS** ([tls.cpp](tls.cpp)): mbedTLS client with aasdk's certificate.
   CTR-DRBG is seeded straight from `/dev/urandom` + cycle-counter jitter
@@ -102,6 +115,7 @@ Before the video, and after it, the MMI shows a status page.
 - Once, the rear camera stopped working at the end of a run
   (docs/rear-camera.md §9); why is open.
 - The first ~20 s are slow (phone side).
-- Touch / knob input and audio output not done.
+- Touch / knob input and sound output not done (the phone plays music and
+  navigation itself).
 
 Details: [docs/android-auto.md](../../docs/android-auto.md).

@@ -51,6 +51,6 @@ TESTLIBS_test_quit := -lpthread
 build/test_buttons:    tests/test_buttons.cpp $(BUTTONS) $(call common,log) $(call dir_src,common/ipc)
 build/test_camera:     tests/test_camera.cpp $(addprefix src/common/camera/,vcap.h bap.h state.h takeover.h ipc4.cpp ipc4.h)
 build/test_rate_limit: tests/test_rate_limit.cpp src/common/rate_limit.h
-build/test_cargps:     tests/test_cargps.cpp src/common/cargps/fix.h
+build/test_cargps:     tests/test_cargps.cpp src/common/cargps/fix.h src/common/cargps/sun.h
 build/test_sbc:        tests/test_sbc.cpp $(call commonxx,sbc) build/sbc-host/libsbc.a
 TESTFLAGS_test_sbc := -I$(SBC)

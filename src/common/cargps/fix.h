@@ -34,6 +34,8 @@ struct Fix {
 	u16 heading_d10 = 0;       // 0.1 degree, clockwise from north
 	u16 hdop_d10 = 0;
 	u16 sats_used = 0;
+	u16 year = 0;              // the receiver's date and time, UTC
+	u8 month = 0, day = 0, hour = 0, minute = 0, second = 0;
 
 	// A position worth sending: ndr's status 0, a 2D or 3D fix, not 0/0.
 	bool valid() const { return status == 0 && fix >= 2 && (lat_e6 != 0 || lon_e6 != 0); }
@@ -50,7 +52,35 @@ struct Fix {
 	// least 5 m [inferred: a typical figure for a single-frequency
 	// receiver; the record's own "horizontal error" has no known unit].
 	u32 accuracy_mm() const { return (u32)(hdop_d10 < 10 ? 10 : hdop_d10) * 500; }
+
+	// The date and time are the satellites' (UTC, to the second) only with
+	// a fix: before the first one the receiver may hold a stale or default
+	// time. Also checked for a sane calendar date from 2024 on.
+	bool time_valid() const
+	{
+		return valid() && year >= 2024 && year < 2100 && month >= 1 && month <= 12 && day >= 1 &&
+		       day <= 31 && hour < 24 && minute < 60 && second < 61;
+	}
+	// Seconds since 1970-01-01 UTC (meaningful when time_valid()).
+	i64 utc_s() const;
 };
+
+// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+// days_from_civil).
+inline i64 days_from_civil(i32 y, u32 m, u32 d)
+{
+	y -= m <= 2;
+	i32 era = (y >= 0 ? y : y - 399) / 400;
+	u32 yoe = (u32)(y - era * 400);
+	u32 doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+	u32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return (i64)era * 146097 + (i64)doe - 719468;
+}
+
+inline i64 Fix::utc_s() const
+{
+	return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+}
 
 inline u16 le16(const u8 *p)
 {
@@ -77,6 +107,12 @@ inline bool parse_all_gps(const u8 *p, usize n, Fix &f)
 	f.fix = p[33];
 	f.hdop_d10 = le16(p + 34);
 	f.sats_used = le16(p + 40);
+	f.year = le16(p + 26);
+	f.month = p[28];
+	f.day = p[29];
+	f.hour = p[30];
+	f.minute = p[31];
+	f.second = p[32];
 	return true;
 }
 

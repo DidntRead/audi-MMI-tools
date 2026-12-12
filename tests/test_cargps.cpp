@@ -2,6 +2,7 @@
 #include "types.h"
 #include "check.h"
 #include "fix.h"
+#include "sun.h"
 
 #include <cstring>
 
@@ -146,6 +147,67 @@ void test_wire()
 	CHECK_EQ((i32)get32(w + 24), -1);
 }
 
+void test_time()
+{
+	u8 b[cargps::kAllGpsLen];
+	record(b);                        // 2026-12-12 11:22:33 UTC
+	cargps::Fix f;
+	cargps::parse_all_gps(b, sizeof(b), f);
+	CHECK_EQ(f.year, 2026);
+	CHECK_EQ(f.month, 12);
+	CHECK_EQ(f.day, 12);
+	CHECK_EQ(f.hour, 11);
+	CHECK_EQ(f.minute, 22);
+	CHECK_EQ(f.second, 33);
+	CHECK(f.time_valid());
+	CHECK_EQ(f.utc_s(), (i64)1797074553);
+	CHECK_EQ(cargps::days_from_civil(1970, 1, 1), (i64)0);
+	CHECK_EQ(cargps::days_from_civil(2000, 3, 1), (i64)11017);
+
+	b[33] = 1;                        // no fix: the receiver's own clock
+	cargps::parse_all_gps(b, sizeof(b), f);
+	CHECK(!f.time_valid());
+	record(b);
+	put16(b + 26, 2006);              // a default date before the first fix
+	cargps::parse_all_gps(b, sizeof(b), f);
+	CHECK(!f.time_valid());
+	record(b);
+	b[28] = 13;
+	cargps::parse_all_gps(b, sizeof(b), f);
+	CHECK(!f.time_valid());
+}
+
+bool near_s(i64 a, i64 b)
+{
+	return a - b <= 60 && b - a <= 60;
+}
+
+void test_sun()
+{
+	// NightMode.kt's place, NOAA's formula (values from the same formula in
+	// Python): 12 December 2026 sunrise 06:40:56, sunset 14:31:19 UTC
+	const f64 lat = 52.0, lon = 19.4;
+	i64 rise = 0, set = 0;
+	CHECK(cargps::sun_times(1797074553, lat, lon, rise, set));
+	CHECK(near_s(rise, 1797057656));
+	CHECK(near_s(set, 1797085879));
+	// 21 June: 02:21:38 and 19:05:48 UTC
+	CHECK(cargps::sun_times(1782043200, lat, lon, rise, set));
+	CHECK(near_s(rise, 1782008498));
+	CHECK(near_s(set, 1782068748));
+
+	const i64 day0 = 1797033600;      // 2026-12-12 00:00 UTC
+	CHECK(cargps::is_night(day0 + 6 * 3600, lat, lon));             // 06:00
+	CHECK(!cargps::is_night(day0 + 6 * 3600 + 30 * 60, lat, lon));  // 06:30: sunrise - 11 min
+	CHECK(!cargps::is_night(day0 + 12 * 3600, lat, lon));
+	CHECK(!cargps::is_night(day0 + 14 * 3600 + 40 * 60, lat, lon)); // sunset + 9 min
+	CHECK(cargps::is_night(day0 + 14 * 3600 + 50 * 60, lat, lon));  // sunset + 19 min
+	CHECK(cargps::is_night(day0 + 23 * 3600, lat, lon));
+	// no sunrise (polar night): day, as NightMode.kt
+	CHECK(!cargps::sun_times(day0 + 12 * 3600, 80.0, lon, rise, set));
+	CHECK(!cargps::is_night(day0 + 12 * 3600, 80.0, lon));
+}
+
 } // namespace
 
 int main()
@@ -154,5 +216,7 @@ int main()
 	test_valid();
 	test_units();
 	test_wire();
+	test_time();
+	test_sun();
 	CHECK_DONE();
 }

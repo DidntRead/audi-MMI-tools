@@ -23,10 +23,13 @@
 // Runs until the SD card is pulled or it gets SIGTERM/INT/HUP.
 // Writes <sd>/var/android_auto.log (the previous run's: android_auto.prev.log).
 //
-// usage: android_auto <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole]
-//                     [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]
-//   audio=0     advertise no audio channels (default 1: media, guidance,
-//               system; their PCM is counted and dropped)
+// usage: android_auto <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole]
+//                     [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]
+//   audio=1     (default) offer only Android Auto's system sounds: the phone
+//               then plays music and navigation itself (its speaker, or
+//               Bluetooth to the car). audio=all also offers media and
+//               guidance, which then go silent (counted and dropped);
+//               audio=0 offers none
 //   video=off   count the video and drop it (default 800: on the screen)
 //   rect=       io-media's picture rectangle at the start (default full)
 //   sizein=0    leave the capture at 720 samples a line (default 1: 800)
@@ -36,6 +39,10 @@
 //   gps=0       offer Android Auto no location (default 1: the car's GPS fix
 //               from ndr, common/cargps, each new one while it is valid;
 //               the phone's own GPS is never used then)
+//   night=      Android Auto's night mode (default auto: from the car's GPS
+//               time and position, night from sunset + 15 min to sunrise -
+//               15 min, as the phone app's NightMode.kt; day until the first
+//               fix); day / night: fixed
 #include "types.h"
 #include <cstdarg>
 #include <cstdio>
@@ -56,6 +63,7 @@
 #include "aoa_host.h"
 #include "camera.h"
 #include "cargps.h"
+#include "sun.h"
 #include "native.h"
 #include "takeover.h"
 #include "mono_cond.h"
@@ -78,6 +86,7 @@ constexpr unsigned kCpuWarnPct = 50;
 constexpr unsigned kStatsEveryMs = 10000;
 constexpr unsigned kSessionTickMs = 50;
 constexpr usize   kRxQueueMax = 8u << 20;   // bytes waiting for the session thread
+constexpr unsigned kNightCheckMs = 10000;   // day / night worked out this often
 constexpr unsigned kHeldAckMs = 5;          // a video ack held by the stream: checked this often
 
 // Identification for the AOA handshake: what the Android Auto app expects
@@ -90,10 +99,23 @@ const aoa_host::Config kUsb = {
 	kSessionTickMs,
 };
 
+// Android Auto's night mode: from the car's GPS time and position (Auto),
+// or fixed.
+enum class Night : u8 { Auto, Day, Night };
+
 struct Options {
-	Options() { cfg.location = true; }
+	Options()
+	{
+		cfg.location = true;
+		// system sounds only: Android Auto then plays music and navigation
+		// on the phone (its speaker or Bluetooth to the car), as the phone
+		// app's relay mode does; offered media / guidance sinks would
+		// take them, and this app has no way to play them
+		cfg.audio_media = false;
+	}
 	aa::Config cfg;
 	native::Options video;
+	Night night = Night::Auto;
 };
 
 // The car's fix in Android Auto's units; altitude only with a 3D fix,
@@ -348,10 +370,24 @@ private:
 	void feed_location()
 	{
 		cargps::Latest l;
-		if (!opt_.cfg.location || !cargps::latest(l) || l.seq == gps_seq_)
+		if (!cargps::latest(l) || l.seq == gps_seq_)
 			return;
 		gps_seq_ = l.seq;
 		const cargps::Fix &f = l.fix;
+		if (f.time_valid()) {
+			// the satellites' time, carried on by the monotonic clock
+			// through tunnels and lost fixes
+			if (!have_utc_)
+				log_msg("night: GPS time %04u-%02u-%02u %02u:%02u:%02u UTC", f.year, f.month, f.day, f.hour,
+				        f.minute, f.second);
+			have_utc_ = true;
+			utc_base_s_ = f.utc_s();
+			utc_base_ms_ = l.read_ms;
+			lat_ = f.lat_e6 / 1e6;
+			lon_ = f.lon_e6 / 1e6;
+		}
+		if (!opt_.cfg.location)
+			return;
 		int valid = f.valid() ? 1 : 0;
 		if (valid != gps_valid_) {
 			gps_valid_ = valid;
@@ -364,6 +400,49 @@ private:
 		}
 		if (valid)
 			session_->set_location(to_location(f));
+	}
+
+	// Day or night for Android Auto, worked out every 10 s and logged when
+	// it or its source changes; given to the session on every turn (it
+	// sends a change, and the value to a new session once the phone asks).
+	void follow_night()
+	{
+		unsigned now = log_ms();
+		if (night_src_ == NightSrc::None || now - night_checked_ >= kNightCheckMs) {
+			night_checked_ = now;
+			NightSrc src = opt_.night != Night::Auto ? NightSrc::Fixed
+			             : have_utc_                 ? NightSrc::Gps
+			                                         : NightSrc::NoTime;
+			bool night = opt_.night == Night::Night;
+			i64 utc = utc_base_s_ + (i64)((now - utc_base_ms_) / 1000), rise = 0, set = 0;
+			bool sun = src == NightSrc::Gps && cargps::sun_times(utc, lat_, lon_, rise, set);
+			if (src == NightSrc::Gps)
+				night = cargps::is_night(utc, lat_, lon_);
+			if (src != night_src_ || night != night_) {
+				if (src == NightSrc::Fixed)
+					log_msg("night: %s (fixed by night=)", night ? "night" : "day");
+				else if (src == NightSrc::NoTime)
+					log_msg("night: day until the car's GPS gives the time (needs a fix)");
+				else if (!sun)
+					log_msg("night: no sunrise or sunset at %.2f, %.2f today: day", lat_, lon_);
+				else
+					log_msg("night: %s: %s UTC at %.2f, %.2f; sunrise %s, sunset %s UTC, switching %d min "
+					        "after sunset and before sunrise", night ? "night" : "day", hhmm(utc).c_str(),
+					        lat_, lon_, hhmm(rise).c_str(), hhmm(set).c_str(), cargps::kNightMarginS / 60);
+			}
+			night_src_ = src;
+			night_ = night;
+		}
+		if (session_)
+			session_->set_night(night_);
+	}
+
+	static std::string hhmm(i64 utc_s)
+	{
+		char b[8];
+		i64 d = (utc_s % 86400 + 86400) % 86400;
+		std::snprintf(b, sizeof(b), "%02d:%02d", (int)(d / 3600), (int)(d % 3600 / 60));
+		return b;
 	}
 
 	void run()
@@ -404,6 +483,7 @@ private:
 			if (session_) {
 				session_->tick();
 				feed_location();
+				follow_night();
 				if (native::idr_wanted())
 					session_->request_idr();
 				while (session_->video_unacked() > 0 && native::may_ack())
@@ -435,6 +515,14 @@ private:
 	u64 log_held_ = 0, log_frames_ = 0, log_wait_sum_ = 0;
 	u32 gps_seq_ = 0;
 	int gps_valid_ = -1;               // -1: nothing logged yet
+	bool have_utc_ = false;            // the GPS time has been seen with a fix
+	i64 utc_base_s_ = 0;               // that time (UTC seconds) ...
+	unsigned utc_base_ms_ = 0;         // ... at this log_ms()
+	f64 lat_ = 0, lon_ = 0;            // the last fix with a time
+	enum class NightSrc : u8 { None, Fixed, NoTime, Gps };
+	NightSrc night_src_ = NightSrc::None;
+	unsigned night_checked_ = 0;
+	bool night_ = false;
 };
 
 // --- the screen -------------------------------------------------------------
@@ -660,8 +748,17 @@ bool parse_args(int argc, char *argv[], Options &o)
 {
 	for (int i = 2; i < argc; i++) {
 		const char *a = argv[i];
-		if (std::strncmp(a, "audio=", 6) == 0)
+		if (std::strcmp(a, "audio=all") == 0) {
+			o.cfg.audio = true;
+			o.cfg.audio_media = true;
+		} else if (std::strncmp(a, "audio=", 6) == 0)
 			o.cfg.audio = a[6] != '0';
+		else if (std::strcmp(a, "night=auto") == 0)
+			o.night = Night::Auto;
+		else if (std::strcmp(a, "night=day") == 0)
+			o.night = Night::Day;
+		else if (std::strcmp(a, "night=night") == 0)
+			o.night = Night::Night;
 		else if (std::strncmp(a, "fps=", 4) == 0 && std::atoi(a + 4) >= 0 && std::atoi(a + 4) <= 60)
 			o.cfg.video_fps = (unsigned)std::atoi(a + 4);
 		else if (std::strcmp(a, "video=800") == 0 || std::strcmp(a, "video=off") == 0)
@@ -724,8 +821,8 @@ int main(int argc, char *argv[])
 	opt.cfg.video_fps = 0;                // video=off: ack at once (25 made the phone queue)
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
-		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]\n", argv[0]);
+		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
+		             "[sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	const char *sd_path = argv[1];
@@ -735,10 +832,14 @@ int main(int argc, char *argv[])
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "android_auto: cannot open %s, logging to stdout only\n", path);
 	log_set_tap(tail_tap);
-	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s, location %s",
-	        getpid(), opt.cfg.version_major, opt.cfg.version_minor, opt.cfg.audio ? "on" : "off",
+	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s, location %s, "
+	        "night %s",
+	        getpid(), opt.cfg.version_major, opt.cfg.version_minor,
+	        !opt.cfg.audio ? "off" : opt.cfg.audio_media ? "all (media and guidance dropped)"
+	                                                     : "system sounds only (the phone plays the rest)",
 	        opt.cfg.video_fps ? "paced to " : "at once", opt.cfg.video_fps,
-	        opt.cfg.video_fps ? " fps" : "", opt.cfg.location ? "the car's GPS" : "none");
+	        opt.cfg.video_fps ? " fps" : "", opt.cfg.location ? "the car's GPS" : "none",
+	        opt.night == Night::Auto ? "from the GPS time" : opt.night == Night::Day ? "day" : "night");
 	quit::Config qc;
 	qc.sd_path = sd_path;                     // no watchdog: runs until SD pull / signal
 	qc.cleanup = teardown;
@@ -748,8 +849,8 @@ int main(int argc, char *argv[])
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
 
 	camera::start();                  // before the video: its switch videos wait for the camera
-	if (opt.cfg.location)
-		cargps::start();
+	if (opt.cfg.location || opt.night == Night::Auto)
+		cargps::start();                  // positions, and the time for the night mode
 	opt.video.sd_path = sd_path;
 	std::string verr = native::start(opt.video);
 	if (!verr.empty())
