@@ -283,6 +283,8 @@ With 13–15 satellites in view the drive kept a 3D fix throughout (HDOP
 0.7–1.1). What the nodes hold without reception (a tunnel) is still open
 (§7).
 
+Apps read the fix through `src/common/cargps` (`AllGps` every 250 ms).
+
 This is the raw receiver position. NavCore's map-matched,
 dead-reckoned position is not in these nodes: it leaves through
 MMI3GNavigation's DSI service `SPHydraGoogle`

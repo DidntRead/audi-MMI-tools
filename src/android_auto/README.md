@@ -56,6 +56,10 @@ Before the video, and after it, the MMI shows a status page.
   stream is at most 100 ms ahead of its clock. When a frame had to be
   dropped, the phone is asked for an IDR (video focus native, then
   projected).
+- **Location:** the car's GPS fix (ndr's `AllGps` through
+  [common/cargps](../common/cargps/cargps.h)) goes to Android Auto as its
+  location sensor, once a second while the fix is valid; the phone's GPS
+  is never used. `gps=0` offers no location.
 - **USB:** the AOA host from audi_stream_receiver ([common/aoa_host.cpp](../common/aoa_host.cpp)),
   announcing itself as `Android` / `Android Auto`, so the phone starts Android Auto itself.
 - **Frames** ([frame.h](frame.h)) and **session** ([session.cpp](session.cpp)):
@@ -85,6 +89,9 @@ Before the video, and after it, the MMI shows a status page.
   camera, the picture taken back after it. Before this, the camera showed a
   garbage band on the right (the app wrote 800 back while it was up) and the
   picture never came back after it.
+- The car's GPS as Android Auto's location (log: `gps: the car has a fix`,
+  `aa: SENSOR_REQUEST type 1 ... ok`, `aa: first location sent`, and the
+  `locations` count in each `stats:` line).
 - The end-of-run switch video: it never played before (the loop stopped on
   the quit flag at once). Nothing at the end of a run has been logged on the
   car yet; the card pull ends the log.
@@ -95,7 +102,6 @@ Before the video, and after it, the MMI shows a status page.
 - Once, the rear camera stopped working at the end of a run
   (docs/rear-camera.md §9); why is open.
 - The first ~20 s are slow (phone side).
-- Maps needs the phone's own GPS (no location sensor offered).
 - Touch / knob input and audio output not done.
 
 Details: [docs/android-auto.md](../../docs/android-auto.md).

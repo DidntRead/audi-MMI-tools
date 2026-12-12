@@ -67,4 +67,7 @@ in 0.1°, north/east/vertical speed in cm/s (vertical positive downwards),
 UTC time, DOPs in tenths, 10-byte satellite records. Every node is
 rewritten once a second (`LowLevel` twice).
 
-Still open: the nodes with no reception (tunnel) and `LowLevel`.
+Answered: apps read the fix through [common/cargps](../common/cargps/cargps.h)
+(`AllGps`), which android_auto and the receiver use for Android Auto's
+location. Not planned: what the nodes hold with no reception (a tunnel) and
+`LowLevel`; cargps uses a fix only with status 0 and a 2D or 3D fix.

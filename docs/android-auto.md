@@ -75,7 +75,7 @@ aasdk's source (opencardev/aasdk) where android_auto relies on them.
 | HU certificate + key | Fetched at build time | aasdk's `cert/headunit.crt` (issued by "Google Automotive Link" to JVC Kenwood, valid to 2045) + key, not in the repo. Its dates carry a `-0700` offset mbedTLS refuses without a one-line patch. The current app accepts it (section 7). |
 | Protobuf messages | **Built** | Written and read by hand (`src/common/pb.h`), about 30 messages; no generator. |
 | Input | Partly | The MMI has no touchscreen. Advertise rotary + D-pad. Knob detents and presses are decoded from `/dev/ipc/ch8` [repo]; every button is named (src/common/buttons/README.md); the knob has no push directions on ch8. Declaring no touch screen gives the non-touch layout (focus ring; Maps swaps zoom / recenter for knob ± zoom and pan buttons, none go away), seen on the desk; the app declares a touch screen. |
-| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Works on the car: Android Auto switches to its dark theme. |
+| Sensors | **Built** | Driving status fixed at unrestricted (parked). Night mode from `Session::set_night()`, sent again on every change. The car app never calls it (always day). The phone app's relay mode sets it from the clock: night from sunset + 15 min to sunrise − 15 min for central Poland, or fixed Day / Night (`NightMode.kt`, its "Night mode" setting). Works on the car: Android Auto switches to its dark theme. Location (`SENSOR_LOCATION`, built, not yet on the car): the car app sends the car's GPS fix (ndr's `AllGps`, `common/cargps`, docs/vehicle-data.md §4.1) once a second while it is valid (status 0, 2D or 3D fix), never the phone's; with no fix it sends nothing. The phone app's relay mode gets the car's fix from the receiver (appended to `VIDEO_ACKS`, `proto.h`) and sends it while valid and at most 3 s old, else the phone's own GPS (at most 5 s old, `LocationChooser.kt`). Accuracy = HDOP × 5 m, at least 5 m [estimate]; bearing only above 1 km/h (ndr's heading is 0 parked); no timestamp (the MMI has no wall clock). What Android Auto does with a head unit position, and when it stops coming, is not known [unverified]. |
 | Video | **800 native works** on the car; picture width and rear camera fixes built | Stock, 800 wide is blocked: an SPS crop to 720 stays black (section 4.1). The car app plays Android Auto's 800x480 as it comes, at ~30 fps, with the unit's video path set for 800 in RAM (section 4.1, "Native 800"). The phone app's Android Auto mode re-encodes on the phone instead (section 4.3). |
 | Audio | **Unproven** | Section 4.2. |
 
@@ -454,5 +454,6 @@ the MMI (licence, language, dependencies); these facts are:
 - **Driving restrictions.** A fixed "unrestricted" driving status is
   accepted when parked [repo]; whether the phone insists on real
   speed/gear data while moving is unknown.
-- **Location.** No location sensor is offered, so Maps uses the phone's GPS
-  and asks for its location settings when that is off.
+- **Location.** Whether Android Auto uses the head unit's positions in
+  place of the phone's, and what it does when they stop (a tunnel: the car's
+  raw fix has no dead reckoning), is open.

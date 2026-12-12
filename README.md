@@ -51,9 +51,9 @@ the rear camera library (is the camera up; ch4's telegrams) in
 | [hello11](src/hello11/README.md) | read only: rear-camera, light (night map) and light-sensor / dimming signals on `/dev/ipc/ch4`, `/dev/ipc/ch5`, ndr and slog |
 | [hello12](src/hello12/README.md) | live SBC audio through io-media's Bluetooth reader (DSP decode, own resource manager); a stand-in for the Bluetooth stack's `/dev/wms/player1` |
 | [hello13](src/hello13/README.md) | 800×480 through the DSP: the DM642 and io-media patched in RAM, the GPU driver's capture width set to 800 |
-| [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes |
+| [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes (answered; apps use [common/cargps](src/common/cargps/cargps.h)) |
 | [audi_stream_receiver](src/audi_stream_receiver/README.md) | Android Auto from the phone over USB (AOA) as hardware H.264; phone app in [android/](android/) ([docs/android-auto.md](docs/android-auto.md) §4.3) |
-| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video on screen through the DM642 at ~30 fps, the unit set for 800 in RAM (works on the car; full-width picture and rear camera handling built, not yet on the car) |
+| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video on screen through the DM642 at ~30 fps, the unit set for 800 in RAM (works on the car; full-width picture, rear camera handling and the car's GPS as Android Auto's location built, not yet on the car) |
 | [runner](src/runner/README.md) | test menu: lists every binary in the card's `apps/` by file name; the main knob chooses, its press runs it (run.sh starts it) |
 
 Which apps a card gets by default, their timeouts and arguments:
