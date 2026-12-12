@@ -38,7 +38,12 @@ Before the video, and after it, the MMI shows a status page.
   make sd                        # app + aa/headunit.crt, .key on the card (runner menu)
   make test                      # session against a fake phone + protobuf check
   make aa-host                   # desk test: the PC is the head unit (saves + plays the video)
+  make aa-host AA_HOST_ARGS="--play --location 50.0614,19.9366"   # + a fixed head unit position
   ```
+
+  `--location LAT,LON` offers a location sensor and sends that position once
+  a second (`--location-for S`: only for the first S seconds, as in a
+  tunnel). It tests whether Android Auto uses the head unit's position.
 
   The first build fetches mbedTLS 3.6.7 and aasdk's head unit certificate
   into `third_party/` (pinned SHA-256s).

@@ -17,12 +17,18 @@
 // (execv), like tools/aoa_host.py.
 //
 // usage: aa_host [--out DIR] [--cert DIR] [--play] [--no-audio] [--version M.m] [--tls N] [--fps N]
-//                [--margins W H] [--ui-config] [--aspect E4] [--dpi N]
+//                [--margins W H] [--ui-config] [--aspect E4] [--dpi N] [--location LAT,LON] [--location-for S]
 //   --fps N  ack video frames at most N per second (default 25, 0 = at once)
 //   --margins W H  VideoConfiguration width_margin / height_margin
 //   --ui-config    also ui_config margins (right W, bottom H): UI area top-left
 //   --aspect E4    pixel_aspect_ratio_e4 (e.g. 11111 = pixels 1.11x wider)
 //   --dpi N        density (default 140)
+//   --location LAT,LON  offer a location sensor and send this fixed position
+//                  (degrees, parked, +-5 m) once a second: with the phone's
+//                  location on, Maps there = Android Auto uses the head unit's
+//                  position, Maps at the phone's real place = it ignores it
+//   --location-for S  stop sending after S seconds (what Android Auto does
+//                  when the head unit's positions stop, as in a tunnel)
 #include "types.h"
 #include <atomic>
 #include <csignal>
@@ -226,8 +232,15 @@ private:
 	FILE      *video_ = nullptr, *audio_[3] = {}, *player_ = nullptr;
 };
 
+// A fixed desk position (--location) and how long to send it.
+struct DeskLocation {
+	bool          on = false;
+	aa::Location  l;
+	unsigned      for_s = 0;      // 0: for the whole session
+};
+
 void run_session(Accessory &a, const aa::Config &cfg, const std::string &cert, const std::string &key,
-                 const std::string &out, bool play)
+                 const std::string &out, bool play, const DeskLocation &loc)
 {
 	Desk desk(a, out, play);
 	aa::Session s(cfg, desk);
@@ -256,6 +269,8 @@ void run_session(Accessory &a, const aa::Config &cfg, const std::string &cert, c
 
 	s.start(cert, key);
 	unsigned last_stats = log_ms();
+	unsigned last_loc = 0, loc_from = 0;
+	bool loc_stopped = false;
 	while (!quit && !desk.failed && s.phase() != aa::Phase::Failed && s.phase() != aa::Phase::Ended) {
 		std::deque<std::vector<u8>> q;
 		{
@@ -266,16 +281,30 @@ void run_session(Accessory &a, const aa::Config &cfg, const std::string &cert, c
 		for (const auto &b : q)
 			s.rx(b.data(), b.size());
 		s.tick();
+		// once a second while running (set_location drops it until the
+		// phone has asked); the --location-for clock starts with the first
+		if (loc.on && !loc_stopped && s.phase() == aa::Phase::Running && log_ms() - last_loc >= 1000) {
+			last_loc = log_ms();
+			u64 sent = s.stats().locations;
+			s.set_location(loc.l);
+			if (sent == 0 && s.stats().locations == 1)
+				loc_from = last_loc;
+			if (loc.for_s > 0 && s.stats().locations > 0 && last_loc - loc_from >= loc.for_s * 1000) {
+				loc_stopped = true;
+				log_msg("location: stopped after %u s (%llu sent), as in a tunnel", loc.for_s,
+				        (unsigned long long)s.stats().locations);
+			}
+		}
 		if (log_ms() - last_stats >= 10000) {
 			last_stats = log_ms();
 			const aa::Stats &st = s.stats();
 			log_msg("stats: video %llu frames %llu KB, audio %llu/%llu/%llu KB, rtt %u ms, pings %u/%u; "
-			        "pace %u fps: %llu acks held (max %u ms), frame age +%u ms (max +%u ms)",
+			        "pace %u fps: %llu acks held (max %u ms), frame age +%u ms (max +%u ms); %llu locations",
 			        (unsigned long long)st.video_frames, (unsigned long long)(st.video_bytes >> 10),
 			        (unsigned long long)(st.audio_bytes[0] >> 10), (unsigned long long)(st.audio_bytes[1] >> 10),
 			        (unsigned long long)(st.audio_bytes[2] >> 10), st.last_rtt_ms, st.pongs, st.pings_sent,
 			        cfg.video_fps, (unsigned long long)st.acks_held, st.ack_wait_ms_max, st.age_ms,
-			        st.age_ms_max);
+			        st.age_ms_max, (unsigned long long)st.locations);
 		}
 	}
 	if (quit && s.phase() == aa::Phase::Running) {
@@ -295,10 +324,12 @@ int main(int argc, char **argv)
 	std::string out = ".", cert_dir = "third_party/aasdk-cert";
 	bool play = false;
 	aa::Config cfg;
+	DeskLocation loc;
 	int tls = 1;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		unsigned m, n;
+		f64 lat, lon;
 		if (a == "--out" && i + 1 < argc)
 			out = argv[++i];
 		else if (a == "--cert" && i + 1 < argc)
@@ -323,10 +354,19 @@ int main(int argc, char **argv)
 			cfg.pixel_aspect_e4 = (unsigned)std::atoi(argv[++i]);
 		else if (a == "--dpi" && i + 1 < argc)
 			cfg.dpi = (unsigned)std::atoi(argv[++i]);
+		else if (a == "--location" && i + 1 < argc && std::sscanf(argv[++i], "%lf,%lf", &lat, &lon) == 2 &&
+		         lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+			loc.on = cfg.location = true;
+			loc.l.lat_e7 = (i32)(lat * 1e7 + (lat < 0 ? -0.5 : 0.5));
+			loc.l.lon_e7 = (i32)(lon * 1e7 + (lon < 0 ? -0.5 : 0.5));
+			loc.l.accuracy_mm = 5000;
+			loc.l.speed_mm_s = 0;
+		} else if (a == "--location-for" && i + 1 < argc)
+			loc.for_s = (unsigned)std::atoi(argv[++i]);
 		else {
 			std::fprintf(stderr, "usage: %s [--out DIR] [--cert DIR] [--play] [--no-audio] "
 			                     "[--version M.m] [--tls N] [--fps N] [--margins W H] [--ui-config] "
-			                     "[--aspect E4] [--dpi N]\n", argv[0]);
+			                     "[--aspect E4] [--dpi N] [--location LAT,LON] [--location-for S]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -339,6 +379,9 @@ int main(int argc, char **argv)
 	log_msg("video: %ux%u, margins %u x %u%s, dpi %u, pixel aspect e4 %u", cfg.video_w, cfg.video_h,
 	        cfg.margin_w, cfg.margin_h, cfg.ui_config ? " + ui_config (UI top-left)" : "", cfg.dpi,
 	        cfg.pixel_aspect_e4);
+	if (loc.on)
+		log_msg("location: offering a location sensor, fixed at %.5f, %.5f (+-5 m)%s", (f64)loc.l.lat_e7 / 1e7,
+		        (f64)loc.l.lon_e7 / 1e7, loc.for_s ? ", stops after the given seconds" : "");
 	aa::Tls::set_debug(tls);
 	std::signal(SIGINT, on_signal);
 	std::signal(SIGTERM, on_signal);
@@ -379,7 +422,7 @@ int main(int argc, char **argv)
 			Accessory a;
 			if (open_accessory(acc, a)) {
 				log_msg("accessory open: IN 0x%02x OUT 0x%02x (%u B packets)", a.in, a.out, a.out_packet);
-				run_session(a, cfg, cert, key, out, play);
+				run_session(a, cfg, cert, key, out, play, loc);
 				libusb_release_interface(a.h, a.iface);
 			} else {
 				log_msg("accessory: no ff/ff interface with bulk IN + OUT, or claim failed");
