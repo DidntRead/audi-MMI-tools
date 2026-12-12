@@ -491,9 +491,12 @@ int main(int argc, char *argv[])
 			std::snprintf(why, sizeof(why), "MARK %u (knob click)", marks);
 			log_all(why);
 		}
+		// Fresh time, read after `reading`: `now` is older than the screen
+		// redraw, and the sampler may have set read_since after it.
 		int r = reading;
-		if (r >= 0 && now - read_since >= kStuckMs && !stuck_logged) {
-			log_msg("STUCK: a read of %s has waited %u ms", gps::kNodes[r].name, now - read_since);
+		unsigned since = read_since, t = log_ms();
+		if (r >= 0 && (int)(t - since) >= (int)kStuckMs && !stuck_logged) {
+			log_msg("STUCK: a read of %s has waited %u ms", gps::kNodes[r].name, t - since);
 			stuck_logged = true;
 		}
 		if (sleep_quit(100))
