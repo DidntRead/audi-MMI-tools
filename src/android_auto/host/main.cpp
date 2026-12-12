@@ -179,8 +179,11 @@ public:
 			// No input probing (by default ffplay reads ~5 s of stream first and then
 			// plays that backlog at its own rate, so the picture stays seconds behind)
 			// and an external clock, so each frame is shown as soon as it is decoded.
+			// No -fflags nobuffer: it drops the packets read while probing, which are
+			// the codec config and the first IDR, and Android Auto may send the next
+			// IDR only a minute later, so the window stayed hidden until then.
 			player_ = popen("ffplay -loglevel warning -window_title 'Android Auto (desk)' "
-			                "-fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
+			                "-flags low_delay -probesize 32 -analyzeduration 0 "
 			                "-sync ext -framedrop -f h264 -", "w");
 			if (player_ == nullptr)
 				log_msg("cannot start ffplay");
