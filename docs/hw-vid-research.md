@@ -504,7 +504,9 @@ receiver's catch-up logic already handles the latter.
 5. Done: hello13 `zoom`. The edges are io-media's fit (black band) and
    the panel's left edge (§3.6). Next: `SIZE_IN` 800 with destination
    ~12,0–889,480, the whole 800 picture on screen (the 720-sample capture
-   still limits the detail to ~720 columns).
+   still limits the detail to ~720 columns). hello13 `fit` measures it on
+   the ruler clip (0–889, 12–889, and 1:1 shifted by 8 / 12 / 16 columns);
+   built, not yet run on the car.
    **android_auto** plays Android Auto's own 800x480 this way on the car
    (patches, `SIZE_IN` 800, ~30 fps). With destination 0..720 its picture
    covered ~80 % of the panel's width, as the scale predicts (§3.6); it now

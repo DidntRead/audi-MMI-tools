@@ -3,25 +3,30 @@
 // With the DSP patched for 800, the 800x480 picture is whole, sample for
 // sample, in the DSP's frames and in the GPU's capture buffers, yet the
 // panel shows it without its left ~12 columns and with a black band at the
-// right; a 720 signal through the same capture shows whole. The test run by
-// default asks io-media itself: its renderer fits every video into the
-// output with an automatic source crop and black bars (0x08186f80, with
-// RenderBlackBar), worked out on a 720x480 grid, so an 800-wide stream gets
-// a different rectangle than a 720 one. The trackplayer graph takes a
-// custom rectangle instead (SETVIDEOPROPERTIES, common/iom.h):
+// right; a 720 signal through the same capture shows whole. io-media's
+// renderer fits every video into the output with an automatic source crop
+// and black bars (0x08186f80, with RenderBlackBar); the trackplayer graph
+// takes a custom rectangle instead (SETVIDEOPROPERTIES, common/iom.h). Its
+// destination is scaled by 720 / the stream's width, and the panel hides the
+// video layer's first ~10 columns (zoom). The test run by default:
 //
-//   zoom     the 720 ruler clip: io-media's video status, then a 2x zoom
-//            (proves the devctl acts), the whole capture to the whole
-//            output, a quarter-size output, auto again. Then the DSP and
-//            io-media set for 800 (as full800) and the 800 ruler clip:
-//            status under auto, the whole capture to the whole output on
-//            the 720 and the 800 grid, then devg-NVMiniRM's SIZE_IN 800
-//            (all 800 columns squeezed into the capture, as port800) with
-//            the whole-capture rectangle, auto again, SIZE_IN back. Then
-//            all back, and 720 again.
+//   fit      the DSP and io-media set for 800 (as full800), devg-NVMiniRM's
+//            SIZE_IN 800 (all 800 columns in the capture) and the 800 ruler
+//            clip; every 8 s a destination: A 0-889 (the panel's width,
+//            1:1), B 12-889 (squeezed past the hidden columns), C/D/E 12, 8,
+//            16 to x1 + 889 (1:1, moved right: does io-media take x2 past
+//            889?), F auto. Then all back, and 720 again. The ruler's
+//            8-pixel columns count the columns lost at each edge on film.
 //
 // Answered, kept as evidence, run only when named (or with "all"):
 //
+//   zoom     the 720 ruler clip: a 2x zoom, the whole capture to the whole
+//            output, a quarter-size output, auto. Then the 800 ruler clip
+//            (DSP and io-media set for 800): the whole capture to dst
+//            0-720 and 0-800, SIZE_IN 800, auto. The devctl acts; dst
+//            0-800 on the 800 signal covers ~720 panel columns (= auto's
+//            band), so the panel's width needs x2 ~889; the left ~10
+//            columns are lost whenever x1 is 0, the 720 clip too.
 //   ovl      the 720 ruler clip, then the DSP and io-media set for 800 (as
 //            full800) and the 800 ruler clip. 4 s into each: four BAR0
 //            pages read twice (the overlay PVIDEO 0x8000, the media port
@@ -77,7 +82,7 @@
 // planes dspframe_*.y with their index files, devg-NVMiniRM's mappings,
 // pidin output, the system log).
 //
-// usage: hello13 <sd_path> [test,test,...|all]   (default: zoom)
+// usage: hello13 <sd_path> [test,test,...|all]   (default: fit)
 #include "types.h"
 
 extern "C" {
@@ -122,7 +127,7 @@ constexpr const char *kClip720 = "c13_h264_480.h264";
 constexpr const char *kClip800 = "c13_h264_800.h264";
 constexpr const char *kClipR720 = "c13r_h264_480.h264";   // the ruler clips
 constexpr const char *kClipR800 = "c13r_h264_800.h264";
-constexpr const char *kDefaultTests = "zoom";
+constexpr const char *kDefaultTests = "fit";
 constexpr const char *kLivePath = "/dev/hello13/live.mp4";
 constexpr const char *kFooter = "hello13 - 800 wide? Pull the SD card to stop.";
 
@@ -147,6 +152,13 @@ struct Test {
 };
 
 const Test kTests[] = {
+	{"fit", "800 wide to the panel's edges (about 2.5 min)",
+	 "The media service and the video processor set for 800 wide (in RAM only, put back "
+	 "afterwards), then the 800 ruler video for about a minute: the picture's size and place "
+	 "change every 8 s. Film straight on with both screen edges in view. Each time say out "
+	 "loud: GREEN stripe at the LEFT whole? RED stripe at the right whole? A black band "
+	 "anywhere? If the video or radio stays broken afterwards, restart the MMI (MENU + main "
+	 "knob + top-right key)."},
 	{"zoom", "the media service's own picture rectangle (about 3.5 min)",
 	 "The 720 ruler video: the picture changes every 6 s (2x zoom, normal, quarter size, "
 	 "normal). Then the media service and the video processor set for 800 wide (in RAM only, "
@@ -2190,7 +2202,9 @@ bool zoom_stream(const Clip &clip, const char *name, const std::vector<ZoomStep>
 	return go;
 }
 
-bool run_zoom()
+// What the 800 runs need: the clips, the DSP, its patch plan, io-media's
+// size-check page. Empty = ready.
+std::string prepare_800(std::vector<pure::WordPatch> &plan)
 {
 	if (!gpu.is_open())
 		gpu.open();
@@ -2201,11 +2215,60 @@ bool run_zoom()
 		err = load_clip(clipr800);
 	if (err.empty())
 		err = ensure_dsp();
-	std::vector<pure::WordPatch> plan;
 	if (err.empty())
 		err = dsp_plan(plan);
 	if (err.empty())
 		err = ensure_page(size_page);
+	return err;
+}
+
+// io-media's size check and the DSP set for 800 (as full800), with the 25 fps
+// kick between them. False: stop (logged and in the summary).
+bool apply_800(const char *test, const char *step, const std::vector<pure::WordPatch> &plan)
+{
+	std::string err = size_page.set(800);
+	bool go = true;
+	if (err.empty())
+		go = label(step, "A few seconds of the 720 video at 25 frames a second so the media service "
+		                 "restarts its capture. Nothing to do.") &&
+		     kick("kick25");
+	if (go && err.empty()) {
+		for (const pure::WordPatch &p : plan)
+			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
+		unsigned held = 0;
+		dsp_applied = plan;
+		dsp_active = true;
+		err = dsp.paged_write(nvts_pid, plan, false, &held);
+		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
+		if (!err.empty() && err.find(" holds ") != std::string::npos)
+			dsp_active = false;
+	}
+	if (!err.empty()) {
+		log_msg("FAIL %s: %s", test, err.c_str());
+		summary.push_back(std::string(test) + ": " + err);
+		return false;
+	}
+	return go;
+}
+
+bool after_720(const char *step)
+{
+	return label(step, "Everything set back; the normal video after a short 25 fps one. Green stripe "
+	                   "at the left, normal size?") &&
+	       kick("back25") && play_live(clipr720, "after720", 30, 10000, 60000, [](unsigned t) {
+		       static bool done = false;
+		       if (!done && t >= 3000) {
+			       done = true;
+			       zoom_log("after720");
+		       }
+	       });
+}
+
+bool run_zoom()
+{
+	std::vector<pure::WordPatch> plan;
+	std::string err = prepare_800(plan);
 	if (!err.empty()) {
 		log_msg("FAIL zoom: %s", err.c_str());
 		summary.push_back("zoom: " + err);
@@ -2225,28 +2288,7 @@ bool run_zoom()
 	          zoom_stream(clipr720, "zoom720", s720, 30000);
 	if (!go)
 		return false;
-	err = size_page.set(800);
-	if (err.empty())
-		go = label("2 of 4: switching", "A few seconds of the 720 video at 25 frames a second so the "
-		                                "media service restarts its capture. Nothing to do.") &&
-		     kick("kick25");
-	if (go && err.empty()) {
-		for (const pure::WordPatch &p : plan)
-			log_msg("dsp 0x%08x %s: 0x%08x -> 0x%08x", p.addr, p.what.c_str(), p.old_v, p.new_v);
-		unsigned held = 0;
-		dsp_applied = plan;
-		dsp_active = true;
-		err = dsp.paged_write(nvts_pid, plan, false, &held);
-		log_msg("RESULT dsp 800: %s (%u words, devg-NVTS stopped %u us)",
-		        err.empty() ? "written" : err.c_str(), (unsigned)plan.size(), held);
-		if (!err.empty() && err.find(" holds ") != std::string::npos)
-			dsp_active = false;
-	}
-	if (!err.empty()) {
-		log_msg("FAIL zoom: %s", err.c_str());
-		summary.push_back("zoom: " + err);
-		go = false;
-	}
+	go = apply_800("zoom", "2 of 4: switching", plan);
 	// The capture holds source columns 0..719 until SIZE_IN 800 squeezes all
 	// 800 into it.
 	const std::vector<ZoomStep> s800 = {
@@ -2267,15 +2309,59 @@ bool run_zoom()
 	undo_all();
 	if (!go || quit::stopping())
 		return false;
-	return label("4 of 4: all back", "Everything set back; the normal video after a short 25 fps "
-	                                  "one. Green stripe at the left, normal size?") &&
-	       kick("back25") && play_live(clipr720, "after720", 30, 10000, 60000, [](unsigned t) {
-		       static bool done = false;
-		       if (!done && t >= 3000) {
-			       done = true;
-			       zoom_log("after720");
-		       }
-	       });
+	return after_720("4 of 4: all back");
+}
+
+// ---- fit: the rectangle that puts all 800 columns on the panel ----
+//
+// From zoom: io-media scales the destination by 720 / the stream's width, so
+// on the 800 signal dst x2 889 (800 * 800 / 720) reaches the panel's right
+// edge, and the panel hides the video layer's first ~10 columns whenever dst
+// x1 is 0. With SIZE_IN 800 the capture holds all 800 columns (src stays on
+// the 720 grid). The ruler's 8-pixel black / white columns and the ticks
+// every 50 count the columns lost at each edge on the film; 1:1 under `full`
+// (889 * 720 / 800 = 800 panel columns for 800 source columns).
+bool run_fit()
+{
+	std::vector<pure::WordPatch> plan;
+	std::string err = prepare_800(plan);
+	if (!err.empty()) {
+		log_msg("FAIL fit: %s", err.c_str());
+		summary.push_back("fit: " + err);
+		return !quit::stopping();
+	}
+	if (!apply_800("fit", "1 of 3: switching", plan)) {
+		undo_all();
+		return false;
+	}
+	using K = ZoomStep::Kind;
+	const i32 src[4] = {0, 0, 720, 480};
+	auto rect = [&src](unsigned at, const char *tag, i32 x1, i32 x2) {
+		ZoomStep s{at, tag, K::Rect, {}, {x1, 0, x2, 480}};
+		std::memcpy(s.src, src, sizeof(s.src));
+		return s;
+	};
+	const std::vector<ZoomStep> steps = {
+		{3000, "capture 800", K::SizeOn, {}, {}},
+		{4500, "status", K::Log, {}, {}},
+		rect(6000, "A full", 0, 889),        // 1:1, left ~10 hidden?
+		rect(14000, "B inset 12", 12, 889),  // squeezed 1.4 %, both stripes whole?
+		rect(22000, "C shift 12", 12, 901),  // 1:1 moved right: io-media takes x2 past 889?
+		rect(30000, "D shift 8", 8, 897),
+		rect(38000, "E shift 16", 16, 905),
+		{46000, "F auto", K::Auto, {}, {}},
+		{52000, "capture back", K::SizeOff, {}, {}},
+	};
+	bool go = label("2 of 3: 800x480 ruler video",
+	                "The 800x480 ruler video for 56 s. Every 8 s the picture changes (A to F, "
+	                "the letter is in the log). At each say: GREEN stripe at the left whole? RED "
+	                "stripe at the right whole? Black band at either edge? Hold the camera still, "
+	                "straight on, both screen edges in the picture.") &&
+	          zoom_stream(clipr800, "fit800", steps, 56000);
+	undo_all();
+	if (!go || quit::stopping())
+		return false;
+	return after_720("3 of 3: all back");
 }
 
 bool run_test(int n, int total, const Test &t)
@@ -2287,6 +2373,8 @@ bool run_test(int n, int total, const Test &t)
 	if (sleep_quit(kLabelMs))
 		return false;
 	ui::hide();
+	if (std::strcmp(t.name, "fit") == 0)
+		return run_fit();
 	if (std::strcmp(t.name, "zoom") == 0)
 		return run_zoom();
 	if (std::strcmp(t.name, "ovl") == 0)

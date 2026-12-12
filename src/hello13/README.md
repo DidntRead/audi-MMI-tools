@@ -8,9 +8,9 @@ written to flash. Written in C++ ([docs/cpp-apps.md](../../docs/cpp-apps.md)).
 
 | Test | What | Question |
 |---|---|---|
-| `zoom` | io-media's own picture rectangle (docs/hw-vid-research.md §3.6), set through the trackplayer graph's `SETVIDEOPROPERTIES` devctl. The 720 ruler clip at 30 fps: io-media's video status, then every 6 s a 2× zoom (src 180,120–540,360), the whole capture to the whole output (0,0–720,480 both), a quarter-size output (dst 0,0–360,240), auto. Then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip for 56 s: status under auto, then every 8 s the whole capture to the whole output, the same with dst on an 800 grid, devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns squeezed into the capture) with the whole-capture rectangle, auto, `SIZE_IN` back. Then all back, and 720 again | does the devctl move the picture at all? Is the 800 signal's lost left edge and black band io-media's automatic fit, and does a custom rectangle show the whole 800 picture? |
+| `fit` | the rectangle that puts all 800 columns on the panel. io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick, then the 800 ruler clip for 56 s with devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns in the capture; src stays 0,0–720,480). Every 8 s a destination: A 0,0–889,480 (the panel's width: 889 × 720 / 800 = 800 columns, 1:1), B 12,0–889,480 (squeezed ~1.4 % past the hidden columns), C/D/E 12, 8 and 16 to x1 + 889 (1:1, moved right), F auto; `SIZE_IN` back. Then all back, and 720 again | how many columns does each edge lose under A (the ruler's 8-pixel columns, 1:1)? Are both stripes whole under B? Does io-media take x2 past 889 (C–E), and which x1 brings the green stripe in whole? |
 
-This runs by default (about 3.5 minutes). Every change is in RAM or in
+This runs by default (about 2.5 minutes). Every change is in RAM or in
 io-media's renderer, put back at the end of its stream and on every exit
 path (auto again, through a graph made for it if the stream is gone), and a
 reboot undoes it in any case.
@@ -20,6 +20,7 @@ only when named (`hello13 <sd> cap800`) or with `all`:
 
 | Test | What | Question |
 |---|---|---|
+| `zoom` | io-media's own picture rectangle (docs/hw-vid-research.md §3.6), set through the trackplayer graph's `SETVIDEOPROPERTIES` devctl. The 720 ruler clip at 30 fps: io-media's video status, then every 6 s a 2× zoom (src 180,120–540,360), the whole capture to the whole output (0,0–720,480 both), a quarter-size output (dst 0,0–360,240), auto. Then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip for 56 s: status under auto, then every 8 s the whole capture to the whole output, the same with dst on an 800 grid, devg-NVMiniRM's `SIZE_IN` 800 (all 800 columns squeezed into the capture) with the whole-capture rectangle, auto, `SIZE_IN` back. Then all back, and 720 again | does the devctl move the picture at all? Is the 800 signal's lost left edge and black band io-media's automatic fit, and does a custom rectangle show the whole 800 picture? |
 | `ovl` | the 720 ruler clip at 30 fps; then io-media's size check and the DSP set for 800 (as `full800`), a 25 fps kick and the 800 ruler clip. 4 s into each: four BAR0 pages read twice, 200 ms apart (the overlay PVIDEO 0x8000, the media port 0x200000, the CRTC 0x600000, the RAMDAC / flat panel 0x680000), and the words that are stable within each signal but differ between them logged. Then three more 800 runs, each after a kick, with the NTSC table's h-sync moved from 816..856 to 800..856, 832..856 and 816..840. Then all back, and 720 again | which register makes the panel drop the 800 signal's left ~12 columns and show a black band at the right? Does the loss follow the DSP's h-sync? |
 | `dump720` | the 720 ruler clip (`c13r_h264_480.h264`) at 30 fps, nothing patched. The capture records step through 720 in / 720 out (as io-media set them), 800 / 720 at 7 s, 768 / 768 at 14 s, back at 21 s. 4 s into each step: the media port and the DSP's register blocks (EMIFA, PERCFG, VP0, VP1, VP2) and the capture buffers read from the GPU's memory. After the stream: DSP memory searched for the video-port frame descriptors, their Y planes read | what a capture buffer holds for today's 720 signal, sample for sample; what the port writes past the 720 picture; where the DSP's frames are |
 | `dump800` | io-media's size check and the DSP set for 800 as in `full800`, plus the NTSC table's default value black → magenta; the 800 ruler clip through the same steps, buffers and frames; then all back and 720 again | which samples does the 800 signal carry, and where is the panel's missing left edge lost? |
@@ -137,6 +138,19 @@ pixels of a line are written):
 A DSP Y plane is 8-bit luma, its pitch × 480 (or 576):
 `ffmpeg -f rawvideo -pix_fmt gray -s 800x480 -i dspframe_....y out.png`.
 
+| `fit` line | Meaning |
+|---|---|
+| `RESULT zoom fit800 3.0 s capture 800: SIZE_IN width 800: set` | the capture takes all 800 columns |
+| `RESULT zoom fit800 6.0 s A full: src 0,0-720,480 -> dst 0,0-889,480: set` | step A went in (an errno instead: io-media refused the rectangle; C–E: x2 past 889 refused) |
+| `RESULT zoom fit800 46.0 s F auto: auto: set`, `RESULT rm revert`, `RESULT dsp revert: back` | everything put back |
+
+| Seen in `fit` (film) | Meaning |
+|---|---|
+| A: red stripe whole at the right edge, the first N 8-pixel columns missing at the left | 889 is the right x2; the panel hides N columns, so x1 ≈ N × 0.9 |
+| B: both stripes whole, no band | 12,0–889,480 shows every column (squeezed ~1.4 %) |
+| C–E: green stripe whole, red stripe cut by the same amount | the rectangle may pass the panel; the smallest x1 with the green stripe whole is the shift |
+| C–E: picture squeezed instead of cut, or as A | io-media clamps x2 to 889 (or to its grid) |
+
 | `zoom` line | Meaning |
 |---|---|
 | `zoom zoom800 2.5 s status: status 800x480, aspect 166/100; info ...` | io-media's video status (width, height, the aspect class it picked) and the 68 GETVIDEOINFO bytes as words, under auto |
@@ -194,6 +208,8 @@ The older line tables (port720 / port800):
 
 What the tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
+
+- `fit`: built, not yet run on the car.
 
 - `zoom` (filmed): `SETVIDEOPROPERTIES` works: the 2× zoom and the
   quarter-size picture show as asked, auto restores the fit. The
