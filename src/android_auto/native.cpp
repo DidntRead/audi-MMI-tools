@@ -2,11 +2,13 @@
 #include "native.h"
 #include "types.h"
 
+#include "camera.h"
 #include "h264.h"
 #include "hw_stream.h"
 #include "live_stream.h"
 #include "csmp4.h"
 #include "native800.h"
+#include "takeover.h"
 #include "vout.h"
 
 extern "C" {
@@ -49,6 +51,7 @@ constexpr u32 kRingBytes = 8u << 20;
 constexpr unsigned kLogRefusals = 5;
 constexpr unsigned kMaxRestarts = 5;         // io-media errors in a row before giving up
 constexpr usize kEarlyMax = 32;              // frames kept while the stream is being made
+constexpr unsigned kCameraWaitMs = 60000;    // a switch video waits this long for the rear camera to go
 
 struct Clip {
 	std::vector<u8> data;
@@ -150,6 +153,21 @@ std::string load_clip(const std::string &path)
 // the stream after it.
 std::string play_switch(const char *what, unsigned ms, bool keep, bool show = true)
 {
+	// The switch video changes the TV standard, and io-media restarts the
+	// capture that the HMI's rear camera shares: not while it is up.
+	bool at_end = quit.load();              // the app is stopping: it still has to play
+	unsigned tw = log_ms();
+	bool waited = false;
+	while (!camera::clear() && log_ms() - tw < kCameraWaitMs && (at_end || !quit)) {
+		waited = true;
+		usleep(100 * 1000);
+	}
+	if (!camera::clear()) {
+		log_msg("video: %s: skipped, the rear camera is up (waited %u ms)", what, log_ms() - tw);
+		return "the rear camera is up";
+	}
+	if (waited)
+		log_msg("video: %s: waited %u ms for the rear camera to go", what, log_ms() - tw);
 	HwOptions o;
 	o.cfg.sps = clip.sps;
 	o.cfg.pps = clip.pps;
@@ -170,7 +188,7 @@ std::string play_switch(const char *what, unsigned ms, bool keep, bool show = tr
 	video_held = false;
 	unsigned t0 = log_ms();
 	u64 next = 0;
-	while (err.empty() && !quit) {
+	while (err.empty() && (at_end || !quit)) {
 		u64 due = (u64)(log_ms() - t0) * 25 / 1000 + 1;
 		for (; next < due; next++) {
 			const h264::Range &r = clip.frames[next % clip.frames.size()];
@@ -400,6 +418,10 @@ void run()
 	unsigned play_seen = 0, last_hold = 0, restarts = 0;
 	bool size_in_done = false, playing_logged = false;
 	unsigned rect_set = ~0u;
+	// The rear camera: the HMI shows it through the same capture and puts
+	// its own screen back afterwards, never ours (docs/rear-camera.md §9).
+	camera::Takeover takeover;
+	bool cam_up = false;
 
 	while (!quit) {
 		bool do_end = false, do_config = false, do_restart = false;
@@ -444,6 +466,37 @@ void run()
 		}
 
 		HwStream *h = hw.get();               // only this thread changes hw
+		if (camera::active() && !cam_up) {
+			// ~1 s before the HMI takes VCAP 0 (BAP): the capture records and
+			// io-media's fit as the camera expects them
+			cam_up = true;
+			log_msg("video: the rear camera is up: the stream goes on behind it");
+			nat.pause_size_in();
+			if (h != nullptr && h->playing() && patched && rect_set != (unsigned)v800::Rect::Auto)
+				nat.set_rect(&h->player(), v800::Rect::Auto);
+			rect_set = (unsigned)v800::Rect::Auto;
+		}
+		using Action = camera::Takeover::Action;
+		switch (takeover.tick(h != nullptr && h->video_on(), camera::active(), camera::clear(), log_ms())) {
+		case Action::Retake:
+			log_msg("video: the rear camera has gone: the picture comes back");
+			vout::retake(vout::Mode::Weave);
+			break;
+		case Action::ShowAgain:
+			vout::show_again();
+			break;
+		case Action::GiveBack:
+			log_msg("video: the rear camera started as the picture came back: the camera goes first");
+			vout::give_back();
+			break;
+		case Action::None:
+			break;
+		}
+		if (cam_up && camera::clear() && !takeover.taken()) {
+			cam_up = false;
+			nat.resume_size_in();
+			rect_set = ~0u;                  // ours again
+		}
 		if (h == nullptr) {
 			usleep(20 * 1000);
 			continue;
@@ -487,12 +540,12 @@ void run()
 			           v800::rect_name((v800::Rect)(rect_idx.load() % v800::kRects)));
 		}
 		unsigned want_rect = rect_idx.load() % v800::kRects;
-		if (h->playing() && patched && want_rect != rect_set) {
+		if (h->playing() && patched && !cam_up && want_rect != rect_set) {
 			rect_set = want_rect;
 			nat.set_rect(&h->player(), (v800::Rect)want_rect);
 			set_status(std::string("800 native, rect ") + v800::rect_name((v800::Rect)want_rect));
 		}
-		if (patched && opt.size_in && !size_in_done && play_seen != 0 &&
+		if (patched && opt.size_in && !size_in_done && !cam_up && play_seen != 0 &&
 		    log_ms() - play_seen >= kSizeInAfterMs) {
 			size_in_done = true;
 			nat.size_in_on();

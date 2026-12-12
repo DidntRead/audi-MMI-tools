@@ -31,7 +31,7 @@ namespace native {
 
 struct Options {
 	bool on = true;                     // video=800 (false: video=off, counted and dropped)
-	v800::Rect rect = v800::Rect::Whole;
+	v800::Rect rect = v800::Rect::Full;
 	bool size_in = true;                // capture 800 samples a line (sizein=1)
 	u32 frame_kb = 160;                 // every frame padded to this; bigger ones dropped
 	std::string sd_path;                // clips/ (the 25 fps switch video)

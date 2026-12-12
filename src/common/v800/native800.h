@@ -19,7 +19,10 @@
 //   (owner)       the 800x480 stream at 30 fps (NTSC)
 //   size_in_on()  during the stream: devg-NVMiniRM's capture records take
 //                 800 samples a line (squeezed into the 720-wide buffer);
-//                 hold() once a second, io-media may send 720 again
+//                 hold() once a second, io-media may send 720 again;
+//                 pause_size_in() puts 720 back for the rear camera (the
+//                 HMI's capture of the ADV7180 input), resume_size_in()
+//                 after it
 //   set_rect()    io-media's picture rectangle (SETVIDEOPROPERTIES)
 //   revert()      all of it back, in reverse order
 //   (owner)       720 video at 25 fps again, so the HMI's next video gets a
@@ -42,13 +45,18 @@ class Player;
 
 namespace v800 {
 
-// io-media's picture rectangle. Auto: its own fit (a centred source crop,
-// black bars: docs/hw-vid-research.md §3.6). The others take the whole
-// capture (source 0,0-720,480 on io-media's 720x480 grid) to a destination
-// of 0,0-720,480 (Whole) or 0,0-800,480 (Wide); which one fills the panel
-// is what hello13 zoom answers.
-enum class Rect : u8 { Auto, Whole, Wide };
-constexpr unsigned kRects = 3;
+// io-media's picture rectangle, in the order the knob cycles them. The
+// destination is on io-media's 720 grid and scaled by 720 / the stream's
+// width, so 0..720 covers only ~648 panel columns of an 800 stream
+// (docs/hw-vid-research.md §3.6). All but Auto take the whole capture
+// (source 0,0-720,480, all 800 columns with SIZE_IN 800):
+//   Full   destination 0,0-889,480: the panel's width (889 = 800 * 800 / 720)
+//   Inset  12,0-889,480: the panel's first ~10 columns, which hide the video
+//          layer, kept (the picture ~1.5 % narrower)
+//   Auto   io-media's own fit (a centred source crop, black bars)
+//   Whole  0,0-720,480: ~648 columns, squeezed to ~81 % (kept for comparison)
+enum class Rect : u8 { Full, Inset, Auto, Whole };
+constexpr unsigned kRects = 4;
 const char *rect_name(Rect r);
 bool parse_rect(const char *s, Rect &out);
 
@@ -60,6 +68,10 @@ public:
 	std::string dsp_on();
 	std::string size_in_on();
 	void hold();
+	// The rear camera: the records back at 720 and hold() off; then 800 again.
+	void pause_size_in();
+	void resume_size_in();
+	bool size_in_paused() const { return paused_; }
 	// On the stream's graph (p), or through a graph made for it (p null).
 	int set_rect(Player *p, Rect r);
 	// Everything back; logs what it did. Safe to repeat.
@@ -84,7 +96,7 @@ private:
 	hw::IomPage size_page_{pure::kIomSizeCheck};
 	int nvts_pid_ = -1, iom_pid_ = -1, rm_pid_ = -1;
 	std::vector<u32> recs_at_;               // devg-NVMiniRM's capture records
-	std::atomic<bool> dsp_on_{false}, rm_on_{false}, rect_custom_{false};
+	std::atomic<bool> dsp_on_{false}, rm_on_{false}, rect_custom_{false}, paused_{false};
 	unsigned rewrites_ = 0;
 };
 

@@ -13,7 +13,7 @@
 // progress / failed) with a hint for the current one, the details (phone,
 // TLS, channels, frames, ping), how the previous session ended and the last
 // lines of the log. The main knob, turned during the video, switches
-// io-media's picture rectangle (auto, whole, wide).
+// io-media's picture rectangle (full, inset, auto, whole).
 //
 // Threads: io-usb's callback thread queues the bytes from bulk IN; the
 // session thread runs aa::Session on them (TLS, protocol, acks, the frames
@@ -23,12 +23,12 @@
 // Runs until the SD card is pulled or it gets SIGTERM/INT/HUP.
 // Writes <sd>/var/android_auto.log (the previous run's: android_auto.prev.log).
 //
-// usage: android_auto <sd_path> [audio=0|1] [video=800|off] [rect=auto|whole|wide]
+// usage: android_auto <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole]
 //                     [sizein=0|1] [frame_kb=N] [fps=N]
 //   audio=0     advertise no audio channels (default 1: media, guidance,
 //               system; their PCM is counted and dropped)
 //   video=off   count the video and drop it (default 800: on the screen)
-//   rect=       io-media's picture rectangle at the start (default whole)
+//   rect=       io-media's picture rectangle at the start (default full)
 //   sizein=0    leave the capture at 720 samples a line (default 1: 800)
 //   frame_kb=N  frames padded to N KB, bigger ones dropped (default 160)
 //   fps=N       video=off only: ack video frames at most N per second
@@ -674,7 +674,7 @@ int main(int argc, char *argv[])
 	opt.cfg.video_fps = 0;                // video=off: ack at once (25 made the phone queue)
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
-		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [video=800|off] [rect=auto|whole|wide] "
+		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole] "
 		             "[sizein=0|1] [frame_kb=N] [fps=N]\n", argv[0]);
 		return 2;
 	}
@@ -697,6 +697,7 @@ int main(int argc, char *argv[])
 	cpumon_start(kCpuWindowMs, kCpuWarnPct);
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
 
+	camera::start();                  // before the video: its switch videos wait for the camera
 	opt.video.sd_path = sd_path;
 	std::string verr = native::start(opt.video);
 	if (!verr.empty())
@@ -712,7 +713,6 @@ int main(int argc, char *argv[])
 	else
 		log_msg("head unit certificate: %zu + %zu bytes", cert.size(), key.size());
 
-	camera::start();
 	// our first show would cover the rear camera
 	while (camera::active() && !quit::stopping())
 		usleep(100 * 1000);

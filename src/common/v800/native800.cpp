@@ -25,7 +25,8 @@ constexpr u32 kPmePitch = 0x200448;      // the media port's capture pitch
 // io-media's 720x480 grid (docs/hw-vid-research.md §3.6)
 constexpr i32 kSrcWhole[4] = {0, 0, 720, 480};
 constexpr i32 kDstWhole[4] = {0, 0, 720, 480};
-constexpr i32 kDstWide[4] = {0, 0, 800, 480};
+constexpr i32 kDstFull[4] = {0, 0, 889, 480};    // 800 * 800 / 720: the panel's width
+constexpr i32 kDstInset[4] = {12, 0, 889, 480};  // past the panel's hidden ~10 columns
 
 std::string hex32(u32 v)
 {
@@ -39,9 +40,10 @@ std::string hex32(u32 v)
 const char *rect_name(Rect r)
 {
 	switch (r) {
+	case Rect::Full: return "full";
+	case Rect::Inset: return "inset";
 	case Rect::Auto: return "auto";
 	case Rect::Whole: return "whole";
-	case Rect::Wide: return "wide";
 	}
 	return "?";
 }
@@ -225,12 +227,34 @@ std::string Native::size_in_on()
 
 void Native::hold()
 {
-	if (!rm_on_)
+	if (!rm_on_ || paused_)
 		return;
 	unsigned n = 0;
 	rm_set(720, 800, &n);
 	if (n > 0 && rewrites_++ < 5)
 		log_msg("v800: %u capture record(s) were back at 720 (io-media sent SIZE_IN again?): 800 again", n);
+}
+
+// The HMI's rear camera captures the ADV7180 input through the same records:
+// at 800 its 720-sample line is squeezed and the right part is garbage.
+void Native::pause_size_in()
+{
+	if (!rm_on_ || paused_.exchange(true))
+		return;
+	unsigned n = 0;
+	std::string err = rm_set(800, 720, &n);
+	log_msg("v800: rear camera: SIZE_IN 720 for it (%u record(s)), held off%s%s", n, err.empty() ? "" : "; ",
+	        err.c_str());
+}
+
+void Native::resume_size_in()
+{
+	if (!paused_.exchange(false) || !rm_on_)
+		return;
+	unsigned n = 0;
+	std::string err = rm_set(720, 800, &n);
+	log_msg("v800: after the rear camera: SIZE_IN 800 again (%u record(s))%s%s", n, err.empty() ? "" : "; ",
+	        err.c_str());
 }
 
 int Native::set_rect(Player *p, Rect r)
@@ -239,7 +263,8 @@ int Native::set_rect(Player *p, Rect r)
 	props.flags = r == Rect::Auto ? 1 : 0;
 	if (r != Rect::Auto) {
 		std::memcpy(props.src, kSrcWhole, sizeof(props.src));
-		std::memcpy(props.dst, r == Rect::Wide ? kDstWide : kDstWhole, sizeof(props.dst));
+		const i32 *dst = r == Rect::Full ? kDstFull : r == Rect::Inset ? kDstInset : kDstWhole;
+		std::memcpy(props.dst, dst, sizeof(props.dst));
 		rect_custom_ = true;
 	}
 	int rc;
@@ -283,6 +308,7 @@ void Native::revert()
 	if (!any_on())
 		return;
 	rect_restore();
+	paused_ = false;
 	if (rm_on_.exchange(false)) {
 		unsigned n = 0;
 		std::string err = rm_set(800, 720, &n);
