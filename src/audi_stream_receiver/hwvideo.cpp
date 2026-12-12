@@ -41,7 +41,8 @@ namespace {
 constexpr const char *kPath = "/dev/audi_stream/live.mp4";
 constexpr unsigned kTickMs = 20;
 constexpr unsigned kWindowMs = 10000;   // an "h264:" summary line per window
-constexpr unsigned kSyncEveryMs = 500;  // at most one SYNC per this
+constexpr unsigned kSyncEveryMs = 500;  // at most one SYNC per this (one wanted sooner waits)
+constexpr unsigned kResyncMs = 500;     // still no IDR this long after refusing for one: SYNC again
 constexpr unsigned kLogRefusals = 5;    // refused frames logged one by one
 constexpr u32 kRingBytes = 8u << 20; // frames kept for io-media: 8 MB (>= 16 frames)
 // more ahead of the frame clock than this: frames dropped up to it, then an
@@ -89,7 +90,7 @@ bool stop_pending = false;
 std::string stop_why;
 bool restart_pending = false;           // stream full: same config again
 std::deque<std::pair<u8, const char *>> statuses;   // code, why (REFUSED)
-unsigned last_sync_ms = 0;
+live::IdrRequest sync_req(kSyncEveryMs); // SYNC = an IDR request
 ErrorRestarts error_restarts;           // restarts after io-media errors
 u32 refused_total = 0, refused_logged = 0;
 u64 win_bytes = 0;                 // frames taken into the stream this window (before padding)
@@ -121,16 +122,20 @@ enum class End {
 	Error,       // io-media failed (the HMI may have taken VCAP 0): our displayable goes, VCAP untouched
 };
 
-// mu held. why: a static string, logged when it goes out (REFUSED).
+// mu held. why: a static string, logged when it goes out (REFUSED, SYNC).
 void queue_status(u8 code, const char *why = nullptr)
 {
-	if (code == proto::kH264Sync) {
-		if (log_ms() - last_sync_ms < kSyncEveryMs && last_sync_ms != 0)
-			return;
-		last_sync_ms = log_ms();
-	}
 	if (statuses.size() < 16)
 		statuses.emplace_back(code, why);
+}
+
+// mu held: queue the SYNC sync_req has due. true: queued (wake the sender).
+bool queue_sync()
+{
+	if (!sync_req.due(log_ms()))
+		return false;
+	queue_status(proto::kH264Sync, sync_req.why());
+	return true;
 }
 
 const char *status_name(u8 c)
@@ -276,6 +281,7 @@ void setup(const std::vector<u8> &payload)
 	o.cfg.ring_frames = std::min<u32>(128, std::max<u32>(16, kRingBytes / o.cfg.sample_size));
 	o.cfg.shed_ahead_ms = kShedAheadMs;
 	o.cfg.catch_up_frames = std::min<u32>(kCatchUpFrames, o.cfg.ring_frames / 2);
+	o.cfg.resync_ms = kResyncMs;
 	o.path = kPath;
 	char g[48];
 	std::snprintf(g, sizeof(g), "audi_stream_%d_%u", (int)getpid(), ++graphs);
@@ -324,8 +330,9 @@ void setup(const std::vector<u8> &payload)
 		hw.swap(h);
 		refused_logged = 0;
 		queue_status(proto::kH264Playing);
-		last_sync_ms = 0;
-		queue_status(proto::kH264Sync);   // start at an IDR
+		sync_req.reset();                 // start at an IDR
+		sync_req.want("new stream");
+		queue_sync();
 	}
 	aoa::wake();
 	log_msg("h264: streaming at %s, graph %s; waiting for the first IDR", kPath, o.graph.c_str());
@@ -656,11 +663,20 @@ void run()
 				        (log_ms() - h->stream().start_ms()) / 1000.0, cu.dropped, cu.wait_idr,
 				        (unsigned long long)cu.ms);
 			}
+			bool wake_tx = false;
 			if (h->stream().sync_wanted()) {
-				if (!h->stream().catching_up())   // a catch-up logs its own line
+				bool cu = h->stream().catching_up();
+				if (!cu)   // a catch-up logs its own line
 					log_msg("h264: frames were dropped: asking for an IDR");
-				status(proto::kH264Sync);
+				std::lock_guard<std::mutex> lock(mu);
+				sync_req.want(cu ? "io-media fell behind" : "frames were dropped");
 			}
+			{
+				std::lock_guard<std::mutex> lock(mu);
+				wake_tx = queue_sync();   // also one that came too soon before
+			}
+			if (wake_tx)
+				aoa::wake();
 			for (const std::string &n : h->server().take_notes())
 				if (n.find("unblocked") != std::string::npos || n.find("far read") != std::string::npos ||
 				    n.find("opened") != std::string::npos)
@@ -795,10 +811,8 @@ proto::PicStatus frame(const u8 *data, unsigned size)
 				if (refused_logged++ < kLogRefusals)
 					note = std::string(live::push_name(p)) + (why.empty() ? "" : ", ") + why;
 				ack = p == live::Push::WaitIdr ? PicStatus::Dropped : PicStatus::Bad;
-				if (p == live::Push::WaitIdr) {
-					queue_status(proto::kH264Sync);
-					wake = true;
-				} else if (p == live::Push::ConfigChanged) {
+				// WaitIdr: SYNC again after kResyncMs (Config::resync_ms)
+				if (p == live::Push::ConfigChanged) {
 					if (gate.ask(log_ms())) {
 						queue_status(proto::kH264ConfigWanted);
 						wake = true;

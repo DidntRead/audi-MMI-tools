@@ -78,6 +78,9 @@ struct Config {
 	                                 // drop that many, then wait for an IDR (0: never)
 	u32 data_gap = 0;                // bytes between the header and frame 0
 	                                 // (csmp4::build_header; a test of high offsets)
+	unsigned resync_ms = 0;          // frames refused waiting for an IDR this long:
+	                                 // sync_wanted() again, and again (0: never).
+	                                 // A lost or ignored request never stalls it.
 };
 
 enum class Push {
@@ -105,6 +108,43 @@ inline bool near_declared_end(i64 pos_ms, u32 declared, unsigned fps, unsigned m
 	i64 end_ms = (i64)((u64)declared * 1000 / fps);
 	return pos_ms + (i64)margin_ms >= end_ms;
 }
+
+// Asking the sender for an IDR: at most once per every_ms, and a request
+// that comes too soon waits for its turn instead of being dropped (a lost
+// request left a restarted stream refusing every frame). Both apps feed it
+// sync_wanted() and the start of each stream; Config::resync_ms asks again
+// while the IDR does not come. Pure, no locking (one owner), now_ms may wrap.
+class IdrRequest {
+public:
+	explicit IdrRequest(unsigned every_ms) : every_ms_(every_ms) {}
+
+	// An IDR is wanted; why: a static string, for the log.
+	void want(const char *why)
+	{
+		owed_ = true;
+		why_ = why;
+	}
+	// true: ask now (why()). Then nothing until another want().
+	bool due(unsigned now_ms)
+	{
+		if (!owed_ || (asked_ && now_ms - last_ms_ < every_ms_))
+			return false;
+		owed_ = false;
+		asked_ = true;
+		last_ms_ = now_ms;
+		return true;
+	}
+	// A new stream: nothing owed, and its first request goes out at once.
+	void reset() { owed_ = asked_ = false; }
+	bool owed() const { return owed_; }
+	const char *why() const { return why_; }
+
+private:
+	unsigned every_ms_;
+	unsigned last_ms_ = 0;
+	bool owed_ = false, asked_ = false;
+	const char *why_ = "";
+};
 
 // Will the unit's io-media and DM642 take this stream? "" or why not:
 // H.264 Baseline (profile 66), level 3.0 at most, at most 720x576
@@ -138,6 +178,7 @@ struct Stats {
 	};
 	CatchUp last_catch_up; // the newest finished one
 	u32 catch_ups_done = 0; // finished (the IDR came)
+	u32 resyncs = 0;       // IDR asked for again (Config::resync_ms)
 };
 
 class Stream : public StreamSource {
@@ -208,6 +249,8 @@ private:
 	bool started_ = false, need_idr_ = false, finished_ = false, sync_ = false;
 	u64 t0_ms_ = 0, last_push_ms_ = 0;
 	bool filling_ = false, shedding_ = false;
+	bool idr_waiting_ = false; // refusing WaitIdr since idr_wait_ms_ (or the last resync)
+	u64 idr_wait_ms_ = 0;
 	bool catching_ = false;    // io-media too far behind: dropping until the IDR after it caught up
 	bool caught_ = false;      // enough dropped, the IDR asked for: waiting for it
 	unsigned over_ = 0;        // reader_at() calls in a row over catch_up_frames behind

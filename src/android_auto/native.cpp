@@ -42,6 +42,7 @@ constexpr unsigned kSwitchMs = 4000;         // the 25 fps video, after the pict
 constexpr unsigned kStartMs = 1000;          // play -> picture on
 constexpr unsigned kAheadMs = 100;           // acks held while the stream is further ahead of its clock
 constexpr unsigned kIdrEveryMs = 3000;       // IDR requests at most this often
+constexpr unsigned kResyncMs = 2500;         // still no IDR this long after refusing for one: ask again
 constexpr unsigned kSizeInAfterMs = 2000;    // SIZE_IN this long after the graph plays
 constexpr unsigned kHoldEveryMs = 1000;
 constexpr unsigned kWindowMs = 10000;
@@ -74,6 +75,7 @@ bool end_pending = false;
 std::string end_why;
 std::vector<std::vector<u8>> early;         // frames that came before the stream was made
 u32 refused = 0, refused_logged = 0, too_big = 0, idrs_in = 0, frames_in = 0;
+live::Push last_refusal = live::Push::Ok;   // the newest refusal logged
 u32 biggest = 0;
 unsigned idr_asked_ms = 0;                  // the last IDR request, for "IDR in after"
 unsigned held_since = 0;                    // acks held since (0: not now)
@@ -85,7 +87,8 @@ std::atomic<bool> patched{false};
 std::atomic<unsigned> rect_idx{0};
 std::thread thread;
 bool thread_started = false;
-unsigned graphs = 0, last_idr_req = 0;
+unsigned graphs = 0;
+live::IdrRequest idr_req(kIdrEveryMs);       // hw thread only
 bool video_held = false;                    // hw thread: the picture left on for the next stream
 std::string status_line = "waiting for video";
 
@@ -102,19 +105,19 @@ void set_status(const std::string &s)
 	status_line = s;
 }
 
-// hw thread: ask the phone for an IDR, at most every kIdrEveryMs.
-void ask_idr(const char *why)
+// hw thread: ask the phone for the IDR idr_req has due, if any (at most
+// every kIdrEveryMs; one wanted sooner waits for its turn).
+void ask_idr()
 {
 	unsigned now = log_ms();
-	if (last_idr_req != 0 && now - last_idr_req < kIdrEveryMs)
+	if (!idr_req.due(now))
 		return;
-	last_idr_req = now;
 	{
 		std::lock_guard<std::mutex> lock(mu);
 		idr_asked_ms = now;
 	}
 	want_idr = true;
-	log_msg("video: IDR wanted (%s)", why);
+	log_msg("video: IDR wanted (%s)", idr_req.why());
 }
 
 std::string load_clip(const std::string &path)
@@ -258,9 +261,10 @@ void end_stream(const char *why, bool keep)
 	live::Stats ls = h->stream().stats();
 	const PlayStats &ps = h->player().stats();
 	log_msg("video: stream ended (%s): %u frames in (%u IDR), %u skips, refused %u too big / %u "
-	        "waiting for an IDR / %u bad, %u catch-ups (%u frames); io-media %u TIME events, "
-	        "position %.1f s, %u errors%s%s",
+	        "waiting for an IDR / %u bad, %u catch-ups (%u frames), %u IDR asked again; io-media "
+	        "%u TIME events, position %.1f s, %u errors%s%s",
 	        why, ls.real, ls.idr, ls.skips, ls.too_big, ls.wait_idr, ls.bad, ls.catch_ups, ls.caught_up,
+	        ls.resyncs,
 	        ps.time_events, ps.max_pos_ms < 0 ? 0.0 : ps.max_pos_ms / 1000.0, ps.error_events,
 	        ps.error_events ? ": " : "", ps.first_error.c_str());
 }
@@ -309,6 +313,7 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 	o.cfg.fill = true;
 	o.cfg.ring_frames = std::min<u32>(128, std::max<u32>(16, kRingBytes / o.cfg.sample_size));
 	o.cfg.catch_up_frames = std::min<u32>(kCatchUpFrames, o.cfg.ring_frames / 2);
+	o.cfg.resync_ms = kResyncMs;
 	o.path = kPath;
 	o.graph = graph_name("live");
 	o.video_after_ms = kStartMs;
@@ -337,14 +342,17 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 		idr_in = h->stream().started();
 		hw.swap(h);
 		refused_logged = 0;
+		last_refusal = live::Push::Ok;
 		status_line = std::to_string(sps.width) + "x" + std::to_string(sps.height) +
 		              (idr_in ? " starting" : " waiting for an IDR");
 	}
 	log_msg("video: streaming at %s, graph %s, ring %u frames; %zu early frame(s) in%s", kPath,
 	        o.graph.c_str(), o.cfg.ring_frames, n_early, idr_in ? "" : ", waiting for an IDR");
-	last_idr_req = 0;
-	if (!idr_in)
-		ask_idr("new stream");
+	idr_req.reset();
+	if (!idr_in) {
+		idr_req.want("new stream");
+		ask_idr();
+	}
 	return true;
 }
 
@@ -417,6 +425,7 @@ void run()
 	Window w;
 	unsigned play_seen = 0, last_hold = 0, restarts = 0;
 	bool size_in_done = false, playing_logged = false;
+	u32 resyncs_seen = 0;
 	unsigned rect_set = ~0u;
 	// The rear camera: the HMI shows it through the same capture and puts
 	// its own screen back afterwards, never ours (docs/rear-camera.md §9).
@@ -447,6 +456,7 @@ void run()
 		if (do_end)
 			end_video(why.c_str());
 		if (do_config || do_restart) {
+			resyncs_seen = 0;
 			end_stream(do_config ? "new codec config" : "starting again", true);
 			if (do_config)
 				restarts = 0;
@@ -459,6 +469,14 @@ void run()
 			if (ok) {
 				w = Window();
 				w.t0 = log_ms();
+				{
+					// the run's counters go on: the window starts from them
+					std::lock_guard<std::mutex> lock(mu);
+					w.frames_in = frames_in;
+					w.refused = refused;
+					w.held_ms = held_ms;
+					w.held_times = held_times;
+				}
 				play_seen = 0;
 				size_in_done = playing_logged = false;
 				rect_set = ~0u;
@@ -556,8 +574,14 @@ void run()
 			nat.hold();
 		}
 		h->stream().reader_at(h->server().stats().served_end);
-		if (h->stream().sync_wanted())
-			ask_idr(h->stream().catching_up() ? "io-media fell behind" : "a frame was dropped");
+		if (h->stream().sync_wanted()) {
+			u32 rs = h->stream().stats().resyncs;
+			idr_req.want(h->stream().catching_up() ? "io-media fell behind" :
+			             rs != resyncs_seen        ? "none came, asking again" :
+			                                         "a frame was dropped");
+			resyncs_seen = rs;
+		}
+		ask_idr();
 		if (log_ms() - w.t0 >= kWindowMs) {
 			log_window(*h, w);
 			if (play_seen != 0 && log_ms() - play_seen > 60000)
@@ -670,7 +694,9 @@ void frame(const u8 *p, usize n)
 				refused++;
 				if (r == live::Push::TooBig)
 					too_big++;
-				if (refused_logged++ < kLogRefusals || r == live::Push::TooBig) {
+				// the first few, and each change of reason
+				if (refused_logged++ < kLogRefusals || r == live::Push::TooBig || r != last_refusal) {
+					last_refusal = r;
 					std::string s = std::string("frame (") + std::to_string(n) + " bytes) refused: " +
 					                live::push_name(r) + (why.empty() ? "" : ", ") + why;
 					note = note.empty() ? s : note + "; " + s;

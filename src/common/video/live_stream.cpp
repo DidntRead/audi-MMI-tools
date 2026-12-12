@@ -61,6 +61,8 @@ std::string Stream::configure(const Config &c)
 	ring_ms_.clear();
 	frames_ = 0;
 	started_ = need_idr_ = finished_ = sync_ = filling_ = shedding_ = false;
+	idr_waiting_ = false;
+	idr_wait_ms_ = 0;
 	catching_ = caught_ = false;
 	over_ = 0;
 	drop_target_ = 0;
@@ -191,6 +193,17 @@ Push Stream::push(const u8 *annexb, usize n, u64 now_ms, std::string *why)
 			if (cu_t0_ms_ == 0)
 				cu_t0_ms_ = now_ms;
 		}
+		// the request for it may have been lost (or ignored): ask again
+		if (cfg_.resync_ms != 0) {
+			if (!idr_waiting_) {
+				idr_waiting_ = true;
+				idr_wait_ms_ = now_ms;
+			} else if (now_ms - idr_wait_ms_ >= cfg_.resync_ms) {
+				idr_wait_ms_ = now_ms;
+				sync_ = true;
+				st_.resyncs++;
+			}
+		}
 		return fail(Push::WaitIdr, started_ ? "after dropped frames" : "before the first");
 	}
 
@@ -229,6 +242,7 @@ Push Stream::push(const u8 *annexb, usize n, u64 now_ms, std::string *why)
 		st_.catch_ups_done++;
 	}
 	need_idr_ = false;
+	idr_waiting_ = false;
 	if (started_) {
 		i64 ahead = (i64)(frames_ * 1000 / cfg_.fps) - (i64)(now_ms - t0_ms_);
 		if (ahead > st_.ahead_ms_max)

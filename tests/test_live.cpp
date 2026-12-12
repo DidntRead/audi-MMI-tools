@@ -997,6 +997,59 @@ void test_catch_up()
 	CHECK(small.frames >= 24 * 115 && small.frames <= 24 * 121);
 }
 
+// The sender never answers a sync (the request was lost): resync_ms asks
+// again every resync_ms while frames are refused waiting for the IDR, and
+// stops once one is in.
+void test_resync()
+{
+	h264::Sps s;
+	h264::parse_sps(kSps.data(), kSps.size(), s);
+	for (unsigned resync : {0u, 1000u}) {
+		live::Config c = cfg(8192, 0, true, 64);
+		c.catch_up_frames = 5;
+		c.resync_ms = resync;
+		live::Stream st;
+		CHECK_OK(st.configure(c));
+		// before the first IDR too
+		std::vector<u8> f = p_au(s, 1);
+		unsigned asked = 0;
+		for (unsigned k = 0; k < 60; k++) {          // 2.4 s of P frames, no IDR
+			CHECK(st.push(f.data(), f.size(), k * 40) == live::Push::WaitIdr);
+			asked += st.sync_wanted();
+		}
+		CHECK_EQ(asked, resync ? 2u : 0u);           // at 1.0 and 2.0 s
+		std::vector<u8> idr = idr_au(s, kSps, kPps);
+		CHECK(st.push(idr.data(), idr.size(), 2400) == live::Push::Ok);
+		for (unsigned k = 1; k < 20; k++) {
+			f = p_au(s, k % 16);
+			CHECK(st.push(f.data(), f.size(), 2400 + k * 40) == live::Push::Ok);
+		}
+		// a catch-up whose sync gets lost: the stream asks again
+		st.reader_at(st.data_off() + 12 * c.sample_size);
+		st.reader_at(st.data_off() + 13 * c.sample_size);   // 7 behind, twice
+		CHECK_EQ(st.stats().catch_ups, 1u);
+		unsigned t = 3200;
+		asked = 0;
+		for (unsigned k = 0; k < 75; k++, t += 40) {   // 3 s, the IDR never comes
+			f = p_au(s, k % 16);
+			live::Push p = st.push(f.data(), f.size(), t);
+			CHECK(p == live::Push::CatchUp || p == live::Push::WaitIdr);
+			asked += st.sync_wanted();                 // "lost": nothing sent
+		}
+		// the catch-up's own sync, then one a second while waiting
+		CHECK_EQ(asked, resync ? 3u : 1u);
+		CHECK_EQ(st.stats().resyncs, resync ? 4u : 0u);
+		CHECK(st.push(idr.data(), idr.size(), t) == live::Push::Ok);
+		CHECK(!st.catching_up());
+		for (unsigned k = 0; k < 75; k++) {            // going again: no more asks
+			t += 40;
+			f = p_au(s, k % 16);
+			CHECK(st.push(f.data(), f.size(), t) == live::Push::Ok);
+			CHECK(!st.sync_wanted());
+		}
+	}
+}
+
 // One reader_at() over the line is not a catch-up (a burst of frames from
 // the sender), two in a row are.
 void test_catch_up_burst()
@@ -1427,6 +1480,35 @@ static void test_near_declared_end()
 	CHECK(!live::near_declared_end(635479, 15887, 25, 0));
 }
 
+// An IDR request: at once, then at most once per period; one that comes too
+// soon is kept for its turn, never dropped; a new stream asks at once.
+static void test_idr_request()
+{
+	live::IdrRequest r(3000);
+	CHECK(!r.due(100));                       // nothing wanted
+	r.want("new stream");
+	CHECK(r.due(100));                        // first: at once
+	CHECK_STR(r.why(), "new stream");
+	CHECK(!r.due(200));                       // asked: nothing owed
+	r.want("io-media fell behind");           // too soon: kept
+	CHECK(r.owed());
+	CHECK(!r.due(3099));
+	CHECK(r.due(3100));
+	CHECK_STR(r.why(), "io-media fell behind");
+	CHECK(!r.owed());
+	r.want("x");
+	r.reset();                                // a new stream: nothing owed
+	CHECK(!r.due(3200));
+	r.want("new stream");
+	CHECK(r.due(3200));                       // and no wait for the period
+	live::IdrRequest w(500);
+	w.want("a");
+	CHECK(w.due(0xFFFFFF00u));
+	w.want("b");
+	CHECK(!w.due(0xFFFFFF00u + 499));
+	CHECK(w.due(0xFFFFFF00u + 500));          // across the wrap
+}
+
 int main()
 {
 	test_parse();
@@ -1442,6 +1524,8 @@ int main()
 	test_shed();
 	test_catch_up();
 	test_catch_up_burst();
+	test_resync();
+	test_idr_request();
 	test_data_gap();
 	test_shown_frame();
 	test_burst();
