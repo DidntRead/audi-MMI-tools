@@ -1,6 +1,6 @@
 APPS += audi_stream_receiver
 build/audi_stream_receiver: $(call dir_src,audi_stream_receiver) src/common/mono_cond.h src/common/rate_limit.h \
-    $(BASE) $(SCREEN) $(CPUMON) $(VIDEO)
+    $(BASE) $(SCREEN) $(CPUMON) $(VIDEO) $(CARGPS)
 LIBS_audi_stream_receiver := -lusbdi -lgf
 
 TESTS += test_proto test_config_gate

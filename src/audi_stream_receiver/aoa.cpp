@@ -32,6 +32,7 @@ extern "C" {
 }
 
 #include "ack_counts.h"
+#include "cargps.h"
 #include "hwvideo.h"
 #include "model.h"
 #include "mono_cond.h"
@@ -96,6 +97,8 @@ std::deque<Event> queue;
 bool              stopping;      // stop() called
 bool              kick;          // manager has work besides events
 AckCounts         acks;
+u32               gps_seq_sent;  // manager thread: the last car fix on a VIDEO_ACKS
+static_assert(proto::kVideoAcksGpsLen == proto::kVideoAcksLen + cargps::kWireLen, "proto.h");
 std::thread       manager_thread;
 bool              manager_started;
 // log_ms() + 1 of the last complete frame (0: none yet): while
@@ -1101,11 +1104,26 @@ void send_acks()
 	}
 	if (c.total() == 0 || !acc)          // no link: they go nowhere
 		return;
-	u8 payload[proto::kVideoAcksLen];
+	u8 payload[proto::kVideoAcksGpsLen];
+	unsigned len = proto::kVideoAcksLen;
 	c.encode(payload);
-	if (!acc->send(proto::kVideoAcks, payload, sizeof(payload))) {
+	// a car fix the phone hasn't had yet rides along (once a second)
+	cargps::Latest gps;
+	bool with_gps = cargps::latest(gps) && gps.seq != gps_seq_sent;
+	if (with_gps) {
+		cargps::encode_wire(gps.fix, log_ms() - gps.read_ms, payload + len);
+		len = proto::kVideoAcksGpsLen;
+	}
+	if (!acc->send(proto::kVideoAcks, payload, len)) {
 		std::lock_guard<std::mutex> lock(qlock);
 		acks.put_back(c);
+		return;
+	}
+	if (with_gps) {
+		if (gps_seq_sent == 0)
+			log_msg("usb: first car GPS fix to the phone (fix %u, %s)", gps.fix.fix,
+			        gps.fix.valid() ? "valid" : "not valid");
+		gps_seq_sent = gps.seq;
 	}
 }
 

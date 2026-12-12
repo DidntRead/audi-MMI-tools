@@ -21,7 +21,8 @@ package mmi3g.audistreaming
  *   u16, w u16, h u16, format u8 = FMT_H264, size u32, phoneMs u16 = 0) +
  *   VIDEO_DATA 0x07 (phone: id u16 + bytes). VIDEO_ACKS 0x0D (MMI: shown
  *   u16, bad u16, dropped u16: this many more frames are done, counted on
- *   arrival, one VIDEO_ACKS per frame). VIDEO_STOP 0x09 (phone, empty). H264_STATUS 0x0C
+ *   arrival, one VIDEO_ACKS per frame; about once a second the car's GPS fix
+ *   follows the counts, [CarGps], laid out in src/common/cargps/fix.h). VIDEO_STOP 0x09 (phone, empty). H264_STATUS 0x0C
  *   (MMI: code u8): PLAYING, SYNC (send an IDR), REFUSED (pause H.264 on
  *   this link and try again later, [RefusedBackoff]), CONFIG (send
  *   H264_CONFIG again). 0x08 was VIDEO_ACK, one per picture, retired; 0x0A
@@ -111,6 +112,23 @@ object Proto {
 
     fun videoAcksOrNull(p: ByteArray): VideoAcks? =
         if (p.size < 6) null else VideoAcks(u16(p, 0), u16(p, 2), u16(p, 4))
+
+    /** The car's GPS fix after a VIDEO_ACKS's counts (src/common/cargps/fix.h
+     * encode_wire), in Android Auto's LocationData units. [fix] 0: the car
+     * has no usable fix (the position is then the last one or 0/0). */
+    data class CarGps(val ageMs: Int, val fix: Int, val sats: Int, val latE7: Int, val lonE7: Int,
+                      val accuracyMm: Int, val altitudeCm: Int, val speedMmS: Int, val bearingE6: Int) {
+        val valid: Boolean get() = fix >= 2
+        /** Heading only while moving (-1 on the wire otherwise). */
+        val hasBearing: Boolean get() = bearingE6 >= 0
+    }
+
+    const val CAR_GPS_LEN = 28
+
+    fun carGpsOrNull(p: ByteArray): CarGps? =
+        if (p.size < 6 + CAR_GPS_LEN) null
+        else CarGps(u16(p, 6), p[8].toInt() and 0xff, p[9].toInt() and 0xff, u32(p, 10), u32(p, 14),
+            u32(p, 18), u32(p, 22), u32(p, 26), u32(p, 30))
 
     /** STREAM_SETTINGS: [text] as ASCII (anything else as '?'), cut at MAX_PAYLOAD. */
     fun streamSettings(text: String): ByteArray {

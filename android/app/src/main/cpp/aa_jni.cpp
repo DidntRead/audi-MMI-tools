@@ -167,6 +167,7 @@ JNIEXPORT jlong JNICALL Java_mmi3g_audistreaming_AaNative_nativeCreate(JNIEnv *e
 	cfg.video_h = (unsigned)video_h;
 	cfg.dpi = (unsigned)dpi;
 	cfg.display_name = text(env, name);
+	cfg.location = true;              // AaService feeds the car's fix, else the phone's
 	return reinterpret_cast<jlong>(new Native(env, cb, cfg));
 }
 
@@ -214,6 +215,19 @@ JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeTouch(JNIEnv *env
 JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeNight(JNIEnv *env, jclass, jlong h, jboolean night)
 {
 	enter(env, h)->session.set_night(night == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeLocation(JNIEnv *env, jclass, jlong h,
+    jint lat_e7, jint lon_e7, jint accuracy_mm, jint altitude_cm, jint speed_mm_s, jint bearing_e6)
+{
+	aa::Location l;
+	l.lat_e7 = lat_e7;
+	l.lon_e7 = lon_e7;
+	l.accuracy_mm = accuracy_mm > 0 ? (u32)accuracy_mm : 0;
+	l.altitude_cm = altitude_cm;      // Int.MIN_VALUE = Location::kNone: left out
+	l.speed_mm_s = speed_mm_s;
+	l.bearing_e6 = bearing_e6;
+	enter(env, h)->session.set_location(l);
 }
 
 JNIEXPORT void JNICALL Java_mmi3g_audistreaming_AaNative_nativeBye(JNIEnv *env, jclass, jlong h)

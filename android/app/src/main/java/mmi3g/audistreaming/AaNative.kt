@@ -31,6 +31,9 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
         nativeTouch(handle, action, index, xs, ys, ids)
     /** Android Auto's night mode; sent to the phone on every change. */
     fun night(on: Boolean) = nativeNight(handle, on)
+    /** A position for Android Auto (sent once it has asked for locations). */
+    fun location(f: LocationChooser.Fix) =
+        nativeLocation(handle, f.latE7, f.lonE7, f.accuracyMm, f.altitudeCm, f.speedMmS, f.bearingE6)
     fun bye() = nativeBye(handle)
     val phase: Int get() = nativePhase(handle)
     val phone: String get() = nativeText(handle, 0)
@@ -81,6 +84,8 @@ class AaNative(callbacks: Callbacks, audio: Boolean, audioMedia: Boolean, margin
         @JvmStatic private external fun nativeTick(h: Long, limitMs: Int): Int
         @JvmStatic private external fun nativeTouch(h: Long, action: Int, index: Int, xs: IntArray, ys: IntArray, ids: IntArray)
         @JvmStatic private external fun nativeNight(h: Long, night: Boolean)
+        @JvmStatic private external fun nativeLocation(h: Long, latE7: Int, lonE7: Int, accuracyMm: Int,
+                                                       altitudeCm: Int, speedMmS: Int, bearingE6: Int)
         @JvmStatic private external fun nativeBye(h: Long)
         @JvmStatic private external fun nativePhase(h: Long): Int
         @JvmStatic private external fun nativeStats(h: Long): LongArray

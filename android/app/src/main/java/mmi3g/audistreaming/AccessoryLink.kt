@@ -59,6 +59,12 @@ class AccessoryLink(
     }
     val video = VideoStats()
 
+    /** The car's newest GPS fix (on a VIDEO_ACKS) and when it came
+     * ([SystemClock.elapsedRealtime] minus the fix's age on the MMI). */
+    class CarFix(val gps: Proto.CarGps, val atMs: Long)
+    @Volatile var carFix: CarFix? = null
+        private set
+
     /** H264_STATUS from the MMI, consumed by the streaming service. */
     class H264State {
         val sync = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -195,7 +201,10 @@ class AccessoryLink(
                 if (videoCaps != caps) Log.i(TAG, "MMI video caps $caps")
                 videoCaps = caps
             }
-            Proto.VIDEO_ACKS -> Proto.videoAcksOrNull(payload)?.let(::onVideoAcks)
+            Proto.VIDEO_ACKS -> {
+                Proto.videoAcksOrNull(payload)?.let(::onVideoAcks)
+                Proto.carGpsOrNull(payload)?.let { carFix = CarFix(it, SystemClock.elapsedRealtime() - it.ageMs) }
+            }
             Proto.H264_STATUS -> Proto.h264StatusOrNull(payload)?.let { code ->
                 Log.i(TAG, "MMI H264_STATUS $code")
                 when (code) {

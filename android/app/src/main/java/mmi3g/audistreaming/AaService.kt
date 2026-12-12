@@ -98,6 +98,11 @@ class AaService : Service() {
     private var settingsSent = ""                     // and what they were
     private var night: Boolean? = null                // what the session was told
     private var nightAt = 0L
+    // Android Auto's location: the car's GPS first, the phone's as the backup
+    private lateinit var phoneGps: PhoneGps
+    private var gpsTryAt = 0L
+    private var locSource: LocationChooser.Source? = null   // logged on a change
+    private var locSentAt = 0L                               // the last fix sent (its atMs)
     private lateinit var screenLock: PowerManager.WakeLock
 
     private val tick = Runnable { onTick() }
@@ -109,6 +114,7 @@ class AaService : Service() {
         AppLog.init(this)
         thread = HandlerThread("aa").apply { start() }
         handler = Handler(thread.looper)
+        phoneGps = PhoneGps(this)
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         @Suppress("DEPRECATION")
         screenLock = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "audistreaming:aa_keep_screen_on")
@@ -122,7 +128,10 @@ class AaService : Service() {
         }
         // every start: startForegroundService wants it each time
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            // location too once allowed: the phone's GPS keeps coming with the activity in the background
+            val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                (if (phoneGps.allowed()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+            startForeground(NOTIFICATION_ID, notification(), type)
         } else {
             startForeground(NOTIFICATION_ID, notification())
         }
@@ -164,6 +173,7 @@ class AaService : Service() {
             drainLog()
             stopPipeline()
             audio.release()
+            phoneGps.stop()
             if (screenLock.isHeld) screenLock.release()
             Streaming.link?.sendVideoStop()
             // the preview's owner may let its surface go from here on
@@ -326,6 +336,8 @@ class AaService : Service() {
         session = s
         night = null
         followNight()
+        locSource = null
+        locSentAt = 0L
         sessions++
         fpsDecoded = 0
         if (!s.start(cert, key)) AppLog.w("AA mode: session did not start: ${s.error}")
@@ -351,6 +363,7 @@ class AaService : Service() {
         drainLog()
         followSettings()
         followNight()
+        followLocation()
         sendSettings()
         sendToMmi()
         showStatus()
@@ -371,6 +384,38 @@ class AaService : Service() {
         AppLog.i("AA mode: night mode ${if (want) "on" else "off"} (${setting.name.lowercase()}" +
             (if (setting == NightMode.Setting.AUTO) ": ${NightMode.describe(now)}" else "") + ")")
         s.night(want)
+    }
+
+    // Android Auto's location: each new fix of the chosen source to the
+    // session ([LocationChooser]: the car's while valid and fresh, else the
+    // phone's); a change of source is logged.
+    private fun followLocation() {
+        val s = session ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!phoneGps.running && now - gpsTryAt >= GPS_RETRY_MS) {
+            gpsTryAt = now
+            phoneGps.start(thread.looper)
+        }
+        val car = Streaming.link?.carFix
+        val c = LocationChooser.choose(LocationChooser.fromCar(car), phoneGps.last, now)
+        if (c.source != locSource) {
+            locSource = c.source
+            val why = when {
+                car == null -> "no fix from the MMI"
+                !car.gps.valid -> "the car has no fix"
+                else -> "the car's fix is ${(now - car.atMs) / 1000} s old"
+            }
+            AppLog.i("AA mode: location from " + when (c.source) {
+                LocationChooser.Source.CAR -> "the car's GPS (${car?.gps?.sats} satellites)"
+                LocationChooser.Source.PHONE -> "the phone's GPS ($why)"
+                LocationChooser.Source.NONE -> "nowhere ($why; " +
+                    (if (phoneGps.running) "the phone has no fresh fix" else "the phone's GPS is off or not allowed") + ")"
+            })
+        }
+        val f = c.fix ?: return
+        if (f.atMs == locSentAt) return
+        locSentAt = f.atMs
+        s.location(f)
     }
 
     private fun drainLog() {
@@ -607,6 +652,7 @@ class AaService : Service() {
         private const val CONNECT_TIMEOUT_MS = 1000
         private const val RETRY_MS = 2000L
         private const val TICK_MS = 20L
+        private const val GPS_RETRY_MS = 10_000L      // the phone's GPS tried again (permission given later)
         private const val NIGHT_CHECK_MS = 5_000L
         private const val BYE_WAIT_MS = 300L
         private const val STATUS_LOG_MS = 5000L

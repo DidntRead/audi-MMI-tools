@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "camera.h"
+#include "cargps.h"
 #include "vout.h"
 #include "takeover.h"
 
@@ -92,6 +93,7 @@ void teardown(bool hard)
 		screen_close();
 	}
 	camera::stop();
+	cargps::stop();
 	cpumon_stop();
 }
 
@@ -130,6 +132,7 @@ int main(int argc, char *argv[])
 	screen_set_partial(1);
 
 	camera::start();
+	cargps::start();                  // the car's fix rides on VIDEO_ACKS (proto.h)
 	// our first show would cover the rear camera
 	while (camera::active() && !quit::stopping())
 		usleep(100 * 1000);

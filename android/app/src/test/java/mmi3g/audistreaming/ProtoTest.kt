@@ -127,6 +127,27 @@ class ProtoTest {
         assertEquals(0x0102 + 3 + 0x0405, acks.total)
         assertNull(Proto.videoAcksOrNull(ByteArray(5)))
         assertEquals(0x0D, Proto.VIDEO_ACKS)
+        assertNull(Proto.carGpsOrNull(byteArrayOf(2, 1, 3, 0, 5, 4)))
+    }
+
+    private fun le(v: Int, n: Int) = ByteArray(n) { i -> (v shr (8 * i)).toByte() }
+
+    @Test
+    fun carGpsAfterTheAcks() {
+        // the fix tests/test_cargps.cpp encodes: 300 ms old, 3D, 14 satellites,
+        // 48.123456 / -3.654321, 5 m, 216.3 m, 62.49 km/h at 106.7 degrees
+        val p = byteArrayOf(1, 0, 0, 0, 0, 0) + le(300, 2) + byteArrayOf(3, 14) + le(481234560, 4) +
+            le(-36543210, 4) + le(5000, 4) + le(21630, 4) + le(17358, 4) + le(106700000, 4)
+        assertEquals(6 + Proto.CAR_GPS_LEN, p.size)
+        assertEquals(Proto.VideoAcks(1, 0, 0), Proto.videoAcksOrNull(p))
+        val g = Proto.carGpsOrNull(p)!!
+        assertEquals(Proto.CarGps(300, 3, 14, 481234560, -36543210, 5000, 21630, 17358, 106700000), g)
+        assert(g.valid && g.hasBearing)
+        // parked (bearing -1) and no fix
+        p[8] = 0
+        p.fill(0xff.toByte(), 30, 34)
+        val h = Proto.carGpsOrNull(p)!!
+        assert(!h.valid && !h.hasBearing)
     }
 
     @Test

@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- "Keep screen on": a screen wake lock while Android Auto runs -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android Auto's location: the car's GPS from the MMI, the phone's
+         own as the backup (PhoneGps), also as a location foreground service -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
     <application
         android:allowBackup="false"
@@ -42,6 +47,6 @@
         <service
             android:name=".AaService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
     </application>
 </manifest>

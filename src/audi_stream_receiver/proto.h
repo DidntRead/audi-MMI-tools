@@ -47,7 +47,12 @@
 //                            its pictures in flight down by the sum. Sent
 //                            for every frame as soon as it is done; more
 //                            than one only after a stalled link
-//                            (ack_counts.h).
+//                            (ack_counts.h). Then, on the first VIDEO_ACKS
+//                            after each new car GPS record (about once a
+//                            second), the car's fix: 28 bytes, laid out in
+//                            common/cargps/fix.h (encode_wire). A phone
+//                            reads the counts and ignores what follows
+//                            them unless it knows the fix.
 //   STREAM_SETTINGS 0x0E phone  ASCII "key=value key=value ...": the phone
 //                            app's streaming settings (video size, max fps,
 //                            bit rate, ...) and its uptime, for the MMI's log
@@ -143,6 +148,7 @@ constexpr unsigned kVideoCapsLen = 24;
 constexpr unsigned kH264ConfigMin = 11;  // fps, frame_bytes, two lengths, 1-byte SPS/PPS
 constexpr unsigned kVideoStartLen = 11;  // the least; 13 with phone_ms
 constexpr unsigned kVideoAcksLen = 6;
+constexpr unsigned kVideoAcksGpsLen = kVideoAcksLen + 28;   // + cargps::kWireLen
 
 constexpr unsigned kHdr = 3;
 constexpr unsigned kMaxPayload = 2048;

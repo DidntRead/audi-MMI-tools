@@ -1,5 +1,6 @@
 package mmi3g.audistreaming
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
@@ -7,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
@@ -167,7 +169,26 @@ class MainActivity : Activity(), AccessoryLink.Listener {
         }
         findViewById<Button>(R.id.aa_settings).setOnClickListener { openAaSettings() }
         setUpVideoSize()
+        askLocation()
         AaService.start(this)
+    }
+
+    /** The phone's GPS is Android Auto's backup when the car has no fix
+     * ([PhoneGps]); asked once at the start, the mode runs without it. */
+    private fun askLocation() {
+        if (Build.VERSION.SDK_INT < 23) return
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            REQ_LOCATION)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_LOCATION) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        AppLog.i("location permission ${if (granted) "granted" else "denied: Android Auto gets the car's GPS only"}")
+        // started again: its foreground service now includes location
+        if (granted && AaService.running) AaService.start(this)
     }
 
     /** Android Auto's video size and UI size, remembered; a new one reconnects. */
@@ -304,6 +325,7 @@ class MainActivity : Activity(), AccessoryLink.Listener {
 
     companion object {
         private const val ACTION_PERMISSION = "mmi3g.audistreaming.USB_PERMISSION"
+        private const val REQ_LOCATION = 1
         private const val PREF_AA_VIDEO_SIZE = "aa_video_size"
         private const val PREF_AA_UI_SCALE = "aa_ui_scale"
         private const val AA_PACKAGE = "com.google.android.projection.gearhead"
