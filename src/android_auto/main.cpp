@@ -24,7 +24,7 @@
 // Writes <sd>/var/android_auto.log (the previous run's: android_auto.prev.log).
 //
 // usage: android_auto <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole]
-//                     [sizein=0|1] [frame_kb=N] [fps=N]
+//                     [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]
 //   audio=0     advertise no audio channels (default 1: media, guidance,
 //               system; their PCM is counted and dropped)
 //   video=off   count the video and drop it (default 800: on the screen)
@@ -33,6 +33,9 @@
 //   frame_kb=N  frames padded to N KB, bigger ones dropped (default 160)
 //   fps=N       video=off only: ack video frames at most N per second
 //               (default 0 = at once); with video the stream paces the acks
+//   gps=0       offer Android Auto no location (default 1: the car's GPS fix
+//               from ndr, common/cargps, each new one while it is valid;
+//               the phone's own GPS is never used then)
 #include "types.h"
 #include <cstdarg>
 #include <cstdio>
@@ -52,6 +55,7 @@
 
 #include "aoa_host.h"
 #include "camera.h"
+#include "cargps.h"
 #include "native.h"
 #include "takeover.h"
 #include "mono_cond.h"
@@ -87,9 +91,26 @@ const aoa_host::Config kUsb = {
 };
 
 struct Options {
+	Options() { cfg.location = true; }
 	aa::Config cfg;
 	native::Options video;
 };
+
+// The car's fix in Android Auto's units; altitude only with a 3D fix,
+// bearing only while moving (ndr's heading is 0 parked).
+aa::Location to_location(const cargps::Fix &f)
+{
+	aa::Location l;
+	l.lat_e7 = f.lat_e7();
+	l.lon_e7 = f.lon_e7();
+	l.accuracy_mm = f.accuracy_mm();
+	l.speed_mm_s = f.speed_mm_s();
+	if (f.fix >= 3)
+		l.altitude_cm = f.altitude_cm();
+	if (f.moving())
+		l.bearing_e6 = f.bearing_e6();
+	return l;
+}
 
 // --- what the screen shows (written by the other threads) -----------------
 
@@ -285,11 +306,11 @@ private:
 		if (now - last_log_ >= kStatsEveryMs && session_->phase() == aa::Phase::Running) {
 			last_log_ = now;
 			log_msg("stats: video %llu frames, %u.%u fps, %u kbit/s; audio %llu/%llu/%llu KB; "
-			        "rtt %u ms, pings %u/%u, phone's pings %u; out queue %zu B",
+			        "rtt %u ms, pings %u/%u, phone's pings %u; out queue %zu B; %llu locations",
 			        (unsigned long long)s.video_frames, fps10 / 10, fps10 % 10, kbps,
 			        (unsigned long long)(s.audio_bytes[0] >> 10), (unsigned long long)(s.audio_bytes[1] >> 10),
 			        (unsigned long long)(s.audio_bytes[2] >> 10), s.last_rtt_ms, s.pongs, s.pings_sent,
-			        s.pings_answered, aoa_host::out_pending());
+			        s.pings_answered, aoa_host::out_pending(), (unsigned long long)s.locations);
 			// pacing over the last window: acks held / frames, average and
 			// max wait; frame age now (growing = queueing on the phone)
 			log_msg("pace: %u fps cap, %llu of %llu acks held, avg %llu ms, max %u ms; frame age +%u ms "
@@ -320,6 +341,29 @@ private:
 				st.wait_avg = held ? (unsigned)(wait_sum / held) : 0;
 			}
 		});
+	}
+
+	// Each new car fix, while valid, to the session (which sends it once
+	// the phone has asked for locations). A change of validity is logged.
+	void feed_location()
+	{
+		cargps::Latest l;
+		if (!opt_.cfg.location || !cargps::latest(l) || l.seq == gps_seq_)
+			return;
+		gps_seq_ = l.seq;
+		const cargps::Fix &f = l.fix;
+		int valid = f.valid() ? 1 : 0;
+		if (valid != gps_valid_) {
+			gps_valid_ = valid;
+			if (valid)
+				log_msg("gps: the car has a fix (%uD, %u satellites, HDOP %u.%u): positions go to "
+				        "Android Auto", f.fix, f.sats_used, f.hdop_d10 / 10, f.hdop_d10 % 10);
+			else
+				log_msg("gps: the car has no fix (fix %u, status 0x%x, %u satellites): no positions "
+				        "until it does", f.fix, f.status, f.sats_used);
+		}
+		if (valid)
+			session_->set_location(to_location(f));
 	}
 
 	void run()
@@ -359,6 +403,7 @@ private:
 			events.clear();
 			if (session_) {
 				session_->tick();
+				feed_location();
 				if (native::idr_wanted())
 					session_->request_idr();
 				while (session_->video_unacked() > 0 && native::may_ack())
@@ -388,6 +433,8 @@ private:
 	unsigned last_report_ = 0, last_log_ = 0;
 	u64 last_frames_ = 0, last_bytes_ = 0, last_held_ = 0, last_wait_sum_ = 0;
 	u64 log_held_ = 0, log_frames_ = 0, log_wait_sum_ = 0;
+	u32 gps_seq_ = 0;
+	int gps_valid_ = -1;               // -1: nothing logged yet
 };
 
 // --- the screen -------------------------------------------------------------
@@ -624,6 +671,8 @@ bool parse_args(int argc, char *argv[], Options &o)
 				return false;
 		} else if (std::strncmp(a, "sizein=", 7) == 0)
 			o.video.size_in = a[7] != '0';
+		else if (std::strncmp(a, "gps=", 4) == 0)
+			o.cfg.location = a[4] != '0';
 		else if (std::strncmp(a, "frame_kb=", 9) == 0 && std::atoi(a + 9) >= 32 && std::atoi(a + 9) <= 512)
 			o.video.frame_kb = (u32)std::atoi(a + 9);
 		else
@@ -664,6 +713,7 @@ static void teardown(bool hard)
 		screen_close();
 	}
 	camera::stop();
+	cargps::stop();
 	cpumon_stop();
 }
 
@@ -675,7 +725,7 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [frame_kb=N] [fps=N]\n", argv[0]);
+		             "[sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]\n", argv[0]);
 		return 2;
 	}
 	const char *sd_path = argv[1];
@@ -685,10 +735,10 @@ int main(int argc, char *argv[])
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "android_auto: cannot open %s, logging to stdout only\n", path);
 	log_set_tap(tail_tap);
-	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s",
+	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s, location %s",
 	        getpid(), opt.cfg.version_major, opt.cfg.version_minor, opt.cfg.audio ? "on" : "off",
 	        opt.cfg.video_fps ? "paced to " : "at once", opt.cfg.video_fps,
-	        opt.cfg.video_fps ? " fps" : "");
+	        opt.cfg.video_fps ? " fps" : "", opt.cfg.location ? "the car's GPS" : "none");
 	quit::Config qc;
 	qc.sd_path = sd_path;                     // no watchdog: runs until SD pull / signal
 	qc.cleanup = teardown;
@@ -698,6 +748,8 @@ int main(int argc, char *argv[])
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
 
 	camera::start();                  // before the video: its switch videos wait for the camera
+	if (opt.cfg.location)
+		cargps::start();
 	opt.video.sd_path = sd_path;
 	std::string verr = native::start(opt.video);
 	if (!verr.empty())

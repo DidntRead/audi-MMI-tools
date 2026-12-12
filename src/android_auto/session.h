@@ -7,7 +7,8 @@
 //   3. SERVICE_DISCOVERY_REQUEST (the phone's name) -> our services:
 //      video sink (H.264 Baseline 800x480 30 fps), optionally three audio
 //      sinks (media 48 kHz stereo, guidance + system 16 kHz mono), sensors
-//      (driving status, night mode), input (touch screen 800x480 + keys)
+//      (driving status, night mode, optionally location), input (touch
+//      screen 800x480 + keys)
 //   4. the phone opens each channel (CHANNEL_OPEN_REQUEST -> OK), sets up
 //      each media sink (SETUP -> CONFIG ready, max 1 unacked), starts it
 //      and streams; every media message is acked. Video frames are acked
@@ -18,7 +19,8 @@
 //   5. pings both ways, audio / navigation / video focus always granted,
 //      sensors: driving status fixed at parked (unrestricted), night mode
 //      from set_night() (day until the app says otherwise), sent again on
-//      every change
+//      every change; with Config::location, each set_location() once the
+//      phone has asked for it
 //   6. touch input from the app (touch()), in video pixels
 //
 // Pure C++ over tls.h: no USB, no threads. The app feeds it the bytes from
@@ -96,6 +98,20 @@ struct Config {
 	// video_resolution()'s sizes (others fall back to 800x480).
 	unsigned    video_w = 800, video_h = 480;
 	std::string display_name = "MMI 3G+";
+	// Offer a location sensor (SENSOR_LOCATION): the app feeds positions
+	// with Session::set_location().
+	bool        location = false;
+};
+
+// One position for Android Auto (LocationData.proto's units). kNone: the
+// field is left out.
+struct Location {
+	static constexpr i32 kNone = (-2147483647 - 1);
+	i32 lat_e7 = 0, lon_e7 = 0;      // 1e-7 degree
+	u32 accuracy_mm = 0;             // 0: left out
+	i32 altitude_cm = kNone;
+	i32 speed_mm_s = kNone;
+	i32 bearing_e6 = kNone;          // 1e-6 degree, clockwise from north
 };
 
 // TouchEvent.proto PointerAction
@@ -135,6 +151,7 @@ struct Stats {
 	unsigned    handshake_ms = 0;    // the TLS handshake, from the first ClientHello
 	unsigned    unknown = 0;         // messages we had no handler for
 	unsigned    touches = 0;         // touch reports sent
+	u64    locations = 0;       // positions sent (set_location)
 };
 
 class Host {
@@ -181,6 +198,9 @@ public:
 	// Night mode for Android Auto (its dark map and UI). Kept for the
 	// phone's sensor request; once it has asked, a change is sent at once.
 	void set_night(bool night);
+	// A new position (Config::location). Sent at once if the phone has
+	// asked for locations, else dropped: an old position is no use later.
+	void set_location(const Location &l);
 
 	Phase phase() const { return phase_; }
 	const Stats &stats() const { return stats_; }
@@ -226,6 +246,7 @@ private:
 	bool           pong_warned_ = false;
 	bool           night_ = false;
 	bool           night_asked_ = false; // the phone's SENSOR_REQUEST for night mode came
+	bool           location_asked_ = false;
 	// ack pacing (times in us of now_ms())
 	unsigned       host_unacked_ = 0;   // video_ack_by_host: frames the app hasn't acked
 	unsigned       acks_due_ = 0;       // video frame acks held back

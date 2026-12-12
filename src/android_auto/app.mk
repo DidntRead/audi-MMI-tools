@@ -15,7 +15,7 @@ AA_CORE      := $(wildcard src/android_auto/*.h) src/android_auto/session.cpp sr
                 src/common/usb_chunk.h src/common/pb.h
 
 build/android_auto: $(call dir_src,android_auto) $(AA_CORE) $(call commonxx,aoa_host) $(CAMERA) \
-    src/common/mono_cond.h $(BASE) $(SCREEN) $(CPUMON) $(VIDEO) $(V800) $(PROC) \
+    src/common/mono_cond.h $(BASE) $(SCREEN) $(CPUMON) $(VIDEO) $(V800) $(PROC) $(CARGPS) \
     build/mbedtls-sh4/libmbedtls.a $(AA_CERT)/.done
 # the 720x480 video played at 25 fps around the 800 setup (native.h)
 CLIPS_android_auto    := c13_h264_480.h264

@@ -218,6 +218,8 @@ public:
 	std::map<u32, int> got;         // (channel << 16 | id) -> count, HU -> phone
 	std::vector<int> sensor_statuses;
 	int night = -1;                        // the last SENSOR_BATCH night_mode_data
+	i64 loc_lat = 0, loc_lon = 0, loc_speed = -1, loc_bearing = -1;  // the last location_data
+	int locations = 0;
 	int sensor_batches = 0, key_binding_status = -1, audio_focus_state = -1, nav_focus = -1;
 	u64 touch_ts = 0;
 	int touch_action = -1, touch_index = -1, touch_pointers = 0, touch_x = -1, touch_y = -1;
@@ -390,6 +392,18 @@ public:
 			usize ndn;
 			if (pb::get_bytes(p, n, 10, nd, ndn) && pb::get_u(nd, ndn, 1, v))
 				night = (int)v;
+			if (pb::get_bytes(p, n, 1, nd, ndn)) {
+				locations++;
+				loc_speed = loc_bearing = -1;
+				if (pb::get_u(nd, ndn, 2, v))
+					loc_lat = (i32)v;
+				if (pb::get_u(nd, ndn, 3, v))
+					loc_lon = (i32)v;
+				if (pb::get_u(nd, ndn, 6, v))
+					loc_speed = (i32)v;
+				if (pb::get_u(nd, ndn, 7, v))
+					loc_bearing = (i32)v;
+			}
 		} else if (ch == 1 && id == 0x8003) {            // KEY_BINDING_RESPONSE
 			pb::get_u(p, n, 1, v);
 			key_binding_status = (int)(i32)v;
@@ -479,6 +493,7 @@ void test_session(const std::string &crt, const std::string &key, const std::str
 	cfg.margin_h = 48;
 	cfg.ui_config = true;            // checked against aasdk's protos with --pb
 	cfg.pixel_aspect_e4 = 11111;
+	cfg.location = true;
 	aa::Session hu(cfg, phone);
 	phone.hu = &hu;
 
@@ -593,19 +608,33 @@ void test_session(const std::string &crt, const std::string &key, const std::str
 	phone.flush();
 	CHECK_EQ(phone.mic_status, 0);
 
+	// a location before the phone asks for it: dropped
+	aa::Location loc;
+	loc.lat_e7 = -338688000;               // south and west: negative int32 fields
+	loc.lon_e7 = -1512093000;
+	loc.accuracy_mm = 5000;
+	loc.altitude_cm = 2163;
+	loc.speed_mm_s = 17358;
+	hu.set_location(loc);
+	phone.flush();
+	CHECK_EQ(phone.locations, 0);
+
 	// sensors: driving status and night mode answered with a batch each,
-	// speed refused; key binding accepted
-	pb::Writer s1, s2, s3, kb;
+	// speed refused, location accepted (no batch until a position comes);
+	// key binding accepted
+	pb::Writer s1, s2, s3, s4, kb;
 	s1.u(1, 13).i(2, 0);
 	s2.u(1, 10).i(2, 1000);
 	s3.u(1, 3).i(2, 100);
+	s4.u(1, 1).i(2, 1000);
 	kb.packed(1, {19, 20, 23, 65536});
 	phone.msg(2, aap::kEncrypted, 0x8001, phone.body("sensor_driving", s1.buf));
 	phone.msg(2, aap::kEncrypted, 0x8001, phone.body("sensor_night", s2.buf));
 	phone.msg(2, aap::kEncrypted, 0x8001, phone.body("sensor_speed", s3.buf));
+	phone.msg(2, aap::kEncrypted, 0x8001, phone.body("sensor_location", s4.buf));
 	phone.msg(1, aap::kEncrypted, 0x8002, phone.body("key_binding", kb.buf));
 	phone.flush();
-	CHECK(phone.sensor_statuses == std::vector<int>({0, 0, -9}));
+	CHECK(phone.sensor_statuses == std::vector<int>({0, 0, -9, 0}));
 	CHECK_EQ(phone.sensor_batches, 2);
 	CHECK_EQ(phone.night, 0);              // day until set_night()
 	CHECK_EQ(phone.key_binding_status, 0);
@@ -621,6 +650,21 @@ void test_session(const std::string &crt, const std::string &key, const std::str
 	phone.flush();
 	CHECK_EQ(phone.sensor_batches, 4);
 	CHECK_EQ(phone.night, 0);
+	// locations, now asked for: every one goes out, fields left out stay out
+	hu.set_location(loc);
+	phone.flush();
+	CHECK_EQ(phone.locations, 1);
+	CHECK_EQ(phone.loc_lat, -338688000);
+	CHECK_EQ(phone.loc_lon, -1512093000);
+	CHECK_EQ(phone.loc_speed, 17358);
+	CHECK_EQ(phone.loc_bearing, -1);
+	loc.bearing_e6 = 106700000;
+	hu.set_location(loc);
+	phone.flush();
+	CHECK_EQ(phone.locations, 2);
+	CHECK_EQ(phone.loc_bearing, 106700000);
+	CHECK_EQ(hu.stats().locations, 2u);
+	CHECK_EQ(phone.sensor_batches, 6);
 	CHECK_EQ(hu.stats().unknown, 0);
 
 	// touch: a second finger down, with both pointers; the timestamp in us

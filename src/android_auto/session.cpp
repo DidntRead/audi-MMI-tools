@@ -69,6 +69,7 @@ enum : u16 {
 };
 
 // SensorType.proto
+constexpr unsigned kSensorLocation = 1;
 constexpr unsigned kSensorNightMode = 10;
 constexpr unsigned kSensorDrivingStatus = 13;
 
@@ -281,10 +282,14 @@ std::vector<u8> Session::discovery_response() const
 	r.msg(1, service(kChMic, 5, mic));
 
 	// sensors (SensorSourceService: repeated Sensor{sensor_type})
-	pb::Writer sensors, s1, s2;
+	pb::Writer sensors, s1, s2, s3;
 	s1.u(1, kSensorDrivingStatus);
 	s2.u(1, kSensorNightMode);
 	sensors.msg(1, s1).msg(1, s2);
+	if (cfg_.location) {
+		s3.u(1, kSensorLocation);
+		sensors.msg(1, s3);
+	}
 	r.msg(1, service(kChSensor, 2, sensors));
 
 	// input (InputSourceService: keycodes, a touch screen the size of the video)
@@ -723,7 +728,8 @@ void Session::on_sensor(u16 id, const u8 *p, usize n)
 	u64 type = 0, period = 0;
 	pb::get_u(p, n, 1, type);
 	pb::get_u(p, n, 2, period);
-	bool ok = type == kSensorDrivingStatus || type == kSensorNightMode;
+	bool ok = type == kSensorDrivingStatus || type == kSensorNightMode ||
+	          (type == kSensorLocation && cfg_.location);
 	log_msg("aa: SENSOR_REQUEST type %u every %u ms: %s", (unsigned)type, (unsigned)period,
 	        ok ? "ok" : "not offered");
 	pb::Writer w;
@@ -734,6 +740,10 @@ void Session::on_sensor(u16 id, const u8 *p, usize n)
 	if (type == kSensorNightMode) {
 		night_asked_ = true;
 		send_night();
+		return;
+	}
+	if (type == kSensorLocation) {
+		location_asked_ = true;          // the next set_location() goes out
 		return;
 	}
 	pb::Writer batch, data;
@@ -760,6 +770,30 @@ void Session::set_night(bool night)
 	log_msg("aa: night mode %s%s", night ? "on" : "off", now ? "" : " (sent when the phone asks)");
 	if (now)
 		send_night();
+}
+
+// SensorBatch.location_data (1): LocationData{latitude_e7 (2), longitude_e7
+// (3), accuracy_e3 (4), altitude_e2 (5), speed_e3 (6), bearing_e6 (7)}; the
+// deprecated timestamp (1) is left out (the MMI has no wall clock).
+void Session::set_location(const Location &l)
+{
+	if (!cfg_.location || !location_asked_ || phase_ != Phase::Running)
+		return;
+	pb::Writer batch, data;
+	data.i(2, l.lat_e7).i(3, l.lon_e7);
+	if (l.accuracy_mm != 0)
+		data.u(4, l.accuracy_mm);
+	if (l.altitude_cm != Location::kNone)
+		data.i(5, l.altitude_cm);
+	if (l.speed_mm_s != Location::kNone)
+		data.i(6, l.speed_mm_s);
+	if (l.bearing_e6 != Location::kNone)
+		data.i(7, l.bearing_e6);
+	batch.msg(1, data);
+	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+	if (stats_.locations++ == 0)
+		log_msg("aa: first location sent (%.5f, %.5f, +-%u m)", (f64)l.lat_e7 / 1e7, (f64)l.lon_e7 / 1e7,
+		        (unsigned)(l.accuracy_mm / 1000));
 }
 
 void Session::on_input(u16 id, const u8 *, usize n)

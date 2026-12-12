@@ -110,6 +110,7 @@ def prepare(d: Path, proto_root: Path) -> None:
     put("sensor_driving", msg(SENSOR + "SensorRequest")(type=13, min_update_period=0))
     put("sensor_night", msg(SENSOR + "SensorRequest")(type=10, min_update_period=1000))
     put("sensor_speed", msg(SENSOR + "SensorRequest")(type=3, min_update_period=100))
+    put("sensor_location", msg(SENSOR + "SensorRequest")(type=1, min_update_period=1000))
     put("key_binding", msg(MEDIA + "sink.message.KeyBindingRequest")(keycodes=[19, 20, 23, 65536]))
     print(f"check_aa_proto: {len(list(phone.iterdir()))} phone messages written")
 
