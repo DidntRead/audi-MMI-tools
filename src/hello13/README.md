@@ -192,10 +192,21 @@ The older line tables (port720 / port800):
 
 ## State
 
-`zoom`: built, not yet run on the car.
-
-What the answered tests found [confirmed on the car; details in
+What the tests found [confirmed on the car; details in
 docs/hw-vid-research.md §3]:
+
+- `zoom` (filmed): `SETVIDEOPROPERTIES` works: the 2× zoom and the
+  quarter-size picture show as asked, auto restores the fit. The
+  destination is scaled by 720 / the stream's width: for the 800 clip,
+  0..800 covers only ~720 panel columns, and io-media's auto fit is the
+  same, so the black band at the right is the fit. With `SIZE_IN` 800 the
+  red stripe and the ruler's 700 show; with 720 they are cut. The left
+  ~10 columns are lost wherever the destination starts at 0, the 720 clip
+  too (with the whole rectangle), but not under the 720 clip's auto fit,
+  which starts ~25 columns in: the panel's left edge hides them. All
+  readbacks of `GETVIDEOSTATUS` / `GETVIDEOINFO` stay the same whatever
+  the rectangle (only the auto flag word changes, 7 → 0x17 after an
+  explicit auto). Everything back, 720 normal after it.
 
 - `ovl`: the DSP's h-sync is not the knob. With it at 816..856, 800..856,
   832..856 and 816..840 the panel shows the same loss at the left and the

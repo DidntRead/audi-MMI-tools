@@ -48,16 +48,18 @@ dumps of io-media-nvidia, layermanagerV2 and dev-videoctrl are in
 ## 1. Verdict
 
 **Not with the unit's own software. With patches in RAM the DSP decodes
-and sends an 800×480 picture at 30 fps, and the GPU's media port captures
-all 800 columns, but the panel shows the 800 signal without its left ~12
-columns and with a black band at the right. The most likely cause is
-io-media's own fit of the video into the layer, which a client can
-replace (§3.6); not yet tried on the car.**
+and sends an 800×480 picture at 30 fps, and with the capture's input
+width at 800 every column reaches the screen, squeezed into a 720-sample
+capture line. Two losses are left, both in how io-media places the
+picture (§3.6): the panel hides the first ~10 columns of the video layer,
+and io-media's fit of an 800-wide stream covers only ~720 panel columns,
+black to the right. A custom picture rectangle (destination from ~12 to
+~889) should fix both; not yet tried on the car.**
 
 | Path | 800×480 @ 30 | Blocker |
 |---|---|---|
 | DSP H.264 through stock io-media | **No** [confirmed] | io-media refuses width > 720; the DSP decoder and its video signal are 720 wide; an SPS cropped to 720 stays black |
-| DSP H.264 with the DSP and io-media patched in RAM | **Maybe, little gain** | The DSP decodes 800×480 at 30 fps and the capture buffers hold all 800 columns, but the panel loses the left ~12 and shows a ~45-sample black band at the right [confirmed]. Today's buffers hold at most 768 samples a line 1:1 (§3.2) |
+| DSP H.264 with the DSP and io-media patched in RAM | **Maybe, little gain** | The DSP decodes 800×480 at 30 fps; with `SIZE_IN` 800 all 800 columns reach the screen [confirmed], squeezed into 720 samples. io-media's fit leaves ~80 columns black at the right and the panel hides the left ~10 [confirmed]; a custom rectangle should fix both [untested]. Today's buffers hold at most 768 samples a line 1:1 (§3.2) |
 | Software H.264 on the SH4 + GL / 2D draw | **No** [confirmed] | Decode keeps up (~38 fps), getting pixels on screen doesn't (~5 fps; GL upload froze the unit) |
 | GPU "Partial Decode" (VCAP 1) | **No** [confirmed for file playback] | Nothing ever showed on VCAP 1; probably the GPU's MPEG-2 helper, never driven directly |
 | **720×480 anamorphic at 30 fps** | **Closest without patches** [inferred, untested] | 720 columns stretched ×1.11 to 800; all 480 lines kept |
@@ -182,8 +184,9 @@ while the patched image is loaded [inferred].
      them a capture buffer address; devg-NVMiniRM has no overlay code. The
      layers are composited in software, and io-media itself renders the
      capture into the video layer, with its own source crop and black
-     bars (§3.6). That is the likely cause of the 800 signal's lost edge
-     [inferred]; hello13 `zoom` tests it (built, not yet run on the car).
+     bars (§3.6). That is where the 800 signal's edges go [confirmed,
+     hello13 `zoom`, §3.6]: the black band is io-media's fit, the left
+     loss the panel's edge.
    - **Fixing it gains little through today's buffers** [inferred from
      the numbers above]: the capture line holds 768 samples 1:1 (1536
      bytes), so the most detail is 768 columns (800 squeezed into 720
@@ -403,6 +406,30 @@ NTSC ones did not change the media port either [confirmed, hello13
   The codes are in io-media's dcmd table at 0x08284560, next to the
   ones `common/iom.c` already uses. The renderer is one for every graph,
   so a custom rectangle must be set back to auto afterwards [inferred].
+- **What the car shows** [confirmed, hello13 `zoom`, filmed; widths
+  measured against the panel's lit area, ±2 %]:
+  - The devctl works. The 2× zoom (source 180,120–540,360) and the quarter
+    size (destination 0,0–360,240) show exactly as asked; auto brings the
+    fit back. `GETVIDEOSTATUS` gives 720×480 aspect 4/3 and 800×480 aspect
+    166/100.
+  - **The destination is scaled by 720 / the stream's width.** For the 720
+    clip, destination 0..720 covers 720 panel columns from the left edge
+    (~80 black at the right). For the 800 clip, 0..720 covers ~645 and
+    0..800 ~720. io-media's auto fit of the 800 clip equals 0..800: the
+    picture on the left ~720 columns, ~80 black at the right. That is the
+    800 signal's "black band". A full-width 800 picture needs destination
+    x2 ≈ 800 × 800 / 720 = 889 [inferred from the scale].
+  - **The source is the capture.** With `SIZE_IN` 720 the capture holds
+    columns 0..719 of the 800 line (the ruler's 700 cut, no red stripe).
+    With `SIZE_IN` 800 (800 squeezed into 720), source 0..720 holds all 800
+    columns: the red stripe and the whole 700 on screen.
+  - **The left ~10 columns are lost wherever the destination starts at 0**,
+    the 720 clip too (source 0..720 to destination 0..720). Under the 720
+    clip's auto fit the picture starts ~25 columns in (~750 wide) and the
+    green stripe and the ruler's 0 show. So the loss is at the panel's left
+    edge, not in the source: the first ~10 columns of the video layer don't
+    show [inferred]. A destination starting at x ≥ ~12 should keep them
+    [untested].
 
 ---
 
@@ -472,11 +499,10 @@ receiver's catch-up logic already handles the latter.
    squeezed into 720 or 1:1 up to 768 (§3.2).
 4. Done: the DSP's h-sync and the PVIDEO / PCRTC / PRAMDAC pages are not
    where the 800 signal loses its edges (§3.2).
-5. **hello13 `zoom`** (built, not yet run on the car): io-media's
-   automatic fit against a custom rectangle on the 800 signal, with the
-   capture at 720 and with `SIZE_IN` 800 (§3.6). If the whole capture to
-   the whole output shows the whole 800 picture, the edge problem is
-   solved without a patch.
+5. Done: hello13 `zoom`. The edges are io-media's fit (black band) and
+   the panel's left edge (§3.6). Next: `SIZE_IN` 800 with destination
+   ~12,0–889,480, the whole 800 picture on screen (the 720-sample capture
+   still limits the detail to ~720 columns).
    **android_auto** plays Android Auto's own 800x480 this way (built, not
    yet on the car): patches, `SIZE_IN` 800 and a picture rectangle the
    main knob cycles (android-auto.md §4.1, "Native 800").
