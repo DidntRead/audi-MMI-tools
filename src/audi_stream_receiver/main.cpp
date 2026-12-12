@@ -19,7 +19,11 @@
 // The previous run's log is kept as *.prev.*; the slog snapshots
 // carry the time in their names (log_stamp), so runs never overwrite them.
 //
-// usage: audi_stream_receiver <sd_path>
+// usage: audi_stream_receiver <sd_path> [deint=weave|odd] [gap=MiB]
+//   deint=odd  the phone's picture deinterlaced ODD ONLY (one field, lines
+//              doubled) instead of WEAVE (default: both fields, all 480
+//              lines). The main knob, turned while the picture plays,
+//              switches between the two (hwvideo::set_picture_mode).
 // Only the changed part of each row goes into the VFB (screen_set_partial).
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +38,7 @@
 
 extern "C" {
 #include "cpumon.h"
+#include "ipc.h"
 #include "log.h"
 #include "screen.h"
 }
@@ -97,6 +102,17 @@ void teardown(bool hard)
 	cpumon_stop();
 }
 
+// The main knob turned (ch8 bytes 6 / 7, either way) while the picture
+// plays: WEAVE <-> ODD ONLY.
+void on_key(int, u32, const u8 *buf, int n, void *)
+{
+	if (n <= 7 || (buf[6] == 0 && buf[7] == 0) || !hwvideo::active())
+		return;
+	vout::Mode m = hwvideo::picture_mode() == vout::Mode::OddOnly ? vout::Mode::Weave : vout::Mode::OddOnly;
+	log_msg("knob: picture mode %s next", vout::mode_name(m));
+	hwvideo::set_picture_mode(m);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -110,16 +126,22 @@ int main(int argc, char *argv[])
 	}
 	const char *sd_path = argv[1];
 	unsigned gap_mib = 0;                    // gap=<MiB>: the high-offset test (hwvideo.h)
-	for (int i = 2; i < argc; i++)
+	vout::Mode deint = vout::Mode::Weave;
+	for (int i = 2; i < argc; i++) {
 		if (std::strncmp(argv[i], "gap=", 4) == 0)
 			gap_mib = (unsigned)std::strtoul(argv[i] + 4, nullptr, 10);
+		else if (std::strcmp(argv[i], "deint=odd") == 0)
+			deint = vout::Mode::OddOnly;
+	}
 	if (gap_mib > 1000)
 		gap_mib = 1000;
 	keep_previous_run(sd_path);
 	std::snprintf(path, sizeof(path), "%s/audi_stream_receiver.log", var_dir(sd_path));
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "audi_stream_receiver: cannot open %s, logging to stdout only\n", path);
-	log_msg("audi_stream_receiver start, pid=%d", getpid());
+	log_msg("audi_stream_receiver start, pid=%d, picture %s (the main knob switches it)", getpid(),
+	        vout::mode_name(deint));
+	hwvideo::set_picture_mode(deint);
 	if (gap_mib)
 		log_msg("TEST: frames start %u MiB into the stream file (gap=%u)", gap_mib, gap_mib);
 	hwvideo::set_data_gap_mib(gap_mib);
@@ -132,7 +154,8 @@ int main(int argc, char *argv[])
 	screen_set_partial(1);
 
 	camera::start();
-	cargps::start();                  // the car's fix rides on VIDEO_ACKS (proto.h)
+	cargps::start();
+	ipc_subscribe(8, on_key, nullptr, "audi_stream_receiver");                  // the car's fix rides on VIDEO_ACKS (proto.h)
 	// our first show would cover the rear camera
 	while (camera::active() && !quit::stopping())
 		usleep(100 * 1000);
