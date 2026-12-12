@@ -35,11 +35,13 @@ phone: android/ app  --USB (AOA bulk)-->  MMI: audi_stream_receiver  -->  screen
 4. Back/Home, unplug/replug keep the stream going. Stop it in the app; pull
    the SD card to end the MMI side.
 
-Option `deint=odd` (after `<sd_path>`, in the card's `apps.conf` line):
-the picture is deinterlaced `ODD ONLY` instead of `WEAVE` (default). The
-main knob, turned while the picture plays, switches between the two at once
-(`knob: picture mode ... next`, `h264: picture mode ...: set`); the HMI
-still gets the knob too. Which one moves more evenly is open
+The picture is deinterlaced `WEAVE` (default) or `ODD ONLY`. The phone
+app's "Lines" setting chooses it (`deint=` in STREAM_SETTINGS, applied when
+its value changes: `phone: picture mode ...`); the main knob, turned while
+the picture plays, switches between the two at once (`knob: picture mode
+... next`; the HMI still gets the knob too); `deint=odd` after `<sd_path>`
+starts with `ODD ONLY` until the phone says otherwise. Every switch logs
+`h264: picture mode ...: set`. Which one moves more evenly is open
 (docs/phone-mirroring.md §7.4, §7.13). Built, not yet on the car.
 
 Test option `gap=<MiB>` (after `<sd_path>`, in the card's `apps.conf` line,

@@ -21,6 +21,13 @@ class ProtoTest {
     }
 
     @Test
+    fun deintValuesAreTheMmis() {
+        // the MMI's receiver acts on deint=weave|odd (proto.h STREAM_SETTINGS);
+        // the order is res/values/strings.xml deint_modes'
+        assertEquals(listOf("weave", "odd"), Streaming.Deint.entries.map { it.wire })
+    }
+
+    @Test
     fun encodeMatchesTheCLayout() {
         // type u8 | len u16 LE | payload  (src/audi_stream_receiver/proto.h)
         assertArrayEquals(

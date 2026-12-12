@@ -55,10 +55,13 @@
 //                            them unless it knows the fix.
 //   STREAM_SETTINGS 0x0E phone  ASCII "key=value key=value ...": the phone
 //                            app's streaming settings (video size, max fps,
-//                            bit rate, ...) and its uptime, for the MMI's log
-//                            only. Sent when streaming starts on a link and
-//                            whenever a setting changes. An older MMI logs
-//                            it as an unknown type and ignores it.
+//                            bit rate, ...) and its uptime, for the MMI's
+//                            log. One key acts: deint=weave|odd, the
+//                            picture's deinterlacing (WEAVE / ODD ONLY),
+//                            applied when its value changes. Sent when
+//                            streaming starts on a link and whenever a
+//                            setting changes. An older MMI logs it as an
+//                            unknown type and ignores it.
 //
 // Hardware H.264 (docs/phone-mirroring.md 7.10): the
 // unit's DM642 decodes, io-media plays, nothing is drawn by the CPU.
@@ -112,6 +115,7 @@
 #include "types.h"
 #include <cstring>
 #include <optional>
+#include <string>
 
 namespace proto {
 
@@ -267,6 +271,27 @@ inline std::optional<H264Config> parse_h264_config(const u8 *p, unsigned n)
 	if (c.fps == 0)
 		return std::nullopt;
 	return c;
+}
+
+// The value of key in a STREAM_SETTINGS payload ("key=value key=value");
+// false if the key isn't there or has no value. The value ends at a space
+// or the end.
+inline bool setting_value(const u8 *p, unsigned n, const char *key, std::string &out)
+{
+	usize klen = std::strlen(key);
+	unsigned i = 0;
+	while (i < n) {
+		while (i < n && p[i] == ' ')
+			i++;
+		unsigned start = i;
+		while (i < n && p[i] != ' ')
+			i++;
+		if (i - start > klen + 1 && std::memcmp(p + start, key, klen) == 0 && p[start + klen] == '=') {
+			out.assign((const char *)p + start + klen + 1, i - start - klen - 1);
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace proto

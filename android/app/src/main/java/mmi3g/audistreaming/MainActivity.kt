@@ -339,6 +339,7 @@ class MainActivity : Activity(), AccessoryLink.Listener {
             Triple(R.id.info_fps, R.string.info_fps_title, R.string.info_fps),
             Triple(R.id.info_bit_rate, R.string.info_bit_rate_title, R.string.info_bit_rate),
             Triple(R.id.info_night_mode, R.string.info_night_mode_title, R.string.info_night_mode),
+            Triple(R.id.info_deint, R.string.info_deint_title, R.string.info_deint),
             Triple(R.id.info_keep_screen_on, R.string.info_keep_screen_on_title, R.string.info_keep_screen_on),
         )
     }
