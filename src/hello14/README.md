@@ -59,12 +59,12 @@ The answers:
 
 ## State
 
-Parked [confirmed on the car]: all 23 GPS nodes read without blocking
-(no `STUCK`), `debug/` gives the same bytes as hex text. The record
-layouts and units are in [docs/vehicle-data.md §4.1](../../docs/vehicle-data.md):
-latitude and longitude in 1e-6°, height in dm, UTC time, DOPs in tenths,
-10-byte satellite records. Every node is rewritten once a second
-(`LowLevel` twice).
+Parked and driving [confirmed on the car]: all 23 GPS nodes read without
+blocking, `debug/` gives the same bytes as hex text. The record layouts
+and units are in [docs/vehicle-data.md §4.1](../../docs/vehicle-data.md):
+latitude and longitude in 1e-6°, height in dm, speed in 0.01 km/h, heading
+in 0.1°, north/east/vertical speed in cm/s (vertical positive downwards),
+UTC time, DOPs in tenths, 10-byte satellite records. Every node is
+rewritten once a second (`LowLevel` twice).
 
-Still open, needs a drive: the units of `Speed`, `Heading` and the
-velocity nodes, and the nodes with no reception (tunnel).
+Still open: the nodes with no reception (tunnel) and `LowLevel`.

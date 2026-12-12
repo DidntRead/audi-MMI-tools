@@ -251,8 +251,10 @@ Device opened"), converts the data to its 0x1b0-byte NormGpsData and
 `Horizontal`/`VerticalPositionError`, `AllGps`, `SatelliteInfo`,
 `North`/`East`/`VerticalSpeed`, `LowLevel`.
 
-**The GPS records** [confirmed: hello14, parked, the position checked
-against the parking place, the DOPs against each other]. Every record
+**The GPS records** [confirmed: hello14, parked (the position checked
+against the parking place, the DOPs against each other) and on a 2.5 min
+drive at 20–85 km/h (speed and heading checked against the track of the
+positions, 148 fixes)]. Every record
 starts with a 6-byte header: a u32 timestamp in ms (ndr's clock) and a u16
 status (0 with a fix). Then:
 
@@ -260,8 +262,8 @@ status (0 with a fix). Then:
 |---|---|---|
 | `Latitude`, `Longitude` | 12 | 2 bytes padding, s32 in **1e-6°** |
 | `Height` | 12 | 2 bytes padding, s32 in dm (2163 = 216.3 m) |
-| `Speed` | 12 | 6 bytes, 0 while parked; unit not known |
-| `Heading` | 8 | u16, 0 while parked; unit not known |
+| `Speed` | 12 | 2 bytes padding, s32 in **0.01 km/h** (6249 = 62.49 km/h) |
+| `Heading` | 8 | u16 in **0.1°**, clockwise from north (1067 = 106.7°); 0 while parked |
 | `Time` | 12 | hour, minute, second as u8, **UTC**; 3 bytes padding |
 | `Date` | 12 | u16 year, u8 month, u8 day; 2 bytes padding |
 | `Fix` | 8 | u16, 3 = 3D |
@@ -269,16 +271,17 @@ status (0 with a fix). Then:
 | `AntennaState`, `SignalQuality` | 8 | u16 (1 and 4 with a fix) |
 | `SatellitesUsed`, `SatellitesVisible` | 8 | u16 (7 and 12) |
 | `Horizontal`/`VerticalPositionError` | 8 | u16 (2 and 2; unit not known) |
-| `North`/`East`/`VerticalSpeed` | 8 | u16, 0 while parked |
-| `AllGps` | 56 | u8 antenna, u8 quality, latitude, longitude, height (s32 each), 8 bytes (heading and speed, 0 while parked), date (u16 + 2 × u8), time (3 × u8), u8 fix, HDOP, PDOP, VDOP, used, visible, horizontal and vertical error (u16 each), then zeros |
+| `North`/`East`/`VerticalSpeed` | 8 | s16 in **cm/s**; `VerticalSpeed` is positive **downwards** (+80 while the height fell 8 dm a second). √(N² + E²) × 0.036 = `Speed` and atan2(E, N) = `Heading` within rounding on every fix |
+| `AllGps` | 56 | u8 antenna, u8 quality, latitude, longitude, height, speed (s32 each), heading (u16), date (u16 + 2 × u8), time (3 × u8), u8 fix, HDOP, PDOP, VDOP, used, visible, horizontal and vertical error (u16 each), north, east, vertical speed (s16 each), 2 bytes zero |
 | `SatelliteInfo` | 168 | up to 16 records of 10 bytes: u16 flags, u8 PRN, u8 SNR (dB), u16 elevation (°), u16 azimuth (°), s16 residual; 0x0d = used in the fix, 0x0c = tracked, 0x04 = visible only. The used ones add up to `SatellitesUsed`, all of them to `SatellitesVisible` |
-| `LowLevel` | 50 | not decoded |
+| `LowLevel` | 48–218 | not decoded. Its status word is `0xcc00`, never 0, and byte 6 varies with the length (length = byte 6 + 22): raw receiver messages of several kinds [inferred] |
 
 ndr rewrites every node once a second (`LowLevel` twice), with a new
-timestamp even when the values stay the same. Non-blocking reads from
-offset 0 never block (no read took over 3 s). How the speed, heading and
-velocity nodes are scaled, and what the nodes hold without reception, is
-still open (§7).
+timestamp even when the values stay the same, parked and driving alike.
+Non-blocking reads from offset 0 never block (no read took over 3 s).
+With 13–15 satellites in view the drive kept a 3D fix throughout (HDOP
+0.7–1.1). What the nodes hold without reception (a tunnel) is still open
+(§7).
 
 This is the raw receiver position. NavCore's map-matched,
 dead-reckoned position is not in these nodes: it leaves through
@@ -448,9 +451,8 @@ protocol work and B adds speed, steering and gear.
 
 ## 7. Open questions
 
-- The GPS nodes while driving (§4.1, hello14): the units of `Speed`,
-  `Heading` and the `North`/`East`/`VerticalSpeed` nodes, and what the
-  nodes hold with no reception (a tunnel).
+- What the GPS nodes hold with no reception (§4.1, a tunnel), and the
+  `LowLevel` messages.
 - Which tags appear with the ignition on, the engine running, while
   driving, reversing and steering. Units and scaling of STR_ANGLE,
   SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.
