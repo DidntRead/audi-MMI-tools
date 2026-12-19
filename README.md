@@ -67,6 +67,39 @@ in [android/](android/)): the phone runs Android Auto itself and sends
 its picture to the MMI. It works too, with a slightly smaller, less smooth
 picture.
 
+## Tested car and software
+
+Everything here is built for and tested on one car:
+
+| | |
+|---|---|
+| Car | Audi A6 (C7) |
+| Head unit | MMI 3G+ with navigation (part 9411), no rear-seat screens |
+| MMI software | `HN+R_EU_AU_P1001` (Europe), MU software version 1072 |
+| Board | hardware revision E1 |
+| Phone | Redmi Note 8 Pro, Android 11 |
+
+**It may not work on other cars or other MMI software.** The full-width
+picture needs a few values changed inside the MMI's own video programs
+while they run (in memory only). Where those values sit was found by
+taking apart this exact software version. Another software version, or
+another board revision with its own build of those programs, can have them
+elsewhere. The apps are also built against this version's own system
+libraries.
+
+Before changing anything, the app checks that every value is exactly what
+it expects. If one doesn't match, it stops, puts back anything it already
+changed and says so in its log on the card. Then there is no Android Auto
+picture (the MMI can't show the full-width picture without the changes),
+but nothing breaks: pull the card and the MMI is as before.
+
+The car's own signals (reversing camera, lights, GPS) come as messages from
+the car. Their layout can differ between models and equipment.
+
+Getting it to run on another unit means checking those places against that
+unit's software: [docs/hw-vid-research.md](docs/hw-vid-research.md) lists
+each change and how it was found.
+
 ## Build and run
 
 ```sh
@@ -128,7 +161,7 @@ default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
 
 ## Verified on the car
 
-Tested on one unit (9411, HN+R_EU_AU_P1001, board E1):
+Tested on the unit in [Tested car and software](#tested-car-and-software):
 
 - **Toolchain:** GCC 16 `-O2` C binaries and C++20 with a static libstdc++
   load and run; SH-4A LL/SC atomics (GCC's gUSA default loses updates under
