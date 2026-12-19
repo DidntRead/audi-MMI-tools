@@ -11,6 +11,19 @@ hardware. The other apps are the probes that found out what the platform
 can do. How it works, how to write an app and every platform rule:
 [docs/native-apps.md](docs/native-apps.md).
 
+## Demo
+
+Android Auto from a stock phone on the car's own screen: Google Maps at
+800×480 and ~30 fps through the MMI's video decoder, driving on the car's
+GPS. Click the picture for 30 s of driving (H.264, no sound):
+
+[![Android Auto on the MMI 3G+ while driving: Google Maps with lane guidance at an expressway exit (click for the video)](docs/img/aa-drive-poster.jpg)](docs/img/aa-drive.mp4)
+
+<p>
+  <img src="docs/img/aa-dash.jpg" width="49%" alt="Android Auto navigation on the MMI 3G+ screen in the dashboard, instrument cluster on the left">
+  <img src="docs/img/aa-screen.jpg" width="49%" alt="Close-up of the MMI screen: Google Maps turn-by-turn, the Android Auto rail at the bottom">
+</p>
+
 ## Goals
 
 Android Auto from a stock phone plugged into the car's USB port
