@@ -26,54 +26,46 @@ GPS. Click the picture for 30 s of driving (H.264, no sound):
 
 ## Goals
 
-Android Auto from a stock phone plugged into the car's USB port
-([android_auto](src/android_auto/README.md),
-[docs/android-auto.md](docs/android-auto.md)):
+Android Auto from an ordinary phone, plugged into the car's USB port, on
+the car's own screen. No extra hardware, and nothing in the car is changed
+for good: pull the SD card and the MMI is stock again.
 
-- [x] **Connects:** AOA, TLS, service discovery, every channel open; TLS
-  in ~300–370 ms on the SH4.
-- [x] **Video at native 800×480 @ ~30 fps** through the DM642, the unit's
-  video path set for 800 in RAM; full width across the panel
-  ([docs/hw-vid-research.md](docs/hw-vid-research.md)).
-  - [ ] no ~0.5 s black blink at each io-media catch-up (the phone sends
-    30.003 fps, the DSP shows 29.97): acks held one frame ahead of the
-    clock, built, not yet confirmed on the car.
-- [x] **Rear camera first:** the camera is never hidden, the picture comes
-  back ~1 s after it ([docs/rear-camera.md](docs/rear-camera.md)).
-- [x] **The car's GPS** as Android Auto's location sensor, once a second
-  ([common/cargps](src/common/cargps/cargps.h)).
-- [x] **Night mode from the clock:** the GPS's UTC time and the car's
-  position give sunset and sunrise, so no time zone or wall clock is
-  needed ([common/cargps/sun.h](src/common/cargps/sun.h)).
-- [ ] **Night mode from the light sensor**, as the stock map does: dark
-  in tunnels and when the lights are on. The signal is found (`DA 01` /
-  `0x0C0D` byte 0 on ch4, non-zero while the lights are on,
-  [docs/vehicle-data.md](docs/vehicle-data.md) §5.2); not yet used by
-  android_auto. The sensor's own darkness reading is not found.
-- [ ] **Sound** through the car's speakers. Today only system sounds are
-  offered; the phone plays music and directions itself (speaker or
-  Bluetooth).
-  - [x] an app's live audio stream is audible: SBC through io-media's
-    Bluetooth reader, replacing the radio ([hello12](src/hello12/README.md),
-    [docs/bt-audio-path.md](docs/bt-audio-path.md)).
-  - [ ] Android Auto media (48 kHz PCM) played that way.
-  - [ ] directions mixed over the radio instead of replacing it: needs the
-    HMI's own audio management, from Java
-    ([docs/hbdsi.md](docs/hbdsi.md), [docs/platform-notes.md](docs/platform-notes.md) §9).
-- [ ] **Microphone** for the voice assistant and calls: not investigated.
-- [ ] **Knob and buttons** as Android Auto rotary and D-pad keys. Every
-  button is decoded ([common/buttons](src/common/buttons/README.md)), but
-  the HMI still acts on them too.
-- [ ] **Navigation hints on the cluster** (turn arrow, distance, road).
-  - [x] Android Auto's turn-by-turn data received and logged (`nav=1`).
-  - [ ] shown on the cluster: DDP2 text and arrows from a Java OSGi bundle
-    in the HMI, first test not yet run
-    ([docs/map-and-cluster.md](docs/map-and-cluster.md) §5).
+- [x] **The phone connects** to the car by cable and Android Auto starts by
+  itself.
+- [x] **Full-screen, smooth picture:** the phone's screen fills the whole
+  display, as smooth as a normal video.
+  - [ ] no short black blink every half a minute or so.
+- [x] **Reversing camera comes first:** it always shows when reversing,
+  and Android Auto comes back by itself a second later.
+- [x] **The car's own GPS:** Google Maps uses the car's antenna, not the
+  phone's.
+- [x] **Night mode by the time of day:** the screen turns dark after sunset
+  and light after sunrise, wherever you are.
+- [ ] **Night mode from the car's lights:** dark when the headlights come
+  on, in a tunnel too, as the car's own map does.
+- [ ] **Sound through the car's speakers:** music, directions and calls.
+  For now the phone plays them itself (its speaker, or Bluetooth).
+  - [x] the MMI can play live sound sent by our app.
+  - [ ] Android Auto's music played that way.
+  - [ ] directions over the radio, the radio quieter while they speak, as
+    with the car's own navigation.
+- [ ] **Microphone:** "Hey Google" and phone calls through the car's
+  microphone.
+- [ ] **Control with the car's knob and buttons**, so you don't have to
+  reach for the phone.
+- [ ] **Next turn on the instrument cluster**, between the dials, as with
+  the car's own navigation.
+  - [x] the turn, distance and road name reach the MMI from Google Maps.
+  - [ ] shown on the cluster.
 
-The fallback, the phone relay ([audi_stream_receiver](src/audi_stream_receiver/README.md)
-+ the phone app in [android/](android/)): the phone runs Android Auto
-itself and sends 720×432 hardware H.264 at 25 fps over USB. It works on the
-car; open problems are listed in its README.
+How each part works, and what's still open: [android_auto](src/android_auto/README.md)
+and [docs/android-auto.md](docs/android-auto.md).
+
+There is also a second way in, the phone relay
+([audi_stream_receiver](src/audi_stream_receiver/README.md) + the phone app
+in [android/](android/)): the phone runs Android Auto itself and sends
+its picture to the MMI. It works too, with a slightly smaller, less smooth
+picture.
 
 ## Build and run
 
