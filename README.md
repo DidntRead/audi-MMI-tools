@@ -15,7 +15,7 @@ can do. How it works, how to write an app and every platform rule:
 
 Android Auto from a stock phone on the car's own screen: Google Maps at
 800×480 and ~30 fps through the MMI's video decoder, driving on the car's
-GPS. Click the picture for 30 s of driving (H.264, no sound):
+GPS. Click the picture for 14 s of driving (H.264, no sound):
 
 [![Android Auto on the MMI 3G+ while driving: Google Maps with lane guidance at an expressway exit (click for the video)](docs/img/aa-drive-poster.jpg)](docs/img/aa-drive.mp4)
 
