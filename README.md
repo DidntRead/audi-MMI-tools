@@ -3,8 +3,59 @@
 Plain C and C++20 programs for the Audi MMI 3G+ (QNX 6.3.2, Renesas SH7785 /
 SH-4A, little endian), cross-compiled with Debian's stock SH4 GCC 16 inside
 Docker. No QNX SDK: the toolchain links against stubs generated from the
-unit's own libraries. How it works, how to write an app and every platform
-rule: [docs/native-apps.md](docs/native-apps.md).
+unit's own libraries. Everything runs from the SD card: nothing is written
+to flash, and every patch to the unit lives in RAM and is put back on exit.
+
+The main aim is **wired Android Auto on the stock head unit**, with no extra
+hardware. The other apps are the probes that found out what the platform
+can do. How it works, how to write an app and every platform rule:
+[docs/native-apps.md](docs/native-apps.md).
+
+## Goals
+
+Android Auto from a stock phone plugged into the car's USB port
+([android_auto](src/android_auto/README.md),
+[docs/android-auto.md](docs/android-auto.md)):
+
+- [x] **Connects:** AOA, TLS, service discovery, every channel open; TLS
+  in ~300–370 ms on the SH4.
+- [x] **Video at native 800×480 @ ~30 fps** through the DM642, the unit's
+  video path set for 800 in RAM; full width across the panel
+  ([docs/hw-vid-research.md](docs/hw-vid-research.md)).
+  - [ ] no ~0.5 s black blink at each io-media catch-up (the phone sends
+    30.003 fps, the DSP shows 29.97): acks held one frame ahead of the
+    clock, built, not yet confirmed on the car.
+- [x] **Rear camera first:** the camera is never hidden, the picture comes
+  back ~1 s after it ([docs/rear-camera.md](docs/rear-camera.md)).
+- [x] **The car's GPS** as Android Auto's location sensor, once a second
+  ([common/cargps](src/common/cargps/cargps.h)).
+- [x] **Night mode from the clock:** the GPS's UTC time and the car's
+  position give sunset and sunrise, so no time zone or wall clock is
+  needed ([common/cargps/sun.h](src/common/cargps/sun.h)).
+- [ ] **Sound** through the car's speakers. Today only system sounds are
+  offered; the phone plays music and directions itself (speaker or
+  Bluetooth).
+  - [x] an app's live audio stream is audible: SBC through io-media's
+    Bluetooth reader, replacing the radio ([hello12](src/hello12/README.md),
+    [docs/bt-audio-path.md](docs/bt-audio-path.md)).
+  - [ ] Android Auto media (48 kHz PCM) played that way.
+  - [ ] directions mixed over the radio instead of replacing it: needs the
+    HMI's own audio management, from Java
+    ([docs/hbdsi.md](docs/hbdsi.md), [docs/platform-notes.md](docs/platform-notes.md) §9).
+- [ ] **Microphone** for the voice assistant and calls: not investigated.
+- [ ] **Knob and buttons** as Android Auto rotary and D-pad keys. Every
+  button is decoded ([common/buttons](src/common/buttons/README.md)), but
+  the HMI still acts on them too.
+- [ ] **Navigation hints on the cluster** (turn arrow, distance, road).
+  - [x] Android Auto's turn-by-turn data received and logged (`nav=1`).
+  - [ ] shown on the cluster: DDP2 text and arrows from a Java OSGi bundle
+    in the HMI, first test not yet run
+    ([docs/map-and-cluster.md](docs/map-and-cluster.md) §5).
+
+The fallback, the phone relay ([audi_stream_receiver](src/audi_stream_receiver/README.md)
++ the phone app in [android/](android/)): the phone runs Android Auto
+itself and sends 720×432 hardware H.264 at 25 fps over USB. It works on the
+car; open problems are listed in its README.
 
 ## Build and run
 
@@ -18,22 +69,34 @@ tools/sync_sd.sh /media/$USER/CARD   # copy build/sd/ to the card
 `tools/sync_sd.sh` copies the **contents** of `build/sd/` to the root of
 a FAT32 card with rsync: only what changed (`make sd` keeps file times),
 files gone from `build/sd/` are deleted, the card's `var/` is left alone.
-It refuses a path that isn't the root of a mounted FAT file system. Boot the MMI fully, insert the
-card in SD slot 1: the [runner](src/runner/README.md)'s menu comes up, the
-main knob chooses an app and its press runs it. Any binary copied into
-`apps/` on the card shows up in the menu. Everything a run writes
-(logs, recordings) comes back in `var/` on the card, so
-copying that one folder gets all of it. If the screen freezes, reboot the MMI:
-hold **MENU + rotary knob + top-right soft key**. Details:
-[docs/native-apps.md §4–5](docs/native-apps.md#4-build-system).
+It refuses a path that isn't the root of a mounted FAT file system.
+
+Boot the MMI fully and insert the card in SD slot 1: the
+[runner](src/runner/README.md)'s menu comes up, the main knob chooses an
+app and its press runs it. Any binary copied into `apps/` on the card shows
+up in the menu. Everything a run writes (logs, recordings) comes back in
+`var/` on the card, so copying that one folder gets all of it. If the
+screen freezes, reboot the MMI: hold **MENU + rotary knob + top-right soft
+key**. Details: [docs/native-apps.md §4–5](docs/native-apps.md#4-build-system).
 
 ## Apps
 
 Each app lives in `src/<app>/` with a README (what it verifies, what works
-and what doesn't). Shared code is in [src/common/](src/common/); the knob and button library
-(ch8 events for any app) in [src/common/buttons/](src/common/buttons/README.md),
-the rear camera library (is the camera up; ch4's telegrams) in
-[src/common/camera/](src/common/camera/README.md).
+and what doesn't). Shared code is in [src/common/](src/common/): among it
+the knob and button library ([buttons](src/common/buttons/README.md)), the
+rear camera library ([camera](src/common/camera/README.md)) and the car's
+GPS ([cargps](src/common/cargps/cargps.h)). Which apps a card gets by
+default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
+
+### Main apps
+
+| App | What it is |
+|---|---|
+| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video through the DM642 at ~30 fps, the car's GPS, night mode, turn-by-turn data |
+| [audi_stream_receiver](src/audi_stream_receiver/README.md) | phone relay: Android Auto decoded on the phone, sent over USB (AOA) as 720×432 hardware H.264; phone app in [android/](android/) ([docs/android-auto.md](docs/android-auto.md) §4.3) |
+| [runner](src/runner/README.md) | test menu: lists every binary in the card's `apps/` by file name; the main knob chooses, its press runs it (run.sh starts it) |
+
+### Probes
 
 | App | What it is |
 |---|---|
@@ -51,13 +114,7 @@ the rear camera library (is the camera up; ch4's telegrams) in
 | [hello11](src/hello11/README.md) | read only: rear-camera, light (night map) and light-sensor / dimming signals on `/dev/ipc/ch4`, `/dev/ipc/ch5`, ndr and slog |
 | [hello12](src/hello12/README.md) | live SBC audio through io-media's Bluetooth reader (DSP decode, own resource manager); a stand-in for the Bluetooth stack's `/dev/wms/player1` |
 | [hello13](src/hello13/README.md) | 800×480 through the DSP: the DM642 and io-media patched in RAM, the GPU driver's capture width set to 800 |
-| [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes (answered; apps use [common/cargps](src/common/cargps/cargps.h)) |
-| [audi_stream_receiver](src/audi_stream_receiver/README.md) | Android Auto from the phone over USB (AOA) as hardware H.264; phone app in [android/](android/) ([docs/android-auto.md](docs/android-auto.md) §4.3) |
-| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video on screen through the DM642 at ~30 fps, the unit set for 800 in RAM (works on the car; full-width picture, rear camera handling and the car's GPS as Android Auto's location built, not yet on the car) |
-| [runner](src/runner/README.md) | test menu: lists every binary in the card's `apps/` by file name; the main knob chooses, its press runs it (run.sh starts it) |
-
-Which apps a card gets by default, their timeouts and arguments:
-[sd/apps.conf](sd/apps.conf).
+| [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes |
 
 ## Verified on the car
 
@@ -72,17 +129,20 @@ Tested on one unit (9411, HN+R_EU_AU_P1001, board E1):
 - **Video:** the DM642 DSP decodes MPEG-2, MPEG-4 and H.264 Baseline up to
   720×576 onto the screen, including a live stream served by the app's own
   resource manager (0.4–0.65 s lag). Skip frames keep it moving when the
-  sender pauses.
+  sender pauses. With the DSP and io-media patched in RAM it shows
+  800×480 at 30 fps.
 - **Sound:** one audible output (`mixer:DSPOUT_TDM1_20_SAD`); it replaces
-  the radio while playing and follows the volume knob. Live PCM is not
+  the radio while playing and follows the volume knob. A live SBC stream
+  plays through io-media's Bluetooth reader. Mixing over the radio is not
   solved.
 - **Input:** knob and button messages decoded; the HMI still acts on them.
-- **USB:** Android Open Accessory link to a phone; screen streaming as
-  pictures (~3 fps) and as hardware H.264 (~25 fps, sharp text, follows
-  the phone's rotation).
+- **USB:** Android Open Accessory link to a phone; Android Auto itself, and
+  the phone relay as hardware H.264 (~25 fps, sharp text).
+- **Car data:** GPS position, time, speed and heading from ndr; rear camera
+  state from slog or BAP; light and dimming signals on ch4
+  ([docs/vehicle-data.md](docs/vehicle-data.md)).
 
-What is built but not yet confirmed is listed in each app's README and in
-[docs/TODO.md](docs/TODO.md).
+What is built but not yet confirmed is listed in each app's README.
 
 ## Docs
 
@@ -94,9 +154,9 @@ What is built but not yet confirmed is listed in each app's README and in
 | [cpp-apps.md](docs/cpp-apps.md) · [sdk/include-c++](sdk/include-c++/README.md) | C++ rules · how the C++ runtime is put together |
 | [qnx-sh-fpu-div0.md](docs/qnx-sh-fpu-div0.md) | why a divide by zero is a fatal SIGFPE |
 | [usb-stack.md](docs/usb-stack.md) | io-usb / libusbdi behaviour, AOA |
+| [android-auto.md](docs/android-auto.md) | Android Auto on the unit: protocol, native 800 video, the phone relay, sensors |
 | [phone-mirroring.md](docs/phone-mirroring.md) | phone video as hardware H.264: decoder, display path, live stream, options and results |
-| [hw-vid-research.md](docs/hw-vid-research.md) | can the unit show 800×480 at 30 fps: every video path, its blocker, what 800 wide would take |
-| [android-auto.md](docs/android-auto.md) | what an Android Auto receiver would need |
+| [hw-vid-research.md](docs/hw-vid-research.md) | 800×480 at 30 fps: every video path, its blocker, the RAM patches that make 800 work |
 | [rear-camera.md](docs/rear-camera.md) | how the HMI shows the rear camera; what apps must not do |
 | [bt-audio-path.md](docs/bt-audio-path.md) | how Bluetooth music reaches the speakers (BT stack, `/dev/wms`, io-media's `a2dp_player`); feeding that path from an app |
 | [hbdsi.md](docs/hbdsi.md) | how the unit's processes call each other's services (servicebroker, HBDSI messages, SGAudioManagement) |
