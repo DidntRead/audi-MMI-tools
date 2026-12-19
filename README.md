@@ -45,6 +45,11 @@ Android Auto from a stock phone plugged into the car's USB port
 - [x] **Night mode from the clock:** the GPS's UTC time and the car's
   position give sunset and sunrise, so no time zone or wall clock is
   needed ([common/cargps/sun.h](src/common/cargps/sun.h)).
+- [ ] **Night mode from the light sensor**, as the stock map does: dark
+  in tunnels and when the lights are on. The signal is found (`DA 01` /
+  `0x0C0D` byte 0 on ch4, non-zero while the lights are on,
+  [docs/vehicle-data.md](docs/vehicle-data.md) §5.2); not yet used by
+  android_auto. The sensor's own darkness reading is not found.
 - [ ] **Sound** through the car's speakers. Today only system sounds are
   offered; the phone plays music and directions itself (speaker or
   Bluetooth).
