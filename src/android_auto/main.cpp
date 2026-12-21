@@ -58,16 +58,21 @@
 #include <thread>
 #include <vector>
 
+#include <csignal>
 #include <unistd.h>
 
 #include "aoa_host.h"
 #include "camera.h"
 #include "cargps.h"
+#include "ctrl.h"
+#include "hub.h"
 #include "sun.h"
 #include "native.h"
+#include "rgi.h"
 #include "takeover.h"
 #include "mono_cond.h"
 #include "session.h"
+#include "vehicle.h"
 
 extern "C" {
 #include "cpumon.h"
@@ -99,14 +104,20 @@ const aoa_host::Config kUsb = {
 	kSessionTickMs,
 };
 
-// Android Auto's night mode: from the car's GPS time and position (Auto),
-// or fixed.
+// Android Auto's night mode: from vehicle lights (DA01.0C0D), fallback to
+// GPS time/position (Auto), or fixed.
 enum class Night : u8 { Auto, Day, Night };
+enum class KeyMode : u8 { Aa, Rect, Off };
 
 struct Options {
 	Options()
 	{
+		cfg.version_minor = 6;
 		cfg.location = true;
+		cfg.gear = true;
+		cfg.nav_status = true;
+		cfg.media_status = true;
+		cfg.touch_screen = false;
 		// system sounds only: Android Auto then plays music and navigation
 		// on the phone (its speaker or Bluetooth to the car), as the phone
 		// app's relay mode does; offered media / guidance sinks would
@@ -116,7 +127,20 @@ struct Options {
 	aa::Config cfg;
 	native::Options video;
 	Night night = Night::Auto;
+	KeyMode keys = KeyMode::Aa;
+	u16 ctrl_port = ctrl::kDefaultPort;
 };
+
+struct InputEv {
+	enum class Kind : u8 { Key, Rotary, Focus };
+	Kind kind = Kind::Key;
+	u32 keycode = 0;
+	bool down = false;
+	i32 delta = 0;
+};
+
+ctrl::Server ctrl_srv;
+ctrl::KeyMap ctrl_keymap;
 
 // The car's fix in Android Auto's units; altitude only with a 3D fix,
 // bearing only while moving (ndr's heading is 0 parked).
@@ -258,6 +282,10 @@ public:
 				st.last_phase = p;
 			st.phase_detail = detail;
 		});
+		if (p == aa::Phase::Running)
+			ctrl_srv.set_session(true);
+		else if (p == aa::Phase::Ended || p == aa::Phase::Failed)
+			ctrl_srv.set_session(false);
 	}
 	void video(const u8 *p, usize n, u64, bool config) override  // also counted in aa::Stats
 	{
@@ -265,6 +293,35 @@ public:
 			native::config(p, n);
 		else
 			native::frame(p, n);
+	}
+	void nav(const aa::NavEvent &ev) override
+	{
+		if (ev.has & aa::kNavTurn) {
+			u8 buf[rgi::kMaxBytes];
+			int n = rgi::maneuver(ev.maneuver, ev.exit, ev.angle, nav_rht_, buf);
+			log_msg("nav: turn maneuver=%d exit=%d angle=%d rgi=%s road='%s'", (int)ev.maneuver,
+			        (int)ev.exit, (int)ev.angle, rgi::format_csv(buf, n).c_str(), ev.road.c_str());
+		} else if (ev.has & aa::kNavStatus) {
+			log_msg("nav: status=%d", (int)ev.status);
+		}
+		ctrl_srv.push_nav(ev);
+	}
+	void media_status(const aa::MediaStatus &ms) override
+	{
+		ctrl_srv.push_media_status(ms);
+	}
+	void media_meta(const aa::MediaMeta &mm) override
+	{
+		ctrl_srv.push_media_meta(mm);
+	}
+	void post_input(const InputEv &ev)
+	{
+		{
+			std::lock_guard<std::mutex> lock(lock_);
+			if (inputs_.size() < 64)
+				inputs_.push_back(ev);
+		}
+		cond_.notify();
 	}
 	unsigned now_ms() override { return log_ms(); }
 
@@ -304,6 +361,7 @@ private:
 		u64 frames = s.video_frames;
 		std::string error = s.error;
 		session_.reset();
+		ctrl_srv.set_session(false);
 		native::session_end(why);
 		update([&](Status &st) {
 			if (st.phase != aa::Phase::Failed)
@@ -402,27 +460,33 @@ private:
 			session_->set_location(to_location(f));
 	}
 
-	// Day or night for Android Auto, worked out every 10 s and logged when
-	// it or its source changes; given to the session on every turn (it
-	// sends a change, and the value to a new session once the phone asks).
+	// Day or night for Android Auto: prefer live vehicle lights (DA01.0C0D),
+	// fall back to car GPS time/position, checked regularly and on change.
 	void follow_night()
 	{
 		unsigned now = log_ms();
-		if (night_src_ == NightSrc::None || now - night_checked_ >= kNightCheckMs) {
+		std::optional<bool> vnight = opt_.night == Night::Auto ? vehicle::night_mode() : std::nullopt;
+		if (night_src_ == NightSrc::None || vnight.has_value() != (night_src_ == NightSrc::Vehicle) ||
+		    (vnight.has_value() && *vnight != night_) || now - night_checked_ >= kNightCheckMs) {
 			night_checked_ = now;
 			NightSrc src = opt_.night != Night::Auto ? NightSrc::Fixed
+			             : vnight.has_value()        ? NightSrc::Vehicle
 			             : have_utc_                 ? NightSrc::Gps
 			                                         : NightSrc::NoTime;
 			bool night = opt_.night == Night::Night;
 			i64 utc = utc_base_s_ + (i64)((now - utc_base_ms_) / 1000), rise = 0, set = 0;
 			bool sun = src == NightSrc::Gps && cargps::sun_times(utc, lat_, lon_, rise, set);
-			if (src == NightSrc::Gps)
+			if (src == NightSrc::Vehicle)
+				night = *vnight;
+			else if (src == NightSrc::Gps)
 				night = cargps::is_night(utc, lat_, lon_);
 			if (src != night_src_ || night != night_) {
 				if (src == NightSrc::Fixed)
 					log_msg("night: %s (fixed by night=)", night ? "night" : "day");
+				else if (src == NightSrc::Vehicle)
+					log_msg("night: %s (vehicle DA01.0C0D)", night ? "night" : "day");
 				else if (src == NightSrc::NoTime)
-					log_msg("night: day until the car's GPS gives the time (needs a fix)");
+					log_msg("night: day until vehicle lights or GPS time arrive");
 				else if (!sun)
 					log_msg("night: no sunrise or sunset at %.2f, %.2f today: day", lat_, lon_);
 				else
@@ -435,6 +499,21 @@ private:
 		}
 		if (session_)
 			session_->set_night(night_);
+	}
+
+	void follow_vehicle()
+	{
+		if (!session_)
+			return;
+		u32 ds = vehicle::aa_driving_status();
+		session_->set_driving_status(ds);
+		std::optional<bool> rev = vehicle::in_reverse();
+		if (rev.has_value()) {
+			u32 g = *rev ? aa::kGearReverse
+			      : vehicle::moving().value_or(true) ? aa::kGearDrive
+			                                         : aa::kGearPark;
+			session_->set_gear(g);
+		}
 	}
 
 	static std::string hhmm(i64 utc_s)
@@ -450,6 +529,7 @@ private:
 		cpumon_name_thread("session");
 		std::deque<std::vector<u8>> rx;
 		std::deque<Ev> events;
+		std::deque<InputEv> inputs;
 		for (;;) {
 			{
 				std::unique_lock<std::mutex> lock(lock_);
@@ -458,11 +538,12 @@ private:
 				if (session_ && session_->video_unacked() > 0)
 					wait = std::min(wait, kHeldAckMs);   // the stream may take it soon
 				cond_.wait_ms(lock, wait,
-				              [this] { return stopping_ || !rx_.empty() || !events_.empty(); });
+				              [this] { return stopping_ || !rx_.empty() || !events_.empty() || !inputs_.empty(); });
 				if (stopping_)
 					break;
 				rx.swap(rx_);
 				events.swap(events_);
+				inputs.swap(inputs_);
 				rx_bytes_ = 0;
 			}
 			// open before its data (the phone says nothing before our
@@ -472,18 +553,29 @@ private:
 					close_session("a new link");
 					open_session();
 				}
-			if (session_)
+			if (session_) {
 				for (const std::vector<u8> &b : rx)
 					session_->rx(b.data(), b.size());
+				for (const InputEv &iv : inputs) {
+					if (iv.kind == InputEv::Kind::Rotary)
+						session_->rotary(iv.delta);
+					else if (iv.kind == InputEv::Kind::Focus)
+						session_->set_video_focus(iv.down);
+					else
+						session_->key(iv.keycode, iv.down);
+				}
+			}
 			for (Ev e : events)
 				if (e == Ev::Close)
 					close_session("USB link closed");
 			rx.clear();
 			events.clear();
+			inputs.clear();
 			if (session_) {
 				session_->tick();
 				feed_location();
 				follow_night();
+				follow_vehicle();
 				if (native::idr_wanted())
 					session_->request_idr();
 				while (session_->video_unacked() > 0 && native::may_ack())
@@ -507,9 +599,11 @@ private:
 	usize                           rx_bytes_ = 0;
 	bool                             rx_overflow_ = false;
 	std::deque<Ev>                   events_;
+	std::deque<InputEv>              inputs_;
 
 	// session thread only
 	std::unique_ptr<aa::Session> session_;
+	bool nav_rht_ = true;
 	unsigned last_report_ = 0, last_log_ = 0;
 	u64 last_frames_ = 0, last_bytes_ = 0, last_held_ = 0, last_wait_sum_ = 0;
 	u64 log_held_ = 0, log_frames_ = 0, log_wait_sum_ = 0;
@@ -519,7 +613,7 @@ private:
 	i64 utc_base_s_ = 0;               // that time (UTC seconds) ...
 	unsigned utc_base_ms_ = 0;         // ... at this log_ms()
 	f64 lat_ = 0, lon_ = 0;            // the last fix with a time
-	enum class NightSrc : u8 { None, Fixed, NoTime, Gps };
+	enum class NightSrc : u8 { None, Fixed, Vehicle, NoTime, Gps };
 	NightSrc night_src_ = NightSrc::None;
 	unsigned night_checked_ = 0;
 	bool night_ = false;
@@ -772,6 +866,20 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.cfg.location = a[4] != '0';
 		else if (std::strncmp(a, "frame_kb=", 9) == 0 && std::atoi(a + 9) >= 32 && std::atoi(a + 9) <= 512)
 			o.video.frame_kb = (u32)std::atoi(a + 9);
+		else if (std::strncmp(a, "lowlat=", 7) == 0)
+			o.video.lowlat = a[7] != '0';
+		else if (std::strncmp(a, "tff=", 4) == 0)
+			o.video.tff = a[4] != '0';
+		else if (std::strncmp(a, "touch=", 6) == 0)
+			o.cfg.touch_screen = a[6] != '0';
+		else if (std::strncmp(a, "ctrl=", 5) == 0 && std::atoi(a + 5) >= 0 && std::atoi(a + 5) <= 65535)
+			o.ctrl_port = (u16)std::atoi(a + 5);
+		else if (std::strcmp(a, "keys=aa") == 0)
+			o.keys = KeyMode::Aa;
+		else if (std::strcmp(a, "keys=rect") == 0)
+			o.keys = KeyMode::Rect;
+		else if (std::strcmp(a, "keys=off") == 0)
+			o.keys = KeyMode::Off;
 		else
 			return false;
 	}
@@ -781,14 +889,116 @@ bool parse_args(int argc, char *argv[], Options &o)
 } // namespace
 
 static App *the_app = nullptr;                // for teardown, once started
+static KeyMode g_key_mode = KeyMode::Aa;
 
-// The main knob turned (ch8 bytes 6 / 7, either way): the next picture
-// rectangle, while the video runs.
-static void on_key(int, u32, const u8 *buf, int n, void *)
+static u32 map_hw_key(buttons::Key k)
 {
-	if (n > 7 && (buf[6] != 0 || buf[7] != 0) && native::active())
-		native::next_rect();
+	switch (k) {
+	case buttons::Key::MainKnob:        return aa::kKeyEnter;
+	case buttons::Key::Back:            return aa::kKeyBack;
+	case buttons::Key::Menu:            return aa::kKeyHome;
+	case buttons::Key::Nav:             return aa::kKeyNav;
+	case buttons::Key::Media:           return aa::kKeyMedia;
+	case buttons::Key::Radio:           return aa::kKeyRadio;
+	case buttons::Key::Tel:             return aa::kKeyTel;
+	case buttons::Key::Next:            return aa::kKeyNext;
+	case buttons::Key::Prev:            return aa::kKeyPrev;
+	case buttons::Key::SoftTopLeft:     return aa::kKeyUp;
+	case buttons::Key::SoftTopRight:    return aa::kKeyDown;
+	case buttons::Key::SoftBottomRight: return aa::kKeyRight;
+	default:                            return 0;
+	}
 }
+
+static void on_button(const buttons::Event &e)
+{
+	if (!native::active() || ctrl_srv.has_client() || g_key_mode == KeyMode::Off)
+		return;
+	if (g_key_mode == KeyMode::Rect) {
+		if (e.key == buttons::Key::MainKnob && e.action == buttons::Action::Turn && e.detents != 0)
+			native::next_rect();
+		return;
+	}
+	if (the_app == nullptr)
+		return;
+	if (e.action == buttons::Action::Turn && e.key == buttons::Key::MainKnob && e.detents != 0) {
+		InputEv iv;
+		iv.kind = InputEv::Kind::Rotary;
+		iv.delta = e.detents;
+		the_app->post_input(iv);
+		return;
+	}
+	if (e.action == buttons::Action::Press && e.key == buttons::Key::SoftBottomLeft) {
+		native::next_rect();
+		return;
+	}
+	if (e.action == buttons::Action::Press || e.action == buttons::Action::Release) {
+		u32 kc = map_hw_key(e.key);
+		if (kc != 0) {
+			InputEv iv;
+			iv.kind = InputEv::Kind::Key;
+			iv.keycode = kc;
+			iv.down = e.action == buttons::Action::Press;
+			the_app->post_input(iv);
+		}
+	}
+}
+
+static void on_ctrl_cmd(const ctrl::Cmd &c)
+{
+	if (c.type == ctrl::CmdType::Quit) {
+		log_msg("ctrl: QUIT received");
+		quit::request(quit::Reason::Done);
+		return;
+	}
+	if (the_app == nullptr)
+		return;
+	switch (c.type) {
+	case ctrl::CmdType::Shown: {
+		InputEv iv;
+		iv.kind = InputEv::Kind::Focus;
+		iv.down = c.a != 0;
+		the_app->post_input(iv);
+		break;
+	}
+	case ctrl::CmdType::Rotary: {
+		i32 n = c.b <= 0 ? 1 : c.b > 8 ? 8 : c.b;
+		InputEv iv;
+		iv.kind = InputEv::Kind::Rotary;
+		iv.delta = c.a == 0 ? n : -n;
+		the_app->post_input(iv);
+		break;
+	}
+	case ctrl::CmdType::KeyPress:
+	case ctrl::CmdType::KeyRelease: {
+		u32 kc = ctrl_keymap.lookup(c.code);
+		if (kc != 0) {
+			InputEv iv;
+			iv.kind = InputEv::Kind::Key;
+			iv.keycode = kc;
+			iv.down = c.type == ctrl::CmdType::KeyPress;
+			the_app->post_input(iv);
+		}
+		break;
+	}
+	case ctrl::CmdType::Joystick: {
+		u32 kc = ctrl_keymap.joy_key(c.a);
+		if (kc != 0) {
+			InputEv p;
+			p.kind = InputEv::Kind::Key;
+			p.keycode = kc;
+			p.down = true;
+			the_app->post_input(p);
+			p.down = false;
+			the_app->post_input(p);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 static bool screen_up = false;          // our displayable is registered
 
 // quit::finish() or quit's hard path (the screen back only: the main thread
@@ -800,6 +1010,7 @@ static void teardown(bool hard)
 		screen_release();
 		return;
 	}
+	ctrl_srv.stop();
 	if (the_app != nullptr)
 		the_app->stop();              // says bye-bye while the link is up
 	native::shutdown();               // the stream ends, the video path back to 720
@@ -809,6 +1020,7 @@ static void teardown(bool hard)
 			screen_no_show_on_close();
 		screen_close();
 	}
+	vehicle::stop();
 	camera::stop();
 	cargps::stop();
 	cpumon_stop();
@@ -822,9 +1034,12 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
+		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [ctrl=0|PORT] "
+		             "[frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
+	std::signal(SIGPIPE, SIG_IGN);
+	g_key_mode = opt.keys;
 	const char *sd_path = argv[1];
 	const char *out_dir = var_dir(sd_path);
 	keep(out_dir, "android_auto.log", "android_auto.prev.log");
@@ -849,15 +1064,25 @@ int main(int argc, char *argv[])
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
 
 	camera::start();                  // before the video: its switch videos wait for the camera
+	vehicle::start();                 // live lights, driving status, gear (read-only ch4/ch5)
 	if (opt.cfg.location || opt.night == Night::Auto)
-		cargps::start();                  // positions, and the time for the night mode
+		cargps::start();                  // positions, and fallback time for night mode
 	opt.video.sd_path = sd_path;
+	native::set_video_cb([](bool on) { ctrl_srv.set_video(on); });
 	std::string verr = native::start(opt.video);
 	if (!verr.empty())
 		log_msg("FAIL video: %s; the video is counted and dropped", verr.c_str());
 	opt.cfg.video_ack_by_host = opt.video.on && verr.empty();
-	if (opt.cfg.video_ack_by_host)
-		ipc_subscribe(8, on_key, nullptr, "android_auto");
+	if (opt.keys != KeyMode::Off) {
+		buttons::Hub &hub = *new buttons::Hub;   // never freed (buttons/hub.h)
+		hub.subscribe(on_button, "android_auto");
+		hub.listen();
+	}
+	if (opt.ctrl_port != 0) {
+		std::string cerr = ctrl_srv.start(opt.ctrl_port, on_ctrl_cmd);
+		if (!cerr.empty())
+			log_msg("WARN ctrl: %s", cerr.c_str());
+	}
 
 	std::string cert = slurp(std::string(sd_path) + "/aa/headunit.crt");
 	std::string key = slurp(std::string(sd_path) + "/aa/headunit.key");

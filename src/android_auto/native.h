@@ -25,6 +25,7 @@
 #include "native800.h"
 #include "types.h"
 
+#include <functional>
 #include <string>
 
 namespace native {
@@ -33,9 +34,14 @@ struct Options {
 	bool on = true;                     // video=800 (false: video=off, counted and dropped)
 	v800::Rect rect = v800::Rect::Inset;
 	bool size_in = true;                // capture 800 samples a line (sizein=1)
+	bool lowlat = true;                 // low-latency DSP hooks (lowlat=1)
+	bool tff = true;                    // H264BP top_field_first 0->1 for weave (tff=1)
 	u32 frame_kb = 160;                 // every frame padded to this; bigger ones dropped
 	std::string sd_path;                // clips/ (the 25 fps switch video)
 };
+
+// Called on the hw thread when video output turns on or off.
+void set_video_cb(std::function<void(bool on)> cb);
 
 // "" or why the video stays off (no switch video on the card).
 std::string start(const Options &o);

@@ -48,6 +48,7 @@ constexpr unsigned kHoldEveryMs = 1000;
 constexpr unsigned kWindowMs = 10000;
 constexpr unsigned kEndMarginMs = 3000;      // restart this long before io-media's clock ends the stream
 constexpr unsigned kCatchUpFrames = 5;       // hwvideo.cpp's value
+constexpr unsigned kLastIdrMaxAgeMs = 1000;  // reuse retained IDR on fast restart if fresh
 constexpr u32 kRingBytes = 8u << 20;
 constexpr unsigned kLogRefusals = 5;
 constexpr unsigned kMaxRestarts = 5;         // io-media errors in a row before giving up
@@ -74,6 +75,10 @@ bool making = false;                        // the hw thread is making a stream:
 bool end_pending = false;
 std::string end_why;
 std::vector<std::vector<u8>> early;         // frames that came before the stream was made
+std::vector<u8> last_idr;                   // newest IDR retained for fast restarts
+unsigned last_idr_ms = 0;
+std::function<void(bool)> video_cb;
+bool video_reported = false;
 u32 refused = 0, refused_logged = 0, too_big = 0, idrs_in = 0, frames_in = 0;
 live::Push last_refusal = live::Push::Ok;   // the newest refusal logged
 u32 biggest = 0;
@@ -219,7 +224,7 @@ std::string play_switch(const char *what, unsigned ms, bool keep, bool show = tr
 std::string patch_on()
 {
 	set_status("setting the unit up for 800");
-	std::string err = nat.prepare();
+	std::string err = nat.prepare(opt.lowlat, opt.tff);
 	if (err.empty())
 		err = nat.iom_on();
 	if (err.empty())
@@ -281,8 +286,15 @@ void end_video(const char *why)
 	{
 		std::lock_guard<std::mutex> lock(mu);
 		early.clear();
+		last_idr.clear();
+		last_idr_ms = 0;
 	}
 	is_active = false;
+	if (video_reported) {
+		video_reported = false;
+		if (video_cb)
+			video_cb(false);
+	}
 	set_status(std::string(patched ? "set for 800, " : "") + "no video (" + why + ")");
 }
 
@@ -339,6 +351,14 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 			if (h->push(f.data(), f.size()) == live::Push::Ok)
 				n_early++;
 		early.clear();
+		if (!h->stream().started() && !last_idr.empty() &&
+		    log_ms() - last_idr_ms <= kLastIdrMaxAgeMs) {
+			if (h->push(last_idr.data(), last_idr.size()) == live::Push::Ok) {
+				n_early++;
+				log_msg("video: seeded restart with retained IDR (%zu bytes, %u ms old)",
+				        last_idr.size(), log_ms() - last_idr_ms);
+			}
+		}
 		idr_in = h->stream().started();
 		hw.swap(h);
 		refused_logged = 0;
@@ -556,6 +576,11 @@ void run()
 			playing_logged = true;
 			set_status(std::string(patched ? "800 native" : "live") + ", rect " +
 			           v800::rect_name((v800::Rect)(rect_idx.load() % v800::kRects)));
+			if (!video_reported) {
+				video_reported = true;
+				if (video_cb)
+					video_cb(true);
+			}
 		}
 		unsigned want_rect = rect_idx.load() % v800::kRects;
 		if (h->playing() && patched && !cam_up && want_rect != rect_set) {
@@ -602,6 +627,12 @@ std::vector<u8> nal_of(const u8 *p, usize n, u8 type)
 }
 
 } // namespace
+
+void set_video_cb(std::function<void(bool on)> cb)
+{
+	std::lock_guard<std::mutex> lock(mu);
+	video_cb = std::move(cb);
+}
 
 std::string start(const Options &o)
 {
@@ -654,6 +685,10 @@ void config(const u8 *p, usize n)
 	std::lock_guard<std::mutex> lock(mu);
 	if (sps == sps_cur && pps == pps_cur && (hw || config_pending))
 		return;                              // the same: the stream goes on
+	if (sps != sps_cur || pps != pps_cur) {
+		last_idr.clear();
+		last_idr_ms = 0;
+	}
 	sps_cur = sps;
 	pps_cur = pps;
 	config_pending = true;
@@ -674,6 +709,8 @@ void frame(const u8 *p, usize n)
 		if (n > biggest)
 			biggest = (u32)n;
 		if (idr) {
+			last_idr.assign(p, p + n);
+			last_idr_ms = log_ms();
 			idrs_in++;
 			char b[96];
 			if (idr_asked_ms != 0)

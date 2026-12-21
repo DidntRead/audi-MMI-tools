@@ -224,6 +224,15 @@ public:
 	u64 touch_ts = 0;
 	int touch_action = -1, touch_index = -1, touch_pointers = 0, touch_x = -1, touch_y = -1;
 	int mic_status = -1;
+	int driving_status = -1, gear = -1;
+	u32 key_code = 0;
+	int key_down = -1;
+	u32 rel_code = 0;
+	i32 rel_delta = 0;
+	std::vector<aa::NavEvent> nav_events;
+	aa::MediaStatus last_media_status;
+	aa::MediaMeta last_media_meta;
+	int media_status_count = 0, media_meta_count = 0;
 
 	// --pb: protobuf-encoded phone messages in, the HU's messages out
 	std::string pbdir;
@@ -267,6 +276,17 @@ public:
 		video_configs += config;
 	}
 	void video(const u8 *p, usize n, u64, bool config) override { video_frame(p, n, config); }
+	void nav(const aa::NavEvent &ev) override { nav_events.push_back(ev); }
+	void media_status(const aa::MediaStatus &ms) override
+	{
+		last_media_status = ms;
+		media_status_count++;
+	}
+	void media_meta(const aa::MediaMeta &mm) override
+	{
+		last_media_meta = mm;
+		media_meta_count++;
+	}
 	unsigned now_ms() override { return clock; }
 
 	void flush()
@@ -392,6 +412,10 @@ public:
 			usize ndn;
 			if (pb::get_bytes(p, n, 10, nd, ndn) && pb::get_u(nd, ndn, 1, v))
 				night = (int)v;
+			if (pb::get_bytes(p, n, 13, nd, ndn) && pb::get_u(nd, ndn, 1, v))
+				driving_status = (int)v;
+			if (pb::get_bytes(p, n, 8, nd, ndn) && pb::get_u(nd, ndn, 1, v))
+				gear = (int)v;
 			if (pb::get_bytes(p, n, 1, nd, ndn)) {
 				locations++;
 				loc_speed = loc_bearing = -1;
@@ -429,6 +453,20 @@ public:
 					pb::get_u(ptr, ptrn, 2, v);
 					touch_y = (int)v;
 				}
+			}
+			const u8 *ke = nullptr, *re = nullptr, *ev = nullptr;
+			usize ken = 0, ren = 0, evn = 0;
+			if (pb::get_bytes(p, n, 4, ke, ken) && pb::get_bytes(ke, ken, 1, ev, evn)) {
+				pb::get_u(ev, evn, 1, v);
+				key_code = (u32)v;
+				pb::get_u(ev, evn, 2, v);
+				key_down = (int)v;
+			}
+			if (pb::get_bytes(p, n, 6, re, ren) && pb::get_bytes(re, ren, 1, ev, evn)) {
+				pb::get_u(ev, evn, 1, v);
+				rel_code = (u32)v;
+				pb::get_u(ev, evn, 2, v);
+				rel_delta = (i32)v;
 			}
 		}
 	}
@@ -489,6 +527,7 @@ void test_session(const std::string &crt, const std::string &key, const std::str
 	CHECK(phone.tls.init(crt, key));
 	phone.tls.out = &phone.junk;
 	aa::Config cfg;
+	cfg.version_minor = 1;
 	cfg.margin_w = 80;
 	cfg.margin_h = 48;
 	cfg.ui_config = true;            // checked against aasdk's protos with --pb
@@ -896,6 +935,139 @@ void test_host_acks(const std::string &crt, const std::string &key)
 	CHECK_EQ(phone.acks, 2);
 }
 
+void test_v16_features(const std::string &crt, const std::string &key)
+{
+	Phone phone;
+	CHECK(phone.tls.init(crt, key));
+	phone.tls.out = &phone.junk;
+	aa::Config cfg; // default version_minor == 6
+	cfg.gear = true;
+	cfg.nav_status = true;
+	cfg.media_status = true;
+	cfg.touch_screen = false;
+	CHECK_EQ(cfg.version_minor, 6u);
+	aa::Session hu(cfg, phone);
+	phone.hu = &hu;
+	CHECK(hu.start(crt, key));
+	for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+		phone.flush();
+	CHECK(hu.phase() == aa::Phase::Running);
+
+	// Discovery has 9 services (video, 3 audio, mic, sensors, input, nav, media status),
+	// and InputSourceService omits touchscreen (field 2).
+	pb::Reader dr(phone.discovery.data(), phone.discovery.size());
+	pb::Field df;
+	int services = 0;
+	bool saw_touch = false;
+	bool saw_nav = false, saw_media = false;
+	while (dr.next(df)) {
+		if (df.num != 1)
+			continue;
+		services++;
+		u64 sid = 0;
+		pb::get_u(df.p, df.n, 1, sid);
+		const u8 *sub = nullptr, *tc = nullptr;
+		usize subn = 0, tcn = 0;
+		if (sid == aa::kChInput && pb::get_bytes(df.p, df.n, 4, sub, subn) &&
+		    pb::get_bytes(sub, subn, 2, tc, tcn))
+			saw_touch = true;
+		if (sid == aa::kChNavigation)
+			saw_nav = true;
+		if (sid == aa::kChMediaStatus)
+			saw_media = true;
+	}
+	CHECK_EQ(services, 9);
+	CHECK(!saw_touch);
+	CHECK(saw_nav);
+	CHECK(saw_media);
+
+	// Open ch 1, 2, 9, 10
+	pb::Writer open;
+	open.si(1, -1).i(2, 3);
+	for (u8 ch : {aa::kChInput, aa::kChSensor, aa::kChNavigation, aa::kChMediaStatus})
+		phone.msg(ch, aap::kEncrypted | aap::kControl, 7, open.buf);
+	phone.flush();
+	CHECK_EQ(phone.open_status[aa::kChNavigation], 0);
+	CHECK_EQ(phone.open_status[aa::kChMediaStatus], 0);
+
+	// Sensors: driving status + gear
+	pb::Writer s_drv, s_gear;
+	s_drv.u(1, 13).i(2, 0);
+	s_gear.u(1, 8).i(2, 0);
+	phone.msg(aa::kChSensor, aap::kEncrypted, 0x8001, s_drv.buf);
+	phone.msg(aa::kChSensor, aap::kEncrypted, 0x8001, s_gear.buf);
+	phone.flush();
+	CHECK_EQ(phone.driving_status, 0);
+	hu.set_driving_status(31);
+	hu.set_gear(aa::kGearReverse);
+	phone.flush();
+	CHECK_EQ(phone.driving_status, 31);
+	CHECK_EQ(phone.gear, (int)aa::kGearReverse);
+
+	// Input: key + rotary
+	hu.key(aa::kKeyEnter, true);
+	phone.flush();
+	CHECK_EQ(phone.key_code, aa::kKeyEnter);
+	CHECK_EQ(phone.key_down, 1);
+	hu.rotary(-2);
+	phone.flush();
+	CHECK_EQ(phone.rel_code, aa::kKeyRotary);
+	CHECK_EQ(phone.rel_delta, -2);
+	CHECK_EQ(hu.stats().keys, 1u);
+	CHECK_EQ(hu.stats().rotaries, 1u);
+
+	// Nav ch 9: status (0x8003), legacy turn (0x8004), legacy dist (0x8005),
+	// 1.6 state (0x8006), 1.6 position (0x8007)
+	pb::Writer n_st, n_tl, n_dl, n_state, n_st_wrap, n_man, n_rd, n_pos, n_nt, n_ntd, n_dst, n_dstd, n_cur;
+	n_st.u(1, 1);
+	phone.msg(aa::kChNavigation, aap::kEncrypted, 0x8003, n_st.buf);
+	n_tl.s(1, "Elm").u(2, 2).u(3, 4).u(5, 1).u(6, 90);
+	phone.msg(aa::kChNavigation, aap::kEncrypted, 0x8004, n_tl.buf);
+	n_dl.u(1, 300).u(2, 20);
+	phone.msg(aa::kChNavigation, aap::kEncrypted, 0x8005, n_dl.buf);
+	n_man.u(1, aa::kManLeft).u(2, 0).u(3, 90);
+	n_rd.s(1, "Main St");
+	n_st_wrap.msg(1, n_man).msg(2, n_rd);
+	n_state.msg(1, n_st_wrap);
+	phone.msg(aa::kChNavigation, aap::kEncrypted, 0x8006, n_state.buf);
+	n_ntd.u(1, 450);
+	n_nt.msg(1, n_ntd).u(2, 30);
+	n_dstd.u(1, 5000);
+	n_dst.msg(1, n_dstd).u(3, 300);
+	n_cur.s(1, "I-95");
+	n_pos.msg(1, n_nt).msg(2, n_dst).msg(3, n_cur);
+	phone.msg(aa::kChNavigation, aap::kEncrypted, 0x8007, n_pos.buf);
+	phone.flush();
+	CHECK_EQ(phone.nav_events.size(), 5u);
+	if (phone.nav_events.size() == 5) {
+		CHECK_EQ(phone.nav_events[0].status, 1);
+		CHECK_EQ(phone.nav_events[1].maneuver, aa::kManRight);
+		CHECK_STR(phone.nav_events[1].road.c_str(), "Elm");
+		CHECK_EQ(phone.nav_events[2].dist_m, 300);
+		CHECK_EQ(phone.nav_events[3].maneuver, aa::kManLeft);
+		CHECK_STR(phone.nav_events[3].road.c_str(), "Main St");
+		CHECK_EQ(phone.nav_events[4].dist_m, 450);
+		CHECK_EQ(phone.nav_events[4].dest_m, 5000);
+		CHECK_EQ(phone.nav_events[4].dest_s, 300);
+		CHECK_STR(phone.nav_events[4].cur_road.c_str(), "I-95");
+	}
+
+	// Media status ch 10: status (0x8001) + metadata (0x8003)
+	pb::Writer ms, mm;
+	ms.u(1, 1).s(2, "Music").u(3, 55).u(4, 1).u(5, 2).u(6, 0);
+	phone.msg(aa::kChMediaStatus, aap::kEncrypted, 0x8001, ms.buf);
+	mm.s(1, "Track").s(2, "Band").s(3, "LP").s(5, "Mix").u(6, 210);
+	phone.msg(aa::kChMediaStatus, aap::kEncrypted, 0x8003, mm.buf);
+	phone.flush();
+	CHECK_EQ(phone.media_status_count, 1);
+	CHECK_EQ(phone.media_meta_count, 1);
+	CHECK_EQ(phone.last_media_status.pos_s, 55);
+	CHECK_STR(phone.last_media_status.source.c_str(), "Music");
+	CHECK_EQ(phone.last_media_meta.duration_s, 210);
+	CHECK_STR(phone.last_media_meta.song.c_str(), "Track");
+	CHECK_STR(phone.last_media_meta.artist.c_str(), "Band");
+}
+
 void test_bad_cert()
 {
 	struct Null : aa::Host {
@@ -933,6 +1105,7 @@ int main(int argc, char **argv)
 	test_ui_config();
 	test_video_size();
 	test_host_acks(c, k);
+	test_v16_features(c, k);
 	test_bad_cert();
 	CHECK_DONE();
 }
