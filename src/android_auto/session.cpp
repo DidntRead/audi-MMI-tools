@@ -68,8 +68,24 @@ enum : u16 {
 	kKeyBindingResponse = 0x8003,
 };
 
+// nav status channel (ch 9)
+enum : u16 {
+	kNavStatusMsg = 0x8003,
+	kNavTurnMsg = 0x8004,
+	kNavTurnDistMsg = 0x8005,
+	kNavStateMsg = 0x8006,
+	kNavPositionMsg = 0x8007,
+};
+
+// media status channel (ch 10)
+enum : u16 {
+	kMediaStatusMsg = 0x8001,
+	kMediaMetaMsg = 0x8003,
+};
+
 // SensorType.proto
 constexpr unsigned kSensorLocation = 1;
+constexpr unsigned kSensorGear = 8;
 constexpr unsigned kSensorNightMode = 10;
 constexpr unsigned kSensorDrivingStatus = 13;
 
@@ -82,16 +98,80 @@ constexpr unsigned kAudioGuidance = 1;
 constexpr unsigned kAudioSystem = 2;
 constexpr unsigned kAudioMedia = 3;
 
-// KeyCode.proto: what the MMI could send one day (main knob, its push,
-// the buttons around it).
-const std::vector<i32> kKeycodes = {
-	3,       // HOME
-	4,       // BACK
-	19, 20, 21, 22, 23,  // DPAD up / down / left / right / center
-	84,      // SEARCH (voice)
-	85, 87, 88,  // MEDIA play-pause / next / previous
-	65536,   // ROTARY_CONTROLLER
+// KeyCode.proto: base keycodes (known to aasdk's older KeyCode.proto).
+const std::vector<i32> kBaseKeycodes = {
+	kKeyHome,
+	kKeyBack,
+	kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyEnter,
+	kKeyMic,
+	kKeyTogglePlay, kKeyNext, kKeyPrev,
+	kKeyRotary,
 };
+
+// Extended keycodes (AA 1.6 / mmi3g-endgame car buttons).
+const std::vector<i32> kAllKeycodes = {
+	kKeyRotary, kKeyEnter, kKeyBack, kKeyHome,
+	kKeyUp, kKeyDown, kKeyLeft, kKeyRight,
+	kKeyPhone, kKeyCallEnd,
+	kKeyTogglePlay, kKeyNext, kKeyPrev, kKeyPlay, kKeyPause,
+	kKeyMic, kKeyMenu,
+	kKeyMedia, kKeyNav, kKeyRadio, kKeyTel,
+};
+
+i32 nav_legacy_maneuver(u64 event, u64 side)
+{
+	bool right = side == 2;
+	switch (event) {
+	case 1: return kManDepart;
+	case 2: return kManNameChange;
+	case 3: return right ? kManSlightRight : kManSlightLeft;
+	case 4: return right ? kManRight : kManLeft;
+	case 5: return right ? kManSharpRight : kManSharpLeft;
+	case 6: return right ? kManUTurnRight : kManUTurnLeft;
+	case 7: return right ? kManOnRampRight : kManOnRampLeft;
+	case 8: return right ? kManOffRampRight : kManOffRampLeft;
+	case 9: return right ? kManForkRight : kManForkLeft;
+	case 10: return side == 1 ? kManMergeLeft : right ? kManMergeRight : kManMerge;
+	case 11: return kManRoundaboutEnter;
+	case 12: return kManRoundaboutExit;
+	case 13: return kManRoundaboutCcwAngle;
+	case 14: return kManStraight;
+	case 16: return kManFerryBoat;
+	case 17: return kManFerryTrain;
+	case 19: return side == 1 ? kManDestinationLeft : right ? kManDestinationRight : kManDestination;
+	}
+	return kManUnknown;
+}
+
+std::string sanitize_str(const u8 *p, usize n, usize cap = 120)
+{
+	if (n > cap) {
+		n = cap;
+		while (n > 0 && (p[n] & 0xc0) == 0x80)
+			n--;
+	}
+	std::string s;
+	s.reserve(n);
+	for (usize i = 0; i < n; i++)
+		s.push_back(p[i] < 0x20 ? ' ' : (char)p[i]);
+	return s;
+}
+
+std::string pb_get_str_s(const u8 *p, usize n, u32 field, usize cap = 120)
+{
+	const u8 *sp = nullptr;
+	usize sn = 0;
+	if (!pb::get_bytes(p, n, field, sp, sn))
+		return "";
+	return sanitize_str(sp, sn, cap);
+}
+
+bool pb_sub_u(const u8 *p, usize n, u32 sub, u32 field, u64 &v)
+{
+	const u8 *sp = nullptr;
+	usize sn = 0;
+	return pb::get_bytes(p, n, sub, sp, sn) && pb::get_u(sp, sn, field, v);
+}
 
 constexpr unsigned kPongWarnMs = 10000;
 
@@ -119,6 +199,8 @@ const char *channel_name(u8 ch)
 	case kChGuidanceAudio: return "guidance audio";
 	case kChSystemAudio:   return "system audio";
 	case kChMic:           return "microphone";
+	case kChNavigation:    return "navigation";
+	case kChMediaStatus:   return "media status";
 	}
 	return "?";
 }
@@ -198,6 +280,10 @@ bool Session::channel_known(u8 ch) const
 		return cfg_.audio && cfg_.audio_media;
 	case kChSystemAudio:
 		return cfg_.audio;
+	case kChNavigation:
+		return cfg_.nav_status;
+	case kChMediaStatus:
+		return cfg_.media_status;
 	}
 	return false;
 }
@@ -282,7 +368,7 @@ std::vector<u8> Session::discovery_response() const
 	r.msg(1, service(kChMic, 5, mic));
 
 	// sensors (SensorSourceService: repeated Sensor{sensor_type})
-	pb::Writer sensors, s1, s2, s3;
+	pb::Writer sensors, s1, s2, s3, s4;
 	s1.u(1, kSensorDrivingStatus);
 	s2.u(1, kSensorNightMode);
 	sensors.msg(1, s1).msg(1, s2);
@@ -290,13 +376,35 @@ std::vector<u8> Session::discovery_response() const
 		s3.u(1, kSensorLocation);
 		sensors.msg(1, s3);
 	}
+	if (cfg_.gear) {
+		s4.u(1, kSensorGear);
+		sensors.msg(1, s4);
+	}
 	r.msg(1, service(kChSensor, 2, sensors));
 
-	// input (InputSourceService: keycodes, a touch screen the size of the video)
-	pb::Writer input, touch;
-	touch.u(1, vw).u(2, vh);
-	input.packed(1, kKeycodes).msg(2, touch);
+	// input (InputSourceService: keycodes, optional touch screen)
+	pb::Writer input;
+	const bool ext_keys = !cfg_.touch_screen || cfg_.nav_status || cfg_.media_status || cfg_.gear;
+	input.packed(1, ext_keys ? kAllKeycodes : kBaseKeycodes);
+	if (cfg_.touch_screen) {
+		pb::Writer touch;
+		touch.u(1, vw).u(2, vh);
+		input.msg(2, touch);
+	}
 	r.msg(1, service(kChInput, 4, input));
+
+	// navigation status (ch 9, field 8)
+	if (cfg_.nav_status) {
+		pb::Writer nav, img;
+		img.u(1, 100).u(2, 100).u(3, 16);
+		nav.u(1, 500).u(2, 1).msg(3, img);
+		r.msg(1, service(kChNavigation, 8, nav));
+	}
+	// media playback status (ch 10, field 9)
+	if (cfg_.media_status) {
+		pb::Writer ms;
+		r.msg(1, service(kChMediaStatus, 9, ms));
+	}
 
 	// who we are: the deprecated top-level fields for older phones,
 	// HeadUnitInfo (17) for newer ones
@@ -403,6 +511,10 @@ void Session::on_message(u8 ch, u8 flags, const std::vector<u8> &m)
 		on_sensor(id, p, n);
 	else if (ch == kChInput)
 		on_input(id, p, n);
+	else if (ch == kChNavigation)
+		on_nav(id, p, n);
+	else if (ch == kChMediaStatus)
+		on_media_status(id, p, n);
 	else
 		on_media(ch, id, p, n);
 }
@@ -472,6 +584,7 @@ void Session::on_control(u16 id, const u8 *p, usize n)
 		return;
 	case kAudioFocusRequest: {
 		pb::get_u(p, n, 1, v);
+		host_.audio_focus_req((u32)v);
 		// RELEASE (4) -> LOSS (3), anything else -> GAIN (1), as openauto
 		unsigned state = v == 4 ? 3 : 1;
 		log_msg("aa: AUDIO_FOCUS_REQUEST type %u -> state %u", (unsigned)v, state);
@@ -554,6 +667,22 @@ void Session::request_idr()
 	log_msg("aa: asking for an IDR: video focus native, then projected");
 	send_video_focus(2, true);
 	send_video_focus(1, true);
+}
+
+void Session::set_video_focus(bool projected)
+{
+	if (phase_ != Phase::Running || !(stats_.open_channels & (1u << kChVideo)))
+		return;
+	send_video_focus(projected ? 1 : 2, false);
+}
+
+void Session::set_audio_focus(u32 state)
+{
+	if (phase_ != Phase::Running)
+		return;
+	pb::Writer w;
+	w.u(1, state).b(2, false);
+	send_msg(kChControl, aap::kEncrypted, kAudioFocusNotification, w.buf);
 }
 
 void Session::ack_video()
@@ -729,7 +858,8 @@ void Session::on_sensor(u16 id, const u8 *p, usize n)
 	pb::get_u(p, n, 1, type);
 	pb::get_u(p, n, 2, period);
 	bool ok = type == kSensorDrivingStatus || type == kSensorNightMode ||
-	          (type == kSensorLocation && cfg_.location);
+	          (type == kSensorLocation && cfg_.location) ||
+	          (type == kSensorGear && cfg_.gear);
 	log_msg("aa: SENSOR_REQUEST type %u every %u ms: %s", (unsigned)type, (unsigned)period,
 	        ok ? "ok" : "not offered");
 	pb::Writer w;
@@ -746,10 +876,14 @@ void Session::on_sensor(u16 id, const u8 *p, usize n)
 		location_asked_ = true;          // the next set_location() goes out
 		return;
 	}
-	pb::Writer batch, data;
-	data.i(1, 0);                                        // DRIVE_STATUS_UNRESTRICTED
-	batch.msg(13, data);
-	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+	if (type == kSensorGear) {
+		gear_asked_ = true;
+		if (gear_known_)
+			send_gear();
+		return;
+	}
+	driving_asked_ = true;
+	send_driving_status();
 }
 
 // SensorBatch.night_mode_data (10): NightModeData{is_night_mode (1)}
@@ -770,6 +904,44 @@ void Session::set_night(bool night)
 	log_msg("aa: night mode %s%s", night ? "on" : "off", now ? "" : " (sent when the phone asks)");
 	if (now)
 		send_night();
+}
+
+void Session::send_driving_status()
+{
+	pb::Writer batch, data;
+	data.i(1, (i32)driving_status_);
+	batch.msg(13, data);
+	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+}
+
+void Session::set_driving_status(u32 status)
+{
+	if (status == driving_status_)
+		return;
+	driving_status_ = status;
+	bool now = driving_asked_ && phase_ == Phase::Running;
+	log_msg("aa: driving status 0x%x%s", (unsigned)status, now ? "" : " (sent when the phone asks)");
+	if (now)
+		send_driving_status();
+}
+
+void Session::send_gear()
+{
+	pb::Writer batch, data;
+	data.u(1, gear_);
+	batch.msg(8, data);
+	send_msg(kChSensor, aap::kEncrypted, kSensorBatch, batch.buf);
+}
+
+void Session::set_gear(u32 gear)
+{
+	if (gear_known_ && gear == gear_)
+		return;
+	gear_ = gear;
+	gear_known_ = true;
+	bool now = cfg_.gear && gear_asked_ && phase_ == Phase::Running;
+	if (now)
+		send_gear();
 }
 
 // SensorBatch.location_data (1): LocationData{latitude_e7 (2), longitude_e7
@@ -822,6 +994,142 @@ void Session::touch(Touch action, unsigned index, const Pointer *p, usize n)
 	report.u(1, (u64)host_.now_ms() * 1000).msg(3, ev);   // timestamp in us
 	send_msg(kChInput, aap::kEncrypted, kInputReport, report.buf);
 	stats_.touches++;
+}
+
+void Session::key(u32 keycode, bool down, bool longpress)
+{
+	if (phase_ != Phase::Running || !(stats_.open_channels & 1u << kChInput))
+		return;
+	pb::Writer k, list, report;
+	k.u(1, keycode).b(2, down).u(3, 0).b(4, longpress);
+	list.msg(1, k);
+	report.u(1, (u64)host_.now_ms() * 1000).msg(4, list);
+	send_msg(kChInput, aap::kEncrypted, kInputReport, report.buf);
+	stats_.keys++;
+}
+
+void Session::rotary(i32 delta)
+{
+	if (phase_ != Phase::Running || !(stats_.open_channels & 1u << kChInput))
+		return;
+	pb::Writer r, list, report;
+	r.u(1, kKeyRotary).i(2, delta);
+	list.msg(1, r);
+	report.u(1, (u64)host_.now_ms() * 1000).msg(6, list);
+	send_msg(kChInput, aap::kEncrypted, kInputReport, report.buf);
+	stats_.rotaries++;
+}
+
+void Session::on_nav(u16 id, const u8 *p, usize n)
+{
+	NavEvent ev;
+	u64 v = 0, side = 3;
+	const u8 *fp = nullptr, *gp = nullptr;
+	usize fn = 0, gn = 0;
+
+	switch (id) {
+	case kNavStatusMsg:
+		if (pb::get_u(p, n, 1, v)) {
+			ev.has = kNavStatus;
+			ev.status = (i32)v;
+		}
+		break;
+	case kNavTurnMsg:
+		ev.has = kNavTurn;
+		ev.road = pb_get_str_s(p, n, 1, 95);
+		pb::get_u(p, n, 2, side);
+		if (pb::get_u(p, n, 3, v))
+			ev.maneuver = nav_legacy_maneuver(v, side);
+		if (pb::get_u(p, n, 5, v))
+			ev.exit = (i32)v;
+		if (pb::get_u(p, n, 6, v))
+			ev.angle = (i32)v;
+		break;
+	case kNavTurnDistMsg:
+		ev.has = kNavDist;
+		if (pb::get_u(p, n, 1, v))
+			ev.dist_m = (i32)v;
+		if (pb::get_u(p, n, 2, v))
+			ev.dist_s = (i32)v;
+		break;
+	case kNavStateMsg:
+		if (!pb::get_bytes(p, n, 1, fp, fn))
+			return;
+		ev.has = kNavTurn;
+		if (pb::get_bytes(fp, fn, 1, gp, gn)) {
+			if (pb::get_u(gp, gn, 1, v))
+				ev.maneuver = (i32)v;
+			if (pb::get_u(gp, gn, 2, v))
+				ev.exit = (i32)v;
+			if (pb::get_u(gp, gn, 3, v))
+				ev.angle = (i32)v;
+		}
+		if (pb::get_bytes(fp, fn, 2, gp, gn))
+			ev.road = pb_get_str_s(gp, gn, 1, 95);
+		break;
+	case kNavPositionMsg:
+		if (pb::get_bytes(p, n, 1, fp, fn)) {
+			ev.has |= kNavDist;
+			if (pb_sub_u(fp, fn, 1, 1, v))
+				ev.dist_m = (i32)v;
+			if (pb::get_u(fp, fn, 2, v))
+				ev.dist_s = (i32)v;
+		}
+		if (pb::get_bytes(p, n, 2, fp, fn)) {
+			ev.has |= kNavDest;
+			if (pb_sub_u(fp, fn, 1, 1, v))
+				ev.dest_m = (i32)v;
+			if (pb::get_u(fp, fn, 3, v))
+				ev.dest_s = (i32)v;
+		}
+		if (pb::get_bytes(p, n, 3, fp, fn)) {
+			ev.has |= kNavRoad;
+			ev.cur_road = pb_get_str_s(fp, fn, 1, 95);
+		}
+		break;
+	default:
+		log_unknown(kChNavigation, id, n);
+		return;
+	}
+	if (ev.has) {
+		stats_.nav_msgs++;
+		host_.nav(ev);
+	}
+}
+
+void Session::on_media_status(u16 id, const u8 *p, usize n)
+{
+	u64 v = 0;
+	if (id == kMediaStatusMsg) {
+		MediaStatus ms;
+		if (pb::get_u(p, n, 1, v))
+			ms.state = (i32)v;
+		ms.source = pb_get_str_s(p, n, 2, 120);
+		if (pb::get_u(p, n, 3, v))
+			ms.pos_s = (i32)v;
+		if (pb::get_u(p, n, 4, v))
+			ms.shuffle = (i32)v;
+		if (pb::get_u(p, n, 5, v))
+			ms.repeat = (i32)v;
+		if (pb::get_u(p, n, 6, v))
+			ms.rating = (i32)v;
+		stats_.media_msgs++;
+		host_.media_status(ms);
+		return;
+	}
+	if (id == kMediaMetaMsg) {
+		MediaMeta mm;
+		mm.song = pb_get_str_s(p, n, 1, 120);
+		mm.artist = pb_get_str_s(p, n, 2, 120);
+		mm.album = pb_get_str_s(p, n, 3, 120);
+		mm.playlist = pb_get_str_s(p, n, 5, 120);
+		if (pb::get_u(p, n, 6, v))
+			mm.duration_s = (i32)v;
+		stats_.media_msgs++;
+		host_.media_meta(mm);
+		return;
+	}
+	log_unknown(kChMediaStatus, id, n);
 }
 
 void Session::tick()

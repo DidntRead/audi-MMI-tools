@@ -37,20 +37,11 @@
 #include <string>
 #include <vector>
 
+#include "aa_types.h"
 #include "frame.h"
 #include "tls.h"
 
 namespace aa {
-
-// Our channel numbers, as advertised in the service discovery response.
-constexpr u8 kChControl = 0;
-constexpr u8 kChInput = 1;
-constexpr u8 kChSensor = 2;
-constexpr u8 kChVideo = 3;
-constexpr u8 kChMediaAudio = 4;
-constexpr u8 kChGuidanceAudio = 5;
-constexpr u8 kChSystemAudio = 6;
-constexpr u8 kChMic = 7;           // advertised always: the phone ends the session without one
 
 enum class Phase {
 	Idle,        // not started
@@ -69,7 +60,7 @@ unsigned video_resolution(unsigned w, unsigned h);
 
 struct Config {
 	u16    version_major = 1;
-	u16    version_minor = 1;
+	u16    version_minor = 6;
 	bool        audio = true;          // advertise the three audio sinks
 	// With audio: also media and guidance (false: system sounds only, so
 	// the phone plays music and navigation itself; open-headunit's Self
@@ -97,10 +88,17 @@ struct Config {
 	// The video Android Auto sends, also the touch screen's size: one of
 	// video_resolution()'s sizes (others fall back to 800x480).
 	unsigned    video_w = 800, video_h = 480;
+	// Advertise a touchscreen in InputSourceService (false for rotary-only MMI UI).
+	bool        touch_screen = true;
 	std::string display_name = "MMI 3G+";
 	// Offer a location sensor (SENSOR_LOCATION): the app feeds positions
 	// with Session::set_location().
 	bool        location = false;
+	// Offer gear sensor (8), Navigation Status (ch 9), Media Status (ch 10).
+	// Default false keeps existing test_session --pb wire compatibility with aasdk.
+	bool        gear = false;
+	bool        nav_status = false;
+	bool        media_status = false;
 };
 
 // One position for Android Auto (LocationData.proto's units). kNone: the
@@ -151,6 +149,10 @@ struct Stats {
 	unsigned    handshake_ms = 0;    // the TLS handshake, from the first ClientHello
 	unsigned    unknown = 0;         // messages we had no handler for
 	unsigned    touches = 0;         // touch reports sent
+	u32         keys = 0;            // key reports sent
+	u32         rotaries = 0;        // rotary reports sent
+	u32         nav_msgs = 0;        // navigation status messages received
+	u32         media_msgs = 0;      // media status/metadata messages received
 	u64    locations = 0;       // positions sent (set_location)
 };
 
@@ -164,6 +166,13 @@ public:
 	virtual void video(const u8 *, usize, u64 /*ts_us*/, bool /*config*/) {}
 	// PCM on one of the audio channels.
 	virtual void audio(u8 /*channel*/, const u8 *, usize) {}
+	// Navigation status / turn / distance / destination / current road (ch 9).
+	virtual void nav(const NavEvent &) {}
+	// Media playback status and metadata (ch 10).
+	virtual void media_status(const MediaStatus &) {}
+	virtual void media_meta(const MediaMeta &) {}
+	// Phone's audio focus request (control msg 18).
+	virtual void audio_focus_req(u32 /*type*/) {}
 	// Milliseconds, monotonic (pings, handshake time).
 	virtual unsigned now_ms() = 0;
 };
@@ -187,6 +196,9 @@ public:
 	// action is about (PointerDown / PointerUp). Ignored until the phone
 	// has opened the input channel.
 	void touch(Touch action, unsigned index, const Pointer *p, usize n);
+	// A key event (INPUT_REPORT field 4) or rotary detent delta (field 6).
+	void key(u32 keycode, bool down, bool longpress = false);
+	void rotary(i32 delta);
 	// With Config::video_ack_by_host: video frames received and not yet
 	// acked, and the ack for the oldest of them.
 	unsigned video_unacked() const { return host_unacked_; }
@@ -195,9 +207,17 @@ public:
 	// again (unsolicited). The phone restarts its encoder, which starts
 	// with an IDR [unverified]. Ignored until the video channel is open.
 	void request_idr();
+	// Video focus notification (true = projected, false = native).
+	void set_video_focus(bool projected);
+	// Audio focus notification (control msg 19).
+	void set_audio_focus(u32 state);
 	// Night mode for Android Auto (its dark map and UI). Kept for the
 	// phone's sensor request; once it has asked, a change is sent at once.
 	void set_night(bool night);
+	// Driving status bitmask (0 = unrestricted, 31 = fully restricted).
+	void set_driving_status(u32 status);
+	// Gear (kGearDrive/kGearPark/kGearReverse), sent when Config::gear is enabled.
+	void set_gear(u32 gear);
 	// A new position (Config::location). Sent at once if the phone has
 	// asked for locations, else dropped: an old position is no use later.
 	void set_location(const Location &l);
@@ -224,7 +244,11 @@ private:
 	void on_media(u8 ch, u16 id, const u8 *p, usize n);
 	void on_sensor(u16 id, const u8 *p, usize n);
 	void on_input(u16 id, const u8 *p, usize n);
+	void on_nav(u16 id, const u8 *p, usize n);
+	void on_media_status(u16 id, const u8 *p, usize n);
 	void send_night();
+	void send_driving_status();
+	void send_gear();
 	void send_video_focus(u64 mode = 1, bool unsolicited = false);
 	void ack_media(u8 ch);
 	void video_frame_in(u64 ts_us);
@@ -246,6 +270,11 @@ private:
 	bool           pong_warned_ = false;
 	bool           night_ = false;
 	bool           night_asked_ = false; // the phone's SENSOR_REQUEST for night mode came
+	u32            driving_status_ = 0;
+	bool           driving_asked_ = false;
+	u32            gear_ = 0;
+	bool           gear_known_ = false;
+	bool           gear_asked_ = false;
 	bool           location_asked_ = false;
 	// ack pacing (times in us of now_ms())
 	unsigned       host_unacked_ = 0;   // video_ack_by_host: frames the app hasn't acked
