@@ -18,6 +18,7 @@
 #include "check.h"
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -33,6 +34,7 @@
 #include "frame.h"
 #include "pb.h"
 #include "session.h"
+#include "unit_cfg.h"
 
 namespace {
 
@@ -945,6 +947,7 @@ void test_v16_features(const std::string &crt, const std::string &key)
 	cfg.nav_status = true;
 	cfg.media_status = true;
 	cfg.touch_screen = false;
+	cfg.left_hand_drive = false;
 	CHECK_EQ(cfg.version_minor, 6u);
 	aa::Session hu(cfg, phone);
 	phone.hu = &hu;
@@ -954,7 +957,10 @@ void test_v16_features(const std::string &crt, const std::string &key)
 	CHECK(hu.phase() == aa::Phase::Running);
 
 	// Discovery has 9 services (video, 3 audio, mic, sensors, input, nav, media status),
-	// and InputSourceService omits touchscreen (field 2).
+	// InputSourceService omits touchscreen (field 2), and driver_position (field 6) == 1 (RHD).
+	u64 drv_pos = 99;
+	CHECK(pb::get_u(phone.discovery.data(), phone.discovery.size(), 6, drv_pos));
+	CHECK_EQ(drv_pos, 1u);
 	pb::Reader dr(phone.discovery.data(), phone.discovery.size());
 	pb::Field df;
 	int services = 0;
@@ -1080,6 +1086,125 @@ void test_bad_cert()
 	CHECK(hu.stats().error.find("certificate") != std::string::npos);
 }
 
+void put_u16_le(u8 *p, u16 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+}
+
+void put_u32_le(u8 *p, u32 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+
+void test_unit_cfg(const std::string &crt, const std::string &key)
+{
+	// Verify default left_hand_drive == true encodes field 6 == 0 (LHD)
+	{
+		Phone phone;
+		CHECK(phone.tls.init(crt, key));
+		phone.tls.out = &phone.junk;
+		aa::Config cfg;
+		CHECK(cfg.left_hand_drive);
+		aa::Session hu(cfg, phone);
+		phone.hu = &hu;
+		CHECK(hu.start(crt, key));
+		for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+			phone.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		u64 drv_pos = 99;
+		CHECK(pb::get_u(phone.discovery.data(), phone.discovery.size(), 6, drv_pos));
+		CHECK_EQ(drv_pos, 0u);
+	}
+
+	// Synthetic SH-4 ELF32 LE image matching CCarServicePresCtrl::processEvent pattern.
+	std::vector<u8> elf(0x600, 0);
+	std::memcpy(elf.data(), "\x7f" "ELF", 4);
+	elf[4] = 1; // ELF32
+	elf[5] = 1; // little-endian
+	put_u32_le(&elf[0x1c], 0x34); // e_phoff
+	put_u16_le(&elf[0x2a], 32);   // e_phentsize
+	put_u16_le(&elf[0x2c], 2);    // e_phnum
+
+	// PT_LOAD 0 (code): off 0x100, va 0x08040000, filesz/memsz 0x400, PF_R|PF_X
+	u8 *ph0 = &elf[0x34];
+	put_u32_le(ph0 + 0, 1);
+	put_u32_le(ph0 + 4, 0x100);
+	put_u32_le(ph0 + 8, 0x08040000u);
+	put_u32_le(ph0 + 16, 0x400);
+	put_u32_le(ph0 + 20, 0x400);
+	put_u32_le(ph0 + 24, 5);
+
+	// PT_LOAD 1 (data): off 0x500, va 0x08080000, filesz 0x100, memsz 0x200, PF_R|PF_W
+	u8 *ph1 = &elf[0x54];
+	put_u32_le(ph1 + 0, 1);
+	put_u32_le(ph1 + 4, 0x500);
+	put_u32_le(ph1 + 8, 0x08080000u);
+	put_u32_le(ph1 + 16, 0x100);
+	put_u32_le(ph1 + 20, 0x200);
+	put_u32_le(ph1 + 24, 6);
+
+	const char *s_left = "CCarServicePresCtrl::processEvent LEFT steering ----->>>>";
+	const char *s_right = "CCarServicePresCtrl::processEvent RIGHT steering ----->>>>";
+	std::memcpy(&elf[0x100 + 0x300], s_left, std::strlen(s_left));
+	std::memcpy(&elf[0x100 + 0x350], s_right, std::strlen(s_right));
+
+	// Literal pool at va 0x08040200 (file off 0x300)
+	put_u32_le(&elf[0x100 + 0x200], 0x08080034u); // lhd_addr
+	put_u32_le(&elf[0x100 + 0x204], 0x08080038u); // seen_addr
+	put_u32_le(&elf[0x100 + 0x208], 0x08040300u); // LEFT str
+	put_u32_le(&elf[0x100 + 0x20c], 0x08040350u); // RIGHT str
+
+	// Instructions at va 0x08040180 (file off 0x280)
+	const u16 insns[] = {
+		0xd21f, // mov.l @(0x7c, pc), r2 -> 0x08040200 (lhd_addr)
+		0xd820, // mov.l @(0x80, pc), r8 -> 0x08040204 (seen_addr)
+		0xd520, // mov.l @(0x80, pc), r5 -> 0x08040208 (LEFT)
+		0x2212, // mov.l r1, @r2
+		0xd520, // mov.l @(0x80, pc), r5 -> 0x0804020c (RIGHT)
+		0xcb10, // or #0x10, r0
+		0x2800, // mov.b r0, @r8
+	};
+	for (usize i = 0; i < sizeof(insns) / sizeof(insns[0]); i++)
+		put_u16_le(&elf[0x100 + 0x180 + i * 2], insns[i]);
+
+	unit_cfg::LhdAddrs addrs;
+	std::string err = unit_cfg::find_lhd_addrs(elf.data(), elf.size(), addrs);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(addrs.lhd_addr, 0x08080034u);
+	CHECK_EQ(addrs.seen_addr, 0x08080038u);
+	CHECK_EQ(addrs.seen_mask, 0x10u);
+
+	// Missing string -> error
+	std::vector<u8> bad = elf;
+	bad[0x100 + 0x300] = 'X';
+	err = unit_cfg::find_lhd_addrs(bad.data(), bad.size(), addrs);
+	CHECK(!err.empty());
+
+	// Address outside data segment -> error
+	bad = elf;
+	put_u32_le(&bad[0x100 + 0x200], 0x09000034u);
+	err = unit_cfg::find_lhd_addrs(bad.data(), bad.size(), addrs);
+	CHECK(!err.empty());
+
+	// Real P1001 MMI3GApplication (if mounted/available on host)
+	const char *real_path = "/tmp/ifs_p1/MMI3GApplication";
+	if (FILE *rf = std::fopen(real_path, "rb")) {
+		std::fclose(rf);
+		unit_cfg::LhdAddrs real_addrs;
+		err = unit_cfg::find_lhd_addrs_file(real_path, real_addrs);
+		CHECK_STR(err.c_str(), "");
+		CHECK_EQ(real_addrs.lhd_addr, 0x08a3bf34u);
+		CHECK_EQ(real_addrs.seen_addr, 0x08a3bf38u);
+		CHECK_EQ(real_addrs.seen_mask, 0x10u);
+	} else {
+		std::printf("test_android_auto: %s not here, real MMI3GApplication check skipped\n", real_path);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1106,6 +1231,7 @@ int main(int argc, char **argv)
 	test_video_size();
 	test_host_acks(c, k);
 	test_v16_features(c, k);
+	test_unit_cfg(c, k);
 	test_bad_cert();
 	CHECK_DONE();
 }

@@ -409,7 +409,7 @@ std::vector<u8> Session::discovery_response() const
 	// who we are: the deprecated top-level fields for older phones,
 	// HeadUnitInfo (17) for newer ones
 	r.s(2, "Audi").s(3, "MMI 3G+").s(4, "2012").s(5, "0001");
-	r.u(6, 0);                                      // DRIVER_POSITION_LEFT
+	r.u(6, cfg_.left_hand_drive ? 0 : 1);           // 0 = DRIVER_POSITION_LEFT, 1 = DRIVER_POSITION_RIGHT
 	r.s(7, "mmi3g").s(8, "android_auto").s(9, "1").s(10, "0.1");
 	r.b(11, false);
 	r.s(14, cfg_.display_name);

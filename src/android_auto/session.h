@@ -90,6 +90,8 @@ struct Config {
 	unsigned    video_w = 800, video_h = 480;
 	// Advertise a touchscreen in InputSourceService (false for rotary-only MMI UI).
 	bool        touch_screen = true;
+	// Driver position in ServiceDiscoveryResponse (field 6: 0 = left, 1 = right).
+	bool        left_hand_drive = true;
 	std::string display_name = "MMI 3G+";
 	// Offer a location sensor (SENSOR_LOCATION): the app feeds positions
 	// with Session::set_location().

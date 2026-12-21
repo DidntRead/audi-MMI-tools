@@ -72,6 +72,7 @@
 #include "takeover.h"
 #include "mono_cond.h"
 #include "session.h"
+#include "unit_cfg.h"
 #include "vehicle.h"
 
 extern "C" {
@@ -108,6 +109,7 @@ const aoa_host::Config kUsb = {
 // GPS time/position (Auto), or fixed.
 enum class Night : u8 { Auto, Day, Night };
 enum class KeyMode : u8 { Aa, Rect, Off };
+enum class DriveSide : u8 { Auto, Lhd, Rhd };
 
 struct Options {
 	Options()
@@ -128,6 +130,7 @@ struct Options {
 	native::Options video;
 	Night night = Night::Auto;
 	KeyMode keys = KeyMode::Aa;
+	DriveSide drive = DriveSide::Auto;
 	u16 ctrl_port = ctrl::kDefaultPort;
 };
 
@@ -219,7 +222,8 @@ std::deque<std::string> tail_snapshot()
 class App : public aoa_host::Client, public aa::Host {
 public:
 	App(const Options &o, std::string cert, std::string key)
-		: opt_(o), cert_(std::move(cert)), key_(std::move(key)) {}
+		: opt_(o), cert_(std::move(cert)), key_(std::move(key)),
+		  nav_rht_(o.cfg.left_hand_drive) {}
 
 	bool start()
 	{
@@ -344,6 +348,7 @@ private:
 			st.last_phase = aa::Phase::Idle;
 			st.fps10 = st.kbps = 0;
 		});
+		nav_rht_ = opt_.cfg.left_hand_drive;
 		session_.reset(new aa::Session(opt_.cfg, *this));
 		session_->start(cert_, key_);
 	}
@@ -880,6 +885,12 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.keys = KeyMode::Rect;
 		else if (std::strcmp(a, "keys=off") == 0)
 			o.keys = KeyMode::Off;
+		else if (std::strcmp(a, "drive=auto") == 0)
+			o.drive = DriveSide::Auto;
+		else if (std::strcmp(a, "drive=lhd") == 0)
+			o.drive = DriveSide::Lhd;
+		else if (std::strcmp(a, "drive=rhd") == 0)
+			o.drive = DriveSide::Rhd;
 		else
 			return false;
 	}
@@ -1034,8 +1045,8 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [ctrl=0|PORT] "
-		             "[frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
+		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] "
+		             "[ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	std::signal(SIGPIPE, SIG_IGN);
@@ -1047,6 +1058,21 @@ int main(int argc, char *argv[])
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "android_auto: cannot open %s, logging to stdout only\n", path);
 	log_set_tap(tail_tap);
+	if (opt.drive == DriveSide::Auto) {
+		bool lhd = true;
+		std::string derr = unit_cfg::read_lhd(lhd);
+		if (derr.empty()) {
+			opt.cfg.left_hand_drive = lhd;
+			log_msg("drive: %s (from MMI3GApplication)", lhd ? "LHD" : "RHD");
+		} else {
+			opt.cfg.left_hand_drive = true;
+			log_msg("drive: LHD fallback (%s)", derr.c_str());
+		}
+	} else {
+		opt.cfg.left_hand_drive = (opt.drive == DriveSide::Lhd);
+		log_msg("drive: %s (forced)", opt.cfg.left_hand_drive ? "LHD" : "RHD");
+	}
+	ctrl_srv.set_default_rht(opt.cfg.left_hand_drive);
 	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s, location %s, "
 	        "night %s",
 	        getpid(), opt.cfg.version_major, opt.cfg.version_minor,

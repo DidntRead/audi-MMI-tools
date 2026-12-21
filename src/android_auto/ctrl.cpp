@@ -483,7 +483,7 @@ void Server::set_session(bool up)
 			if (!up) {
 				video_up_ = false;
 				nav_cache_.clear();
-				nav_rht_ = true;
+				nav_rht_ = default_rht_;
 			}
 			if (client_fd_ >= 0)
 				write_raw(client_fd_, up ? "SESSION 1\n" : "SESSION 0\n", 10);
@@ -500,6 +500,13 @@ void Server::set_video(bool up)
 	video_up_ = up;
 	if (client_fd_ >= 0)
 		write_raw(client_fd_, up ? "VIDEO 1\n" : "VIDEO 0\n", 8);
+}
+
+void Server::set_default_rht(bool rht)
+{
+	std::lock_guard<std::mutex> lock(mu_);
+	default_rht_ = rht;
+	nav_rht_ = rht;
 }
 
 void Server::push_nav(const aa::NavEvent &ev)

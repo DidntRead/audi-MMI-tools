@@ -23,7 +23,7 @@ LIBS_android_auto     := -Lbuild/mbedtls-sh4 -lmbedtls -lusbdi -lgf
 CXXFLAGS_android_auto := $(AA_INC) -Isrc/common/buttons
 
 TESTS += test_android_auto test_rgi test_ctrl
-build/test_android_auto: tests/test_android_auto.cpp $(AA_CORE) $(call common,log) \
+build/test_android_auto: tests/test_android_auto.cpp $(AA_CORE) src/android_auto/unit_cfg.cpp $(call common,log) \
     build/mbedtls-host/libmbedtls.a $(AA_CERT)/.done
 TESTFLAGS_test_android_auto := $(AA_INC)
 build/test_rgi: tests/test_rgi.cpp src/android_auto/rgi.cpp src/android_auto/rgi.h src/android_auto/aa_types.h

@@ -102,6 +102,7 @@ public:
 	void send_line(const std::string &line);
 	void set_session(bool up);
 	void set_video(bool up);
+	void set_default_rht(bool rht);
 	void push_nav(const aa::NavEvent &ev);
 	void push_media_status(const aa::MediaStatus &ms);
 	void push_media_meta(const aa::MediaMeta &mm);
@@ -124,6 +125,7 @@ private:
 	int client_fd_ = -1;
 	bool session_up_ = false;
 	bool video_up_ = false;
+	bool default_rht_ = true;
 	bool nav_rht_ = true;
 	NavCache nav_cache_;
 };
