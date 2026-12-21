@@ -121,6 +121,7 @@ struct Tls::Impl {
 	mbedtls_ctr_drbg_context drbg;
 	mbedtls_x509_crt         cert;
 	mbedtls_pk_context       key;
+	std::vector<int>         suites;
 
 	std::vector<u8>  in;       // from the phone, not yet read by mbedTLS
 	usize                in_off = 0;
@@ -194,7 +195,8 @@ void Tls::set_error(const char *what, int rc)
 	error_ = line;
 }
 
-bool Tls::init(const std::string &cert_pem, const std::string &key_pem, std::string *err)
+bool Tls::init(const std::string &cert_pem, const std::string &key_pem, std::string *err,
+               bool chacha_only)
 {
 	static const char kPers[] = "mmi3g android_auto";
 	int rc = mbedtls_ctr_drbg_seed(&d_->drbg, seed_source, nullptr,
@@ -221,6 +223,18 @@ bool Tls::init(const std::string &cert_pem, const std::string &key_pem, std::str
 	if (rc != 0) {
 		set_error("ssl config", rc);
 		goto fail;
+	}
+	if (chacha_only) {
+		d_->suites.clear();
+		const int *all = mbedtls_ssl_list_ciphersuites();
+		for (int i = 0; all[i] != 0; i++) {
+			const char *name = mbedtls_ssl_get_ciphersuite_name(all[i]);
+			if (name != nullptr && std::strstr(name, "CHACHA20") != nullptr)
+				d_->suites.push_back(all[i]);
+		}
+		d_->suites.push_back(0);
+		if (d_->suites.size() > 1)
+			mbedtls_ssl_conf_ciphersuites(&d_->conf, d_->suites.data());
 	}
 	mbedtls_ssl_conf_authmode(&d_->conf, MBEDTLS_SSL_VERIFY_NONE);
 	mbedtls_ssl_conf_rng(&d_->conf, mbedtls_ctr_drbg_random, &d_->drbg);

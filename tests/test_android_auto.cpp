@@ -955,6 +955,7 @@ void test_v16_features(const std::string &crt, const std::string &key)
 	for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
 		phone.flush();
 	CHECK(hu.phase() == aa::Phase::Running);
+	CHECK(hu.stats().suite.find("CHACHA20") != std::string::npos);
 
 	// Discovery has 9 services (video, 3 audio, mic, sensors, input, nav, media status),
 	// InputSourceService omits touchscreen (field 2), and driver_position (field 6) == 1 (RHD).

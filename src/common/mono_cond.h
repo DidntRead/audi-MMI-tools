@@ -9,6 +9,29 @@
 #include <cerrno>
 #include <mutex>
 
+#ifdef __APPLE__
+#include <chrono>
+#include <condition_variable>
+
+class MonoCond {
+public:
+	MonoCond() = default;
+	~MonoCond() = default;
+	MonoCond(const MonoCond &) = delete;
+	MonoCond &operator=(const MonoCond &) = delete;
+
+	void notify() { cv_.notify_one(); }
+
+	template <class Done>
+	void wait_ms(std::unique_lock<std::mutex> &lock, unsigned ms, Done done)
+	{
+		cv_.wait_for(lock, std::chrono::milliseconds(ms), done);
+	}
+
+private:
+	std::condition_variable cv_;
+};
+#else
 #include <pthread.h>
 #include <time.h>
 
@@ -50,5 +73,6 @@ public:
 private:
 	pthread_cond_t cond_;
 };
+#endif
 
 #endif

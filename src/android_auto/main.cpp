@@ -891,6 +891,10 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.drive = DriveSide::Lhd;
 		else if (std::strcmp(a, "drive=rhd") == 0)
 			o.drive = DriveSide::Rhd;
+		else if (std::strcmp(a, "tls=chacha") == 0)
+			o.cfg.tls_chacha_only = true;
+		else if (std::strcmp(a, "tls=all") == 0)
+			o.cfg.tls_chacha_only = false;
 		else
 			return false;
 	}
@@ -1046,7 +1050,7 @@ int main(int argc, char *argv[])
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
 		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] "
-		             "[ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
+		             "[tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	std::signal(SIGPIPE, SIG_IGN);

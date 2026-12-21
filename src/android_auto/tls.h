@@ -30,8 +30,11 @@ public:
 	Tls &operator=(const Tls &) = delete;
 
 	// cert_pem / key_pem: the head unit's certificate and private key.
+	// chacha_only: restrict offered ciphersuites to ChaCha20-Poly1305 (much
+	// faster than portable AES-GCM on SH-4A).
 	// false (with *err) if they don't parse or mbedTLS won't set up.
-	bool init(const std::string &cert_pem, const std::string &key_pem, std::string *err);
+	bool init(const std::string &cert_pem, const std::string &key_pem, std::string *err,
+	          bool chacha_only = true);
 
 	// Feed the phone's handshake bytes (none for the first call); appends
 	// what to send back to out, possibly nothing.

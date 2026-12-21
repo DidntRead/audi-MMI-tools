@@ -9,8 +9,8 @@ Before the video, and after it, the MMI shows a status page.
 
 - **Run:** `android_auto <sd_path> [audio=0|1|all] [video=800|off]
   [rect=full|inset|auto|whole] [sizein=0|1] [lowlat=0|1] [tff=0|1]
-  [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] [ctrl=0|PORT]
-  [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]` — runs until the
+  [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] [tls=chacha|all]
+  [ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]` — runs until the
   SD card is pulled or SIGTERM/INT/HUP.
   - `audio=`: by default only Android Auto's system sounds are offered, so
     the phone plays music and navigation itself (its speaker, or Bluetooth
@@ -36,6 +36,9 @@ Before the video, and after it, the MMI shows a status page.
     knob-cycles-rect; `off` disables the button listener.
   - `drive=`: `auto` (default) reads LHD/RHD dynamically from
     `MMI3GApplication` (falling back to LHD); `lhd` / `rhd` forces it.
+  - `tls=`: `chacha` (default) offers only ChaCha20-Poly1305 ciphersuites
+    (much faster than portable AES-GCM on SH-4A); `all` enables AES suites
+    too.
   - `ctrl=`: loopback TCP control port (`127.0.0.1:37001` default; `0`
     disables).
   - `frame_kb=N`: every frame padded to N KB, bigger ones dropped
