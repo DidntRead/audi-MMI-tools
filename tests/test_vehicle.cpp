@@ -238,7 +238,9 @@ void test_ch5_signals()
 	rev.payload[0] = 0x01;
 	tr.feed_ch5(rev, 540);
 	CHECK(tr.state().gear.reverse);
-	// 0C0E returns to fwd -> clears reverse
+	// 0C10 also says reverse, then 0C0E returns to fwd while 0C10 lags -> clears reverse
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C10, 0x0C,
+	                      {0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0, 0, 0, 0, 0}), 550);
 	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {5, 1, 0, 1, 0}), 560);
 	CHECK(!tr.state().gear.reverse);
 

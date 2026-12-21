@@ -23,17 +23,20 @@ function this document relies on.
 
 ```
  car buses (Antrieb, Komfort, Dashboard, Infotainment, Fahrwerk, Extended)
-      │  CAN (and BAP on top of it)
+      │  CAN
       ▼
- IOC: Renesas V850, V850app.bin v1341 ── terminates CAN, no raw pass-through
+ car gateway J533 (MOST FBlock 0x31 "GATW") ── bridges a fixed subset onto MOST
+      │  MOST optical ring (0x0E01..0x0E3D, BAP 0x0EA0..0x0EC4)
+      ▼
+ IOC: Renesas V850, V850app.bin v1341 (no CAN driver; base 0x00010040)
       │  FPGA link (PCI 10EE:9411, window 0xB0000)
       ▼
  dev-ipc ─► /dev/ipc/ch2 … ch11
       │
-      ├─ ch5 ─► ndr ─► NavCore (dead reckoning)            ← vehicle signals
-      │          └─► /dev/ndr/{name,id}/…, /dev/navi        (tagged records)
+      ├─ ch5 ─► ndr ─► NavCore (dead reckoning)            ← 5 tags only
+      │          └─► /dev/ndr/{name,id}/…, /dev/navi        (GYRO, RIZ, REV, TEMP, 3DAccel)
       │
-      ├─ ch3 + ch4 ─► MMI3GApplication MOST subsystem      ← BAP, car menus
+      ├─ ch3 + ch4 ─► MMI3GApplication MOST subsystem      ← DA01, DD01, FB01, BAP (D801)
       │                (IPCD, CHBIpcProtocol)                 (frames, 0xFADE)
       ├─ ch2 ─► on/off, power (docs/power-onoff.md)
       └─ ch8 ─► knobs and buttons (src/common/buttons/README.md)
@@ -41,21 +44,25 @@ function this document relies on.
 
 - **Yes, the MMI reads car data, but never raw CAN frames.** There is no
   CAN driver or CAN socket on the QNX side [confirmed: no `dev-can*` or
-  CAN library in ifs-root, none in the sysinfo dump's device listing, §2]. The IOC owns the buses and
-  hands the SH4 pre-digested values on IPC channels.
-- **Driving signals come on `/dev/ipc/ch5`** as small tagged records:
-  wheel pulse counters, wheel direction, reverse gear, speedometer pulses,
-  steering angle, gear position, temperatures, brake light, wipers, rain
-  sensor, plus the unit's own gyro and accelerometer [confirmed, §3].
-  `ndr` decodes them for the navigation.
+  CAN library in ifs-root, none in the sysinfo dump's device listing, §2],
+  and `V850app.bin` v1341 has **no CAN controller driver either** [confirmed:
+  zero AFCAN SFR accesses in `V850app.bin`; car signals arrive over MOST
+  from the car's J533 gateway FBlock `0x31` in `0x08875a` and `0x088b2e`].
+- **Driving signals on `/dev/ipc/ch5`** arrive as small tagged records,
+  but `V850app.bin` v1341 **only emits 5 tags** (`GYRO`, `RIZ` wheel 0,
+  `REV` wheel 0, `TEMPERATURE` with two on-board sensors, and
+  `3DAcceleration`) [confirmed: `0x08adde`, `0x08ae6a`, and car test §3.3].
+  The other 14 tags in `ndr` (`STR_ANGLE`, `BrakeLightESP`, `OutsideTemp`,
+  `Wiper`, `SpeedoPulse`, `GearPosition`, etc.) are never emitted by this
+  IOC firmware.
 - **A shell `cat` of ch5 works.** sysinfo_dump.sh read 1,364 bytes in 3 s;
   they parse with no bytes left over [confirmed, §3.3].
-- **Car functions (BAP: parking aid, climate, door locking, cluster,
-  lights) come through MMI3GApplication's MOST layer on ch3/ch4**
-  [confirmed, §5]. That path is far harder to use (§6).
-- **Arbitrary CAN messages are not reachable without changing the IOC
-  firmware.** Which CAN ids reach ch5 is fixed in `V850app.bin`
-  (repo research: `research/ARCHITECTURE.md`, `research/IOACTIVE_V850_REFERENCE.md`).
+- **Car functions (`DA01`, `DD01`, `FB01`, and BAP `D801`) come through
+  MMI3GApplication's MOST layer on ch3/ch4** [confirmed, §5].
+- **Arbitrary CAN messages are not reachable even by modifying the IOC
+  firmware**, because the IOC only sees what the car's J533 gateway
+  publishes onto the MOST ring (`0x0E01..0x0E3D` and 32 BAP channels
+  `0x0EA0..0x0EC4`) [confirmed: `V850app.bin` `0x08875a`, `0x031190`].
 
 ## 2. The hardware path
 
@@ -68,28 +75,34 @@ function this document relies on.
 
 MMI3GApplication knows the sleep state of each bus separately
 (`[Car][Clock] Direkt mCANBusActivity.AntriebSleep = %d`, and the same for
-the other five) [confirmed: strings]. Which of these buses are wired to the
-unit and which it only hears about through the car's gateway is
-[unknown]. The six names match the gateway's bus list, so the unit may sit
-on one bus and learn about the others from the gateway [inferred].
+the other five) [confirmed: strings]. In `V850app.bin` v1341 (loaded at
+`0x00010040`), those bus names (`Komfort`, `Dashboard`, `Antrieb`,
+`Infotainment`, `Extended`, `Flexray`, `Fahrwerk`, `Clamp15` at `0x013d0c`)
+are only logging strings (`0x093272`, `"%s on bus %s"` at `0x013b2c`) for
+BAP/gateway bus status reported by the car's J533 gateway over MOST
+(`0x0E30` → `DA01.0C35`) [confirmed]. The IOC has no CAN driver; all car
+data arrives over the MOST optical ring [confirmed].
 
 ### 2.1 Who uses which channel
 
-From the firmware's strings and the open files of the running unit
-(`pidin_fd.txt`, which stops before MMI3GApplication):
+From the firmware's strings, the open files of the running unit
+(`pidin_fd.txt`, which stops before MMI3GApplication), and the IOC's
+11-channel IPC table (`V850app.bin` `0x0177c8` copied to `0x00224730` by
+`0x071ac4`, opened in `0x071002`):
 
 | Channel | Users | Content |
 |---|---|---|
-| ch2 | MMI3GApplication (`COnOffIPC`), MMI3GMisc | power state frames, docs/power-onoff.md §4 [confirmed] |
-| ch3 | MMI3GApplication `IPCD::init` (0x08803f60) | MOST subsystem control channel [confirmed] |
-| ch4 | MMI3GApplication `CHBIpcProtocol` (0x08806aa4) | MOST subsystem message channel: logical devices, BAP [confirmed, §5] |
-| ch5 | `ndr` reads (fd 9, `r-`), NavCore holds it write-only (fd 12, `-w`) | **both directions.** In: vehicle signals [confirmed, §3]. Out: NavCore's ADAS data, the map's predicted route (`AdasSpeedLimits`, `AdasPsdStatisticsWriter`, "ADAS-IPC: MUTE!" next to `/dev/ipc/ch5` in NavCore's strings) for the car's control units [inferred: strings]. Our apps must never write it. |
-| ch6 | MMI3GMisc (`CHBJobDU`, thread `SwdlIpcDUWorkerThread`) | software download: KWP diagnostic jobs to a download unit [confirmed: strings] |
-| ch7 | MMI3GMisc (`CHBJobIOCBase`, `CHBJobIOCErase`) | software download: erasing and flashing the IOC over KWP [confirmed: strings] |
-| ch8 | MMI3GApplication, MMI3GMedia, ejecthandler | knobs and buttons, src/common/buttons/README.md [confirmed] |
-| ch9 | MMI3GApplication (`CIOControllerPresCtrl`, thread `IOControllerIPCThread`) | IO controller requests and results, each with a domain, op type and id; which domains is [unknown] [confirmed: strings] |
-| ch10 | MMI3GMisc (`CKeyboardIPC`, `CSWDLKeyboardClient`) | software download for the control panel ("SWDLKeybd": keep-alive, progress bar, critical unlock) [confirmed: strings] |
-| ch11 | dev-irc | [unknown] (infrared?) |
+| ch1 | IOC watchdog (`0x05930c`) | internal watchdog [confirmed: `0x0177c8`] |
+| ch2 | MMI3GApplication (`COnOffIPC`), MMI3GMisc; IOC `0x05934a`/`0x059a0a` | 20-byte power state frames, docs/power-onoff.md §4 [confirmed] |
+| ch3 | MMI3GApplication `IPCD::init` (0x08803f60); IOC `0x071264`/`0x0717b2` | MOST subsystem control channel [confirmed] |
+| ch4 | MMI3GApplication `CHBIpcProtocol` (0x08806aa4); IOC `0x07d386` | MOST subsystem message channel: `DA01`, `DD01`, `FB01`, `F601`, BAP `D801` [confirmed, §5] |
+| ch5 | `ndr` reads (fd 9, `r-`), NavCore holds it write-only (fd 12, `-w`); IOC `0x08ae6a` TX / `0x08b87c` RX | **both directions.** In: 5 dead-reckoning tags (`GYRO`, `RIZ`, `REV`, `TEMPERATURE`, `3DAcceleration`) [confirmed, §3]. Out: NavCore's ADAS data, the map's predicted route (`AdasSpeedLimits`, `AdasPsdStatisticsWriter`, "ADAS-IPC: MUTE!" next to `/dev/ipc/ch5` in NavCore's strings) for the car's control units [inferred: strings]. Our apps must never write it. |
+| ch6 | MMI3GMisc (`CHBJobDU`, thread `SwdlIpcDUWorkerThread`); IOC `0x05645e` | software download: KWP diagnostic jobs to a download unit [confirmed] |
+| ch7 | MMI3GMisc (`CHBJobIOCBase`, `CHBJobIOCErase`); IOC `0x072122` | software download: erasing and flashing the IOC over KWP [confirmed] |
+| ch8 | MMI3GApplication, MMI3GMedia, ejecthandler; IOC `0x04bbd6`/`0x04c8ba` | knobs and buttons, src/common/buttons/README.md [confirmed] |
+| ch9 | MMI3GApplication (`CIOControllerPresCtrl`, thread `IOControllerIPCThread`); IOC `0x044828`/`0x04487e` | 8-byte IOC control requests/results (not vehicle telemetry) [confirmed: `0x04487e`] |
+| ch10 | MMI3GMisc (`CKeyboardIPC`, `CSWDLKeyboardClient`); IOC `0x04c814`/`0x04e056` | software download for the control panel ("SWDLKeybd": keep-alive, progress bar, critical unlock) [confirmed] |
+| ch11 | dev-irc; IOC `0x08b56e` | 11-byte relay of MOST gateway `0x0E33` and `0x0E34` (`0x088b2e`, `0x08a9f8`) [confirmed] |
 
 During the 3 s capture, ch2, ch4 and ch5 delivered data; the other channels
 gave nothing (no button was pressed, so ch8 was quiet too).
@@ -173,17 +186,38 @@ not decoded yet.
 | REV, subtag 1 | 5 | 600 ms | `01 00 00 00` | wheel 0 forwards: **not in reverse** |
 | TEMPERATURE, subtag 3 | 3 | 900 ms | `ea 01 78 00` + zeros | ch0 = 490, ch1 = 120 → **12 °C** |
 
-All 1,364 bytes parse [confirmed]. The car was parked, matching the
-stationary counter. That the subtag-1 car sends one wheel counter rather
-than four is [inferred] from the mask. Over an 18 min drive (0–68 km/h,
+All 1,364 bytes parse [confirmed]. Over a full drive (0–68 km/h,
 reversing, wipers, P/N/D, parking brake), **only these same 5 tags** ever
 appeared on ch5 (`GYRO`, `RIZ`, `REV`, `TEMPERATURE`, `3DAcceleration`);
 `STR_ANGLE`, `BrakeLightESP`, `TractionBrake`, `OutsideTemp`, `RainSens`,
 `Wiper`, `RevGear`, `SpeedoPulse` and `GearPosition` never appeared
-[confirmed: vehicle_test]. `TEMPERATURE` channel 1 is an **internal head-unit
-temperature**, not outside temperature: it rose linearly from 15.8 to 32.7 °C
-over 18 min while outside air was 9–11.5 °C [confirmed: vehicle_test].
-Channel 0 (490 = 49.0 °C?) may be a second sensor inside the unit [unverified].
+[confirmed: vehicle_test].
+
+`V850app.bin` v1341 confirms why: `0x08adde` initializes **only these 5
+record headers**, and `0x08ae6a` (the ch5 transmitter, driven from the
+periodic loop in `0x044ad6`) has only 5 callers [confirmed]:
+
+- `0x01 GYRO` (`0x08b0b4`, subtag `0`, 6 B): internal gyro (`0x08acca`).
+- `0x02 RIZ` (`0x08b0e2`, subtag hardcoded `0x01`, 8 B): wheel 0 only;
+  accumulates the 11-bit wrap-around pulse counter (`b0 | ((b1 & 7) << 8)`,
+  wraps at `0x800`) from MOST gateway `0x0E05` (`0x08b304`).
+- `0x03 REV` (`0x08b080`, subtag hardcoded `0x01`, 4 B): wheel 0 only,
+  emitted every 6th RIZ sample; bit 5 of MOST `0x0E05` byte 1 (`+ 1` →
+  `1` forwards, `2` backwards). Same source bit as `DA01.0C10` byte 2.
+- `0x0f TEMPERATURE` (`0x08af2c`, subtag hardcoded `0x03`, 16 B): two
+  **on-board internal head-unit sensors**, not outside air temperature:
+  - **ch0** (`payload[0..1]`): on-board NTC thermistor on V850 ADC ch3
+    (`0x08ac56` → `0x07f172(3)` → 256-byte LUT at `0x017ea0`, −55..+127 °C,
+    × 10 for 0.1 °C).
+  - **ch1** (`payload[2..3]`): on-board digital sensor (`0x05158c` →
+    `0x0516c6`, 8.8 fixed-point °C + 100, converted `(raw * 10 >> 8) − 1000`
+    for 0.1 °C). This is the **same sensor** whose integer byte is broadcast
+    on `FB01.0D06` (offset −100 °C). On the car it rose linearly from 15.8
+    to 32.7 °C over 18 min while outside air was 9–11.5 °C [confirmed].
+- `0x10 3DAcceleration` (`0x08aef4`, subtag `0`, 14 B): internal 3-axis
+  accelerometer (`0x08ac86`).
+
+None of the other 14 tags in `ndr` exist in `V850app.bin` v1341 [confirmed].
 
 ## 4. ndr and its file tree
 
@@ -424,22 +458,38 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 
 | Function | Rate | Meaning |
 |---|---|---|
-| **`DA01.0C10`** driving state, 11 bytes | only when a threshold is crossed | bytes 0–1: **speed, u16 BE, 0.01 km/h**. Byte 2: **direction**, `01` forwards, `02` reverse. Byte 3: `01` moving, `02` standstill. Byte 4: `02` above 15 km/h. Byte 5: `02` above 3 km/h. Bytes 9–10: `02 02` or `00 00` at standstill, `02 02` while moving [confirmed for bytes 0–5: byte 5 flips between `01 2a` (2.98) and `01 2f` (3.03), byte 4 is set from `06 05` (15.4); byte 2 is `02` exactly while the camera is on] |
-| ↳ | | Not a speedometer: nothing is sent while cruising above 15 km/h, so the value is only the speed at the moment of the crossing. ch5 SpeedoPulse (§3.2) is the continuous source. |
-| `DA01.0C0E` sound info, 5 bytes | every 0.5 s on change | byte 3: `01` → `02` **while in reverse** (AudioParkingSystemActive) [confirmed: matches the camera to 0.1 s]. Byte 1: `01` with the engine running, `00` after engine off. Byte 0 (0–22, the handler's "Revolution") moves slowly: it rose 5 → 17 over 5 min at standstill and did not change during a 7 s stop, then fell 9 → 1 → 0 within 1 s at engine off. That fits the **blower level** better than engine speed [inferred]. On a 37 min drive it went 2 → 25 over the first 11 min, back to ~8 by 30 min, and to 0 at engine off: the automatic climate's blower warming the cabin [inferred]. |
-| `DA01.0C0A` clamp/energy, 12 bytes | every 2 s | bytes 1–2 `02 02` → `01 01` at engine off [confirmed]; byte 6 `06` → `07` shortly after start |
-| `DA01.0C12` oil level cyclic, 15 bytes | at engine off | all zero; `DA01.0C35` (`10`) and a burst of BAP `xx.0F` (`02`) arrive at the same moment |
-| `DA01.0C13` trailer | rare | always `00`, next to `DD01.0333` |
-| **`DD01.0405`** cluster, 2 bytes | ~1.2 s in town | byte 1 is a **counter that advances only while moving** (wraps at 0xFF), probably distance pulses [inferred: almost all telegrams came while moving]. Byte 0 is `08`, with short bursts `06 05 04 07` |
+| **`DA01.0C10`** driving state, 11 bytes | only when a threshold, standstill, or direction changes | Built in `V850app.bin` `0x08a2a2` from MOST `0x0E06` (`0x089e90`) and `0x0E05` (`0x08b304`) [confirmed]. Bytes 0–1: **speed, u16 BE, 0.01 km/h** (snapshot at the trigger). Byte 2: **direction**, `01` forwards, `02` reverse (MOST `0x0E05` byte 1 bit 5, same bit as ch5 `REV`). Byte 3: `01` moving, `02` standstill (`0x0E06` byte 5 bit 2, forced to moving above 1.00 km/h). Bytes 4–10: **7 hysteresis speed thresholds** (`00` below, `02` above; `0x089c78` evaluates `(upper_kmh, hyst_kmh)` pairs loaded from IOC EEPROM record `0x2b` in `0x08a074`; byte 4 = slot 6, bytes 5–10 = slots 0–5), which causes asymmetric up/down trip speeds (e.g. byte 4 flips up ~15 km/h and down ~4–5 km/h) [confirmed]. |
+| ↳ | | Not a continuous speedometer on ch4: `V850app.bin` stores live continuous speed in RAM (`gp - 0x77dc`, updated by `0x0E06` and readable by KWP query `0x0008` in `0x089a22`), but only pushes `DA01.0C10` on state transitions. For continuous speed without writing to IPC, use GPS (`common/cargps`) or differentiate ch5 `RIZ` wheel pulses. |
+| `DA01.0C0E` sound info, 5 bytes | on change | Built from MOST `0x0E06` (`0x089e90`) [confirmed]. Byte 0: `0x0E06` byte 4 (cabin climate blower / acoustic level, not engine RPM). Bytes 1–2: **`0x0E06` bytes 2–3 carry engine RPM into the IOC, but `0x089e90` collapses it to boolean `(rpm != 0)`** (`01 00` running, `00 00` off) — exact RPM is discarded by the IOC [confirmed]. Byte 3: `01` → `02` **while in reverse** (`AudioParkingSystemActive`, `0x0E06` byte 6 bit 0/2) [confirmed: matches the camera to 0.1 s and stays `02` while stationary]. Byte 4: `0x0E06` byte 6 bit 1/3 (`01`/`02`). |
+| `DA01.0C0A` clamp/energy, 12 bytes | on change / every 2 s | Built from MOST `0x0E03` + `0x0E04` (`0x08a2a2`, `0x087716`, `0x08875a`) [confirmed]. Bytes 0–3: clamp bits 0–3 (`01` off, `02` on; bytes 1–2 `02 02` → `01 01` at engine off). Bytes 4–8: energy management (`0x0E04` bytes 0–2: switch-off stage, battery charge state). Bytes 9–11: `0x0E03` bytes 3–4 nibbles. |
+| `DA01.0C0C`, `0x0C0F` | — | Hardcoded zeros in `V850app.bin` `0x08a2a2` (1 B and 5 B) [confirmed]. |
+| `DA01.0C11` 2 bytes | on change | Two flags from MOST `0x0E05` byte 5 bits 0–1 (`01`/`02`, enabled 5 s after Kl.15 in `0x08b02a`/`0x08b304`) [confirmed: code; meaning of the 2 bits unverified]. |
+| `DA01.0C12` oil level cyclic, 15 bytes | on change / at engine off | Unpacks MOST `0x0E31` bitfields (`0x08a2a2`, `0x08a80c`): oil level / warning / status flags, **not** oil temperature [confirmed]. |
+| `DA01.0C13` trailer, 1 byte | on change | MOST `0x0E32` byte 0 bit 6 (`00`/`01`) [confirmed]. |
+| `DA01.0C1D` VIN, 17 bytes | on request / change | 17-character VIN assembled from three 7-byte MOST `0x0E10` frames (`0x08988a`, `0x089830`) [confirmed]. |
+| `DA01.0C35` bus sleep, 1 byte | on change | MOST `0x0E30` byte 0 bits 1–6 (CAN bus sleep/activity mask) [confirmed]. |
+| `DA01.0C36` crash, 1 byte | on change | MOST `0x0E03` byte 4 bits 5–7 (`0x087716`) [confirmed]. |
+| `DA01.0C3D`, 9 bytes | on change | `0x08` + 8 raw bytes from MOST `0x0E3D` (`0x08a2a2`) [confirmed]. |
+| **`DD01.0405`** cluster, 2 bytes | ~1.2 s in town | byte 1 is a **counter that advances only while moving** (wraps at 0xFF), probably distance pulses [inferred: almost all telegrams came while moving]. Byte 0 is `08` (from `0x03da76` in `0x03973c`), with short bursts `06 05 04 07`. |
 | `DD01.0333` cluster, 6 bytes | rare | byte 1 flips `00`/`01` every few seconds |
-| **`FB01.0D06`**, 1 byte | +1 every 60–100 s | **internal MMI unit temperature, offset −100 °C** (`0x74` → `0x85` = 16 → 33 °C in exact lockstep with every integer °C of ch5 `TEMPERATURE` ch1, 15.8 → 32.7 °C, independent of engine oil temp <60–73 °C) [confirmed: vehicle_test]; followed by `FB01.0D11` `00 04` |
-| **BAP `0A.1F`**, 6 bytes | ~20 Hz, only in reverse | `00 dd aaaa bbbb`: two u16 LE values that fall smoothly from ~11000 to ~530 as the wheel turns; `dd` `10` or `20`. Looks like the **steering trajectory** (turning radii in cm, side in `dd`) [inferred] |
-| BAP `0A.12`, `0A.13`, `0A.15` | at reverse on/off | parking aid on/off (`0A.15` `f1 01` → `11 01` on, `10 00` → `00 00` off; `0A.12/13` `ff ff ff ff 00 00` / `… ee ee`) |
-| BAP `0B.16`, `0B.1A` | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
-| BAP `09.11` (`00 00`/`00 01`), `0C.10` (`00`/`01`) | at low speed | both toggle around the 2–3 km/h crossings of `0C10`: `09.11` is `01` below ~3 km/h, `0C.10` is `01` when coming to a stop [inferred] |
-| BAP `01.1C/1D/22/23`, `02.1C/1D/22/23` | on change | each group changes together, one step at a time (`04`–`06`, `02`–`04`); with them `01.1B/21`, `02.1B/21` (`64 00`, `69 00`) and `01.16/17`. Looks like a user setting (seat heating, climate) [unknown] |
-| BAP `0F.2B`, 5 bytes | every 300 s | `94 03 01 fd ff`; byte 1 counts up [unknown] |
-| BAP `11.11`, `0F.2A` | 1 s / 0.5 s | clock and counter (§5.1) |
+| **`FB01.0D06`**, 1 byte | +1 every 60–100 s | **internal MMI unit temperature, offset −100 °C** (`0x0410b6`/`0x05158c`: same on-board sensor as ch5 `TEMPERATURE` ch1; over-temp at `0xC2` = 94 °C, under-temp at `0x3C` = −40 °C; observed `0x74` → `0x85` = 16 → 33 °C in exact lockstep with ch5 `TEMPERATURE` ch1, independent of engine oil temp) [confirmed]; followed by `FB01.0D11` `00 04` (`0x041226`, 2 B) |
+| **BAP `D801.0500`** (32 channels) | varies by LSG | IOC relays 32 MOST gateway BAP channels (`0x0EA0..0x0EC4`, table `0x031190`, `0x091906`). LSG names in `V850app.bin` `0x093088`: `0x02` AC, `0x03` Standheater, `0x04` Seatheater, `0x05` ACC, `0x06` DRC, `0x07` RDK, `0x08` Interior light, `0x09` Exterior light, `0x0A` OPS, `0x0B` Wiper/RVC, `0x0C`/`0x0E` Door locking, `0x0F` BC (board computer), `0x10` Seat, `0x11` Clock, `0x19` SIA [confirmed]. |
+| **BAP `0A.1F`** (OPS), 6 bytes | ~20 Hz, only in reverse | `00 dd aaaa bbbb`: two u16 LE values that fall smoothly from ~11000 to ~530 as the wheel turns; `dd` `10` or `20`. Looks like the **steering trajectory** (turning radii in cm, side in `dd`) [inferred] |
+| BAP `0A.12`, `0A.13`, `0A.15` (OPS) | at reverse on/off | parking aid on/off (`0A.15` `f1 01` → `11 01` on, `10 00` → `00 00` off; `0A.12/13` `ff ff ff ff 00 00` / `… ee ee`) |
+| BAP `0B.16`, `0B.1A` (RVC/VPS) | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
+| BAP `09.11` (Ext light), `0C.10` (Door lock) | at low speed | both toggle around the 2–3 km/h crossings of `0C10`: `09.11` is `01` below ~3 km/h, `0C.10` is `01` when coming to a stop [inferred] |
+| BAP `01.1C/1D/22/23`, `02.1C/1D/22/23` (AC / AC Slave) | on change | climate / seat-heating fields changing in lockstep (`04`–`06`, `02`–`04`) alongside `01.1B/21`, `02.1B/21` (`64 00`, `69 00`) and `01.16/17` |
+| BAP `0F.2B` (BC), 5 bytes | every 300 s | `94 03 01 fd ff`; byte 1 counts up (board computer) |
+| BAP `11.11` (Clock), `0F.2A` (BC) | 1 s / 0.5 s | clock (`hh mm ss`) and board-computer counter (§5.1) |
+
+MOST `0x0E24` (`Diagnose_01`: 20-bit odometer + date/time, unpacked in
+`0x049ade`) also arrives at the IOC, but is only passed to internal IOC
+fault-memory timestamping (`ERMS`, `0x044dae`) and is not forwarded on ch4
+or ch5 [confirmed]. Neither outside temperature, engine oil temperature,
+coolant temperature, nor exact engine RPM are emitted by `DA01`, `FB01`,
+`DD01`, or `ch5` [confirmed]; if outside temperature or trip-computer data
+reach the SH4 at all, they would only arrive inside BAP (`01`/`02` AC or
+`0F` BC).
 
 ## 6. What an app of ours can do
 
@@ -450,34 +500,24 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 | **C. NavCore's `/dev/ndr/cmd`/`notify` devctl** | everything ndr decodes, with change notifications | decode the devctl protocol from NavCore's `CLibResMgr` | low once decoded |
 | **D. Java: DSI persistence** (`per 3` namespace) | values the IOC maps into per 3, e.g. battery voltage (`research/ARCHITECTURE.md`) | OSGi bundle, see `modules/per3-reader` | low |
 | **E. ch4 / BAP** | car function states (doors, climate, parking aid) | decode the MOST telegrams first | high: MMI3GApplication owns the protocol (frame counters, acks), so a writer would break it. Reading is safe like ch5 (§2.2) |
-| **F. Other CAN messages** (RPM, coolant, …) | anything on the buses | patch and reflash `V850app.bin` | very high: a bad IOC image can leave the unit without power control |
+| **F. Other CAN messages** (RPM, coolant, oil temp, …) | only what the J533 gateway puts on MOST (e.g. raw RPM in `0x0E06`, odometer in `0x0E24`, continuous speed in `0x0E06`) — NOT arbitrary CAN IDs | patch and reflash `V850app.bin` | very high: a bad IOC image can leave the unit without power control |
 
-For a first app, **A then B** is the practical order: A needs no
-protocol work and B adds speed, steering and gear.
+For read-only apps, `src/common/vehicle` combines routes B and E safely
+(ch5 via `ipc_subscribe(5)` and ch4 via `camera::subscribe_ch4()`), and
+`src/common/cargps` covers GPS via route A.
 
 ## 7. Open questions
 
 - What the GPS nodes hold with no reception (§4.1, a tunnel), and the
   `LowLevel` messages.
-- Which tags appear with the ignition on, the engine running, while
-  driving, reversing and steering. Units and scaling of STR_ANGLE,
-  SpeedoPulse, GearPosition, OutsideTemp and TIMEDATE.
 - Whether a tunnel with AUTO lights is what gives the short daytime
-  `0x0C0D` ramp (§5.2). The camera's session arrives on ch4 as BAP `0B.1A`
-  ([rear-camera.md §3.3](rear-camera.md)).
-- Which buses the unit is wired to (§2).
-- §5.3: confirm `0C0E` byte 0 (fan up and down while parked), the BAP
-  `01.x`/`02.x` groups (seat heating, climate), and the `DD01.0405` counter
-  (against the trip meter). (`FB01.0D06` is confirmed as internal unit
-  temperature, offset −100 °C, not oil temperature.)
-
-A shell script on the SD card answers most of these, no app needed:
-`ls -lR /dev/ndr /dev/navi` and `cat` each `debug/name/sensor/*` node once;
-10 s captures of `/dev/ipc/ch5` (as sysinfo_dump.sh does: `cat … &`,
-sleep, kill), one file per state (ignition on, engine running, steering
-lock to lock, in reverse, rolling forwards, wipers on), decoded with
-`python3 -I tools/ch5dump.py <file>`; meanwhile, watch whether the
-navigation's position stays right (route B's risk).
+  `0x0C0D` ramp (§5.2).
+- Exact payloads of BAP `01`/`02` (AC / AC Slave) and `0F` (BC / board
+  computer) on ch4 — whether outside temperature, fuel/range, or
+  consumption appear there.
+- Exact meaning of `DA01.0C11`'s two bits (from MOST `0x0E05` byte 5
+  bits 0–1) and the scaling of `DD01.0405`'s distance counter and ch5
+  `RIZ` ticks per metre.
 
 ## 8. Sources
 

@@ -94,9 +94,12 @@ struct Wheels {
 
 struct GearState {
 	bool known = false;
-	bool reverse = false;      // combined: latest authoritative source
+	bool reverse = false;      // combined: 0C0E > 0C10 > ch5 REV
 
 	// Per-source readings for validation.
+	// Note: 0C10 byte 2 and ch5 REV share the same IOC source bit (MOST 0x0E05
+	// byte 1 bit 5, wheel rotation direction); 0C0E byte 3 is MOST 0x0E06 byte 6
+	// (AudioParkingSystemActive / reverse gear state).
 	bool c10_known = false, c10_reverse = false;      // ch4 DA01.0C10 byte 2 == 2
 	bool c0e_known = false, c0e_reverse = false;      // ch4 DA01.0C0E byte 3 == 2
 	bool rev_known = false, rev_reverse = false;      // ch5 REV (0x03) valid wheel == 2
@@ -119,9 +122,9 @@ struct UnitTemp {
 
 struct Environment {
 	bool ch1_known = false;
-	i16 ch1_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch1, 0.1 degC (internal unit temp, subtag bit 1)
+	i16 ch1_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch1, 0.1 degC (on-board temp, shared with FB01.0D06)
 	bool ch0_known = false;
-	i16 ch0_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch0, 0.1 degC (internal unit temp, subtag bit 0)
+	i16 ch0_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch0, 0.1 degC (on-board ADC ch3 NTC thermistor)
 	u8 temp_subtag = 0;
 	u32 temp_updates = 0;
 	u32 temp_ms = 0;
@@ -161,8 +164,8 @@ struct Steering {
 
 struct Engine {
 	bool c0e_known = false;
-	bool running = false;      // ch4 DA01.0C0E byte 1 == 1
-	u8 blower = 0;             // ch4 DA01.0C0E byte 0 [inferred: climate blower]
+	bool running = false;      // ch4 DA01.0C0E byte 1 == 1 (IOC collapses MOST 0x0E06 RPM to rpm != 0)
+	u8 blower = 0;             // ch4 DA01.0C0E byte 0 (MOST 0x0E06 byte 4: cabin blower/noise level)
 	u32 c0e_ms = 0;
 
 	bool clamp_known = false;

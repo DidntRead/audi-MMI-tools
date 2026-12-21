@@ -41,11 +41,12 @@ bool mark_tag(Stats &s, u8 tag)
 bool update_reverse(GearState &g, u32 ms)
 {
 	bool known = g.c0e_known || g.c10_known || g.rev_known;
-	// Prefer ch4 0C0E / 0C10 over ch5 REV: ch5 REV reports wheel rotation
-	// direction and stays "fwd" while stationary in reverse.
-	bool rev = (g.c0e_known || g.c10_known)
-		? ((g.c0e_known && g.c0e_reverse) || (g.c10_known && g.c10_reverse))
-		: (g.rev_known && g.rev_reverse);
+	// Precedence: ch4 0C0E > ch4 0C10 > ch5 REV.
+	// In V850app.bin v1341, 0C10 byte 2 and ch5 REV share the same wheel-direction
+	// bit (MOST 0x0E05 byte 1 bit 5), which can lag while stationary; 0C0E byte 3
+	// comes from MOST 0x0E06 byte 6 (APS/reverse state) and switches immediately.
+	bool rev = g.c0e_known ? g.c0e_reverse
+		: (g.c10_known ? g.c10_reverse : (g.rev_known && g.rev_reverse));
 	bool changed = (g.known != known) || (g.reverse != rev);
 	g.known = known;
 	g.reverse = rev;
@@ -419,22 +420,6 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 	}
 
 	return chg;
-}
-
-bool update_reverse(GearState &g, u32 ms)
-{
-	bool known = g.c0e_known || g.c10_known || g.rev_known;
-	// Prefer ch4 0C0E / 0C10 over ch5 REV: ch5 REV reports wheel rotation
-	// direction and stays "fwd" while stationary in reverse.
-	bool rev = (g.c0e_known || g.c10_known)
-		? ((g.c0e_known && g.c0e_reverse) || (g.c10_known && g.c10_reverse))
-		: (g.rev_known && g.rev_reverse);
-	bool changed = (g.known != known) || (g.reverse != rev);
-	g.known = known;
-	g.reverse = rev;
-	if (known)
-		g.ms = ms;
-	return changed;
 }
 
 } // namespace vehicle
