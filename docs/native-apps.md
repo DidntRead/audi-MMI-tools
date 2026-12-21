@@ -200,7 +200,8 @@ docs/                   this guide and the deep dives
 
 | Group | Files | Gives you |
 |---|---|---|
-| `BASE` | `log`, `quit/`, `ipc/`, `lmgr` | SD log, stop sources + cleanup, the `/dev/ipc` channels' one reader each (observers), layer manager client |
+| `IPC` | `src/common/ipc/` (C + C++, included in `BASE`, `CAMERA`, `VEHICLE`, `BUTTONS`) | one reader per `/dev/ipc/chN` (`ipc.h`), ch8 buttons (`ch8.h`), ch4 MOST/BAP parser + gap-guarded hub (`ipc4.h`, `ch4.h`), ch5 record parser + hub (`ipc5.h`, `ch5.h`) ([README](../src/common/ipc/README.md)) |
+| `BASE` | `log`, `quit/`, `lmgr`, + `IPC` | SD log, stop sources + cleanup, `/dev/ipc` readers and framers, layer manager client |
 | `TEXT` | `text` + generated fonts | UTF-8, word wrap, Terminus 8×16 / 16×32 glyphs (12×24 `font_mid`: the runner's own) |
 | `SCREEN` | `screen`, `vfbcopy` + `TEXT` | a CPU-drawn full-screen displayable |
 | `GL` | `gfx`, `hud` | gf + EGL bring-up, FPS counter |
@@ -210,9 +211,9 @@ docs/                   this guide and the deep dives
 | `BUTTONS` | `src/common/buttons/` (C++, add `-Isrc/common/buttons`) | knob and button events from ch8, observers and an event queue (§12) |
 | `VIDEO` | `src/common/video/` (C++, on the include path for all), + `CAMERA`, `IOM` | a live H.264 stream on screen through io-media and the DM642 (§10, [README](../src/common/video/README.md)) |
 | `V800` | `src/common/v800/` (C++, on the include path for all), needs `PROC` and `VIDEO` | the unit's video path set for 800 wide in RAM and back (DSP over PCI, io-media's size check, the capture records, io-media's picture rectangle: [hw-vid-research.md](hw-vid-research.md) §3) |
-| `CAMERA` | `src/common/camera/` (C++, on the include path for all) | is the rear camera up (slog + its BAP session on ch4), change observers, ch4's telegrams ([README](../src/common/camera/README.md)) |
+| `CAMERA` | `src/common/camera/` (C++, on the include path for all), + `IPC` | is the rear camera up (slog + its BAP session on ch4), change observers ([README](../src/common/camera/README.md)) |
 | `CARGPS` | `src/common/cargps/` (C++, on the include path for all), needs `CPUMON` | the car's GPS fix from ndr's `AllGps` node, read by a thread every 250 ms, in Android Auto's units ([cargps.h](../src/common/cargps/cargps.h), [vehicle-data.md](vehicle-data.md) §4.1) |
-| `VEHICLE` | `src/common/vehicle/` (C++, on the include path for all), + `CAMERA` | decoded vehicle signals from ch4 (`camera::subscribe_ch4`) and ch5 (`ipc_subscribe(5)`): night/lights, driving state, wheel pulses, gear/reverse, internal unit temps, brake, steering, clock, IMU ([README](../src/common/vehicle/README.md), [vehicle-data.md](vehicle-data.md)) |
+| `VEHICLE` | `src/common/vehicle/` (C++, on the include path for all), + `IPC` | decoded vehicle signals from ch4 (`ipc4::subscribe`) and ch5 (`ipc5::subscribe`): night/lights, driving state, wheel pulses, gear/reverse, fuel/range/consumption/odometer, internal unit temps, brake, steering, clock, IMU ([README](../src/common/vehicle/README.md), [vehicle-data.md](vehicle-data.md)) |
 
 Integer, size and float types use the short names from `src/common/types.h`
 (C and C++): `u8`..`u64`, `i8`..`i64`, `usize`, `isize`, `f32`, `f64`. Include

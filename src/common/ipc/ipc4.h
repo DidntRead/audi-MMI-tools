@@ -1,8 +1,8 @@
 // ipc4.h - /dev/ipc/ch4, the IOC's message channel to MMI3GApplication's
 // MOST subsystem (docs/vehicle-data.md §5): telegram framing, the MOST-style
 // header inside, and the BAP streams some of them carry. Pure: no car APIs,
-// tested on the host (tests/test_camera.cpp, tests/test_hello11.cpp). The
-// camera library (camera.h) owns the process's one ch4 reader.
+// tested on the host (tests/test_camera.cpp, tests/test_hello11.cpp,
+// tests/test_vehicle.cpp). Live reader hub: ch4.h.
 //
 // Framing (CHBIpcProtocol, MMI3GApplication 0x08806908):
 //
@@ -16,8 +16,8 @@
 // ("LSG") each (CBapCommDevCtrl::processStream 0x081da084):
 //
 //   lsg u8 | { fid u8 | len u16 LE | payload[len] } ...
-#ifndef CAMERA_IPC4_H
-#define CAMERA_IPC4_H
+#ifndef COMMON_IPC_IPC4_H
+#define COMMON_IPC_IPC4_H
 
 #include "types.h"
 

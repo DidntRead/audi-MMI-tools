@@ -42,6 +42,7 @@ extern "C" {
 
 #include "bap.h"
 #include "camera.h"
+#include "ch4.h"
 #include "ipc4.h"
 #include "sources.h"
 #include "ui.h"
@@ -380,7 +381,7 @@ void writer_thread()
 
 std::string status()
 {
-	camera::Ch4Stats c4 = camera::ch4_stats();
+	ipc4::Stats c4 = ipc4::stats();
 	camera::Status cs = camera::status();
 	std::lock_guard<std::mutex> lock(mu);
 	char s[600];
@@ -507,7 +508,7 @@ bool run_step(int n, const StepDef &s)
 
 std::vector<std::string> summary()
 {
-	camera::Ch4Stats c4 = camera::ch4_stats();
+	ipc4::Stats c4 = ipc4::stats();
 	std::lock_guard<std::mutex> lock(mu);
 	std::vector<std::string> out;
 	char s[300];
@@ -573,7 +574,7 @@ int main(int argc, char *argv[])
 	quit::start(qc);
 	ipc_subscribe(8, on_key, nullptr, "hello11");
 	camera::start();
-	int ch4_sub = camera::subscribe_ch4(on_ch4, "hello11");
+	int ch4_sub = ipc4::subscribe(on_ch4, "hello11");
 
 	std::vector<std::thread> threads;
 	try {
@@ -611,7 +612,7 @@ int main(int argc, char *argv[])
 	}
 	stopping = true;
 	ipc_unsubscribe(ch5_sub);
-	camera::unsubscribe_ch4(ch4_sub);
+	ipc4::unsubscribe(ch4_sub);
 	for (std::thread &t : threads)
 		t.join();
 	camera::stop();

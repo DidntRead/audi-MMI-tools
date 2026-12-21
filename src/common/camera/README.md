@@ -2,10 +2,10 @@
 
 A C++ library: is the rear camera up right now, for any app that shows
 something or writes VP1. It reads two sources and never writes anything.
-It also owns the process's one `/dev/ipc/ch4` reader. Not an app: link the
-`common.mk`'s `CAMERA` group (`src/common/camera` is on every app's include
-path). The why: [docs/rear-camera.md](../../../docs/rear-camera.md) §3.3 and
-§9.1.
+Not an app: link `common.mk`'s `CAMERA` group (`src/common/camera` is on every
+app's include path). Channel 4 framing and the shared ch4 reader live in
+[common/ipc](../ipc/README.md). The why: [docs/rear-camera.md](../../../docs/rear-camera.md)
+§3.3 and §9.1.
 
 | Source | Says | When |
 |---|---|---|
@@ -16,9 +16,8 @@ The camera is **up** while either says so. BAP is the early warning: an app
 gets off VP1 and the screen before the HMI switches the capture, not after.
 
 - `vcap.h`: `VcapTracker`, pure. Slog events in, VCAP 0 owned or not.
-- `ipc4.h` / `.cpp`: ch4 framing, the MOST header, BAP streams, pure.
-- `bap.h`: `rvc_state()`, pure. A ch4 telegram or BAP function in, the
-  camera's session state out.
+- `bap.h`: `rvc_state()`, pure. A ch4 telegram or BAP function in (from
+  `common/ipc/ipc4.h`), the camera's session state out.
 - `state.h`: `Combiner`, pure. The two signals in, `active()` / `clear()`
   out, with the guards below.
 - `takeover.h`: `Takeover`, pure. What an app with a picture does: retake
@@ -38,7 +37,6 @@ camera::Takeover t;                       // an app with a picture, every tick:
 switch (t.tick(have_picture, camera::active(), camera::clear(), log_ms())) { ... }
 
 int id = camera::subscribe([](const camera::Event &e) { ... }, "myapp");   // changes
-int id4 = camera::subscribe_ch4(on_telegrams, "myapp");                     // ch4's telegrams
 camera::stop();
 ```
 
@@ -49,12 +47,8 @@ camera::stop();
   `ms`. Callbacks run on a reader thread with the subscriber lock held: short,
   no blocking, no `subscribe` / `unsubscribe` from inside one.
   `unsubscribe` returns once no callback of that id is running.
-- `subscribe_ch4`: every ch4 read (raw bytes, `log_ms()` and the telegrams it
-  completed), for code that studies ch4 (hello11). ch4 itself is read by
-  `src/common/ipc/` (one reader per channel and process); never open it
-  yourself.
-- `ch4_stats()`: the reader's state (`reading`, `no open`, `read failed`,
-  `stopped: gaps`, `stopped`) and the telegram counters.
+- For ch4 telegrams directly, use `ipc4::subscribe()` and `ipc4::stats()`
+  from `src/common/ipc/ch4.h`.
 
 Not started, or no `/dev/slog`: `active()` is false and `clear()` true, as if
 there were no camera. No ch4: the slog alone.

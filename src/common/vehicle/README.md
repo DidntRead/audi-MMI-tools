@@ -1,22 +1,27 @@
 # common/vehicle
 
 Shared, read-only vehicle data library for the MMI 3G+ (`VEHICLE` group in
-`src/common/common.mk`). Decodes vehicle signals from `/dev/ipc/ch4` and
-`/dev/ipc/ch5` based on [docs/vehicle-data.md](../../../docs/vehicle-data.md).
+`src/common/common.mk`, depends on `IPC`). Decodes vehicle signals from
+`/dev/ipc/ch4` and `/dev/ipc/ch5` based on
+[docs/vehicle-data.md](../../../docs/vehicle-data.md).
 
 ## Sources
 
-- **ch4** via `camera::subscribe_ch4()` (reuses `common/camera`'s
-  `ipc4::Splitter` and gap guard; callers should call `camera::start()`):
+- **ch4** via `ipc4::subscribe()` ([common/ipc](../ipc/README.md), standalone —
+  does not require `camera::start()`):
   - `DA01.0C0D` — night mode / illumination level (HMI `externLightActive`)
   - `DA01.0C10` — driving state (speed at threshold crossings, moving/standstill, >3 / >15 km/h, direction)
   - `DA01.0C0E` — engine running, blower level, reverse (`AudioParkingSystemActive`)
   - `DA01.0C0A` — clamp / energy state
+  - `DA01.0C11` — tank warning / tank status (`KBI_Tankwarnung`, `KBI_FStatus_Tank`)
   - `DD01.0405` — cluster distance pulse counter
   - `FB01.0D06` — internal MMI unit temperature (`raw - 100` °C `[confirmed]`)
+  - `BAP 0F.*` — board computer (DF 4.3): tank level % (`0F.27`), range (`0F.16`),
+    odometer (`0F.17`), instantaneous/ST/LT/cycle consumption (`0F.15`/`18`/`1C`/`20`),
+    time to refuel (`0F.24`), statistic current/average consumption (`0F.2A`/`2B`)
   - `BAP 11.11` — car clock (`hh:mm:ss`)
   - `BAP 0A.1F` — reverse steering trajectory
-- **ch5** via `ipc_subscribe(5)` (never opens `/dev/ipc/ch5` directly):
+- **ch5** via `ipc5::subscribe()` ([common/ipc](../ipc/README.md)):
   - Emitted by `V850app.bin` v1341 (`0x08adde`): `GYRO` (`0x01`), `RIZ` (`0x02`, wheel 0),
     `REV` (`0x03`, wheel 0), `TEMPERATURE` (`0x0F`, two on-board sensors: ch0 ADC NTC, ch1
     digital sensor shared with `FB01.0D06`), `3DAcceleration` (`0x10`).
@@ -29,7 +34,6 @@ GPS (`SENSOR_LOCATION`) stays in `src/common/cargps/`.
 
 ## Files
 
-- `ch5.h` / `ch5.cpp` — pure ch5 record stream splitter and tag table.
 - `signals.h` / `signals.cpp` — pure `vehicle::State` and `vehicle::Tracker`.
-- `vehicle.h` / `vehicle.cpp` — live subscriptions, thread-safe `snapshot()`, and change callbacks.
+- `vehicle.h` / `vehicle.cpp` — live `ipc4`/`ipc5` subscriptions, thread-safe `snapshot()`, and change callbacks.
 - `tests/test_vehicle.cpp` — host unit tests (ASan/UBSan).

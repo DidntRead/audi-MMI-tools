@@ -3,11 +3,11 @@
 #include "types.h"
 
 #include "bap.h"
+#include "ch4.h"
 #include "state.h"
 #include "vcap.h"
 
 extern "C" {
-#include "ipc.h"
 #include "log.h"
 }
 
@@ -19,6 +19,7 @@ extern "C" {
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -28,22 +29,16 @@ namespace camera {
 namespace {
 
 constexpr unsigned kPollMs = 250;
-// Every fifth telegram missing after this many: dev-ipc would be sharing
-// them between readers, not copying them, and MMI3GApplication would miss
-// ours. Stop reading.
-constexpr u32 kGapCheckAfter = 20;
 
 struct Sub {
 	int id;
 	const char *name;
 	Handler h;
-	Ch4Handler h4;
 };
 
 std::mutex mu;                          // the state below
 Combiner comb;
 VcapTracker tracker;                    // the slog thread, or start() before it
-Ch4Stats stats4;
 
 std::mutex smu;                         // subscribers; held while calling them
 std::vector<Sub> subs;
@@ -55,17 +50,13 @@ std::thread slog_thread;
 bool started = false;
 int buffer[4096];                       // the biggest slog event is 258 ints
 
-int ch4_sub = 0;                        // ipc.h id, 0: not subscribed
-ipc4::Splitter splitter;                // ch4's reader thread only
-std::vector<ipc4::Telegram> telegrams;  // the same
+int ch4_sub = 0;                        // ipc4::subscribe id, 0: not subscribed
 
-std::string who(const std::vector<Sub> &list, bool ch4)
+std::string who(const std::vector<Sub> &list)
 {
 	std::string s;
 	char b[16];
 	for (const Sub &x : list) {
-		if ((x.h4 != nullptr) != ch4)
-			continue;
 		if (x.name == nullptr)
 			std::snprintf(b, sizeof(b), "#%d", x.id);
 		s += (s.empty() ? "" : ", ") + std::string(x.name ? x.name : b);
@@ -83,7 +74,7 @@ void deliver(const Event &e)
 		for (const Sub &s : subs)
 			if (s.h)
 				s.h(e);
-		to = who(subs, false);
+		to = who(subs);
 	}
 	if (e.up)
 		log_msg("camera: up (%s) -> %s", e.why, to.c_str());
@@ -152,12 +143,6 @@ void slog_run()
 
 // ---- ch4 ----
 
-void set_state(const char *s)
-{
-	std::lock_guard<std::mutex> lock(mu);
-	stats4.state = s;
-}
-
 void bap_off(const char *why)
 {
 	bool changed;
@@ -170,14 +155,9 @@ void bap_off(const char *why)
 		deliver(Event{false, why, now});
 }
 
-// One ch4 read, on ipc.h's ch4 reader thread.
-void on_ch4(int, u32 now, const u8 *buf, int n, void *)
+// Framed ch4 telegrams, on ipc.h's ch4 reader thread.
+void on_ch4(u32 now, const u8 *, usize, const std::vector<ipc4::Telegram> &ts)
 {
-	ipc4::Splitter &sp = splitter;
-	std::vector<ipc4::Telegram> &ts = telegrams;
-	ts.clear();
-	sp.feed(buf, (usize)n, ts);
-
 	for (const ipc4::Telegram &t : ts) {
 		Rvc r = rvc_state(t);
 		if (r == Rvc::None)
@@ -195,52 +175,30 @@ void on_ch4(int, u32 now, const u8 *buf, int n, void *)
 		if (changed)
 			deliver(Event{up, "BAP", now});
 	}
-	{
-		std::lock_guard<std::mutex> lock(smu);
-		for (const Sub &s : subs)
-			if (s.h4)
-				s.h4(now, buf, (usize)n, ts);
-	}
-	bool gaps = sp.telegrams() >= kGapCheckAfter && sp.gaps() * 5 > sp.telegrams();
-	{
-		std::lock_guard<std::mutex> lock(mu);
-		stats4.telegrams = sp.telegrams();
-		stats4.gaps = sp.gaps();
-		stats4.missing = sp.missing();
-		stats4.skipped = sp.skipped();
-	}
-	if (gaps) {
-		log_msg("camera: ch4 STOP: %u gaps (%u telegrams missing) in %u telegrams: dev-ipc "
-		        "shares them between readers, MMI3GApplication would miss ours",
-		        sp.gaps(), sp.missing(), sp.telegrams());
-		set_state("stopped: gaps");
-		ipc_stop(4, "camera: gaps");
-		bap_off("BAP gone");
-	}
+}
+
+void on_ch4_stop(const char *)
+{
+	bap_off("BAP gone");
 }
 
 void start_ch4()
 {
 	if (ch4_sub > 0)
 		return;
-	splitter = ipc4::Splitter();
-	ch4_sub = ipc_subscribe(4, on_ch4, nullptr, "camera");
+	ch4_sub = ipc4::subscribe(on_ch4, "camera", on_ch4_stop);
 	if (ch4_sub < 0) {
-		log_msg("camera: no ch4 (%s): the slog alone", ipc_state(4));
-		set_state(ipc_state(4));
+		log_msg("camera: no ch4 (%s): the slog alone", ipc4::stats().state);
 		ch4_sub = 0;
-		return;
 	}
-	set_state("reading");
 }
 
 void stop_ch4()
 {
 	if (ch4_sub <= 0)
 		return;
-	ipc_unsubscribe(ch4_sub);           // no on_ch4 runs after this
+	ipc4::unsubscribe(ch4_sub);         // no on_ch4 runs after this
 	ch4_sub = 0;
-	set_state("stopped");
 	bap_off("BAP gone");
 }
 
@@ -333,28 +291,12 @@ Status status()
 
 int subscribe(Handler h, const char *name)
 {
-	return add(Sub{0, name, std::move(h), nullptr});
+	return add(Sub{0, name, std::move(h)});
 }
 
 void unsubscribe(int id)
 {
 	remove(id);
-}
-
-int subscribe_ch4(Ch4Handler h, const char *name)
-{
-	return add(Sub{0, name, nullptr, std::move(h)});
-}
-
-void unsubscribe_ch4(int id)
-{
-	remove(id);
-}
-
-Ch4Stats ch4_stats()
-{
-	std::lock_guard<std::mutex> lock(mu);
-	return stats4;
 }
 
 } // namespace camera

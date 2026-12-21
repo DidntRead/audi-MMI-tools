@@ -4,8 +4,8 @@
 #ifndef VEHICLE_SIGNALS_H
 #define VEHICLE_SIGNALS_H
 
-#include "ch5.h"
 #include "ipc4.h"
+#include "ipc5.h"
 #include "types.h"
 
 namespace vehicle {
@@ -22,6 +22,7 @@ constexpr u32 kChgEngine      = 1u << 7;
 constexpr u32 kChgClock       = 1u << 8;
 constexpr u32 kChgImu         = 1u << 9;
 constexpr u32 kChgNewTag      = 1u << 10;
+constexpr u32 kChgFuel        = 1u << 11;
 
 // MOST function blocks / functions on ch4 (docs/vehicle-data.md §5.1-5.3).
 constexpr u8  kFblockCar     = 0xDA;
@@ -33,11 +34,23 @@ constexpr u16 kFctClampEnergy   = 0x0C0A;
 constexpr u16 kFctInteriorLight = 0x0C0D;
 constexpr u16 kFctSoundInfo     = 0x0C0E;
 constexpr u16 kFctDrivingState  = 0x0C10;
+constexpr u16 kFctTankInfo      = 0x0C11;
 constexpr u16 kFctDistCounter   = 0x0405;
 constexpr u16 kFctUnitTemp      = 0x0D06;
 
 constexpr u8  kBapLsgParkAid    = 0x0A;
 constexpr u8  kBapFidSteerTraj  = 0x1F;
+constexpr u8  kBapLsgBc         = 0x0F;
+constexpr u8  kBapFidBcCons     = 0x15;
+constexpr u8  kBapFidBcRange    = 0x16;
+constexpr u8  kBapFidBcMileage  = 0x17;
+constexpr u8  kBapFidBcStAvg    = 0x18;
+constexpr u8  kBapFidBcLtAvg    = 0x1C;
+constexpr u8  kBapFidBcCyAvg    = 0x20;
+constexpr u8  kBapFidBcRefuel   = 0x24;
+constexpr u8  kBapFidBcTankLvl  = 0x27;
+constexpr u8  kBapFidBcStatCur  = 0x2A;
+constexpr u8  kBapFidBcStatAvg  = 0x2B;
 constexpr u8  kBapLsgClock      = 0x11;
 constexpr u8  kBapFidClockTime  = 0x11;
 
@@ -181,6 +194,69 @@ struct Clock {
 	u32 ms = 0;
 };
 
+// Fuel, range, consumption, and odometer from DA01.0C11 (TankInfo) and
+// BAP LSG 0x0F (Board Computer, DF 4.3, MMI3GApplication 0x0837c652).
+struct Fuel {
+	// DA01.0C11 TankInfo (SPHCarService::ATST_TankInfo @ 0x083c33ec)
+	bool tank_info_known = false;
+	bool low_fuel_warn = false;            // byte 0 == 2 (KBI_Tankwarnung)
+	bool tank_fault = false;               // byte 1 == 2 (KBI_FStatus_Tank)
+	u8 tank_warn_raw = 0;
+	u8 tank_status_raw = 0;
+
+	// BAP 0F.27 BCTanklevel (0..100 %)
+	bool tank_pct_known = false;
+	u8 tank_pct = 0;
+
+	// BAP 0F.16 BCCurrentRange (u16 LE <= 0x3fff; unit: 1=km, 2=mi)
+	bool range_known = false;
+	u16 range = 0;
+	u8 range_unit = 0;
+
+	// BAP 0F.17 BCCurrentDistance / odometer (u32 LE <= 0x400000; unit: 1=km, 2=mi)
+	bool odometer_known = false;
+	u32 odometer = 0;
+	u8 odometer_unit = 0;
+
+	// BAP 0F.15 / 0F.18 / 0F.1C / 0F.20 consumption (0.1 units, u16 LE <= 0x0fff;
+	// unit: 1=l/100km, 2=km/l, 3=mpg UK, 4=mpg US)
+	bool inst_cons_known = false;
+	u16 inst_cons = 0;
+	u8 inst_cons_unit = 0;
+
+	bool st_avg_known = false;
+	u16 st_avg_cons = 0;
+	u8 st_avg_unit = 0;
+
+	bool lt_avg_known = false;
+	u16 lt_avg_cons = 0;
+	u8 lt_avg_unit = 0;
+
+	bool cy_avg_known = false;
+	u16 cy_avg_cons = 0;
+	u8 cy_avg_unit = 0;
+
+	// BAP 0F.24 BCCYTimeToRefuel (u16 LE <= 0x3fff)
+	bool refuel_time_known = false;
+	u16 refuel_time = 0;
+
+	// BAP 0F.2A BCStatisticCurrentAverageConsumption (unit: 0..3, u16 LE)
+	bool stat_cur_known = false;
+	u8 stat_cur_unit = 0;
+	u16 stat_cur_cons = 0;
+
+	// BAP 0F.2B BCStatisticAverageConsumption (trip, val_cnt, unit: 0..3, u16 LE)
+	bool stat_avg_known = false;
+	u8 stat_trip = 0;
+	u8 stat_val_cnt = 0;
+	u8 stat_avg_unit = 0;
+	u16 stat_avg_cons = 0;
+
+	u64 bc_fids_seen = 0;                  // bitmask of BAP 0F.* FIDs observed (< 64)
+	u32 updates = 0;
+	u32 ms = 0;
+};
+
 struct Imu {
 	bool gyro_known = false;
 	u8 gyro_raw[6] = {};       // ch5 GYRO (0x01)
@@ -211,6 +287,7 @@ struct State {
 	Steering    steering;
 	Engine      engine;
 	Clock       clock;
+	Fuel        fuel;
 	Imu         imu;
 	Stats       stats;
 
@@ -255,7 +332,7 @@ public:
 	// Feed one ch4 telegram; returns bitmask of kChg* flags.
 	u32 feed_ch4(const ipc4::Telegram &t, u32 ms);
 	// Feed one ch5 record; returns bitmask of kChg* flags.
-	u32 feed_ch5(const ch5::Record &r, u32 ms);
+	u32 feed_ch5(const ipc5::Record &r, u32 ms);
 	void set_ch5_skipped(u32 skipped) { st_.stats.ch5_skipped = skipped; }
 
 	const State &state() const { return st_; }

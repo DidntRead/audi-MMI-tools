@@ -23,8 +23,8 @@
 extern "C" {
 #endif
 
-#define IPC_CH4  "/dev/ipc/ch4"   /* IOC <-> MMI3GApplication: MOST telegrams, BAP (camera/ipc4.h) */
-#define IPC_CH5  "/dev/ipc/ch5"   /* vehicle-signal records (docs/vehicle-data.md §3) */
+#define IPC_CH4  "/dev/ipc/ch4"   /* IOC <-> MMI3GApplication: MOST telegrams, BAP (ipc4.h, ch4.h) */
+#define IPC_CH5  "/dev/ipc/ch5"   /* vehicle-signal records (ipc5.h, ch5.h, docs/vehicle-data.md §3) */
 #define IPC_CH8  "/dev/ipc/ch8"   /* knobs and buttons (ch8.h, buttons/README.md) */
 
 #define IPC_MAX_CH  16            /* channels 0..15 */

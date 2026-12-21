@@ -1,13 +1,15 @@
 // vehicle_test - live validation display for src/common/vehicle (and cargps).
-// Read only: subscribes to camera's ch4 reader, ipc ch5, ndr AllGps, and ch8
-// (main knob click = MARK in the log). Hides the screen while the rear camera
-// is active and restores it once camera::clear() is true.
+// Read only: subscribes to common/ipc ch4 & ch5 (through vehicle), ndr AllGps,
+// and ch8 (main knob click = MARK in the log). Hides the screen while the rear
+// camera is active and restores it once camera::clear() is true.
 //
 // usage: vehicle_test <sd_path> [seconds, default 3600]
 #include "types.h"
 
 #include "camera.h"
 #include "cargps.h"
+#include "ch4.h"
+#include "ch5.h"
 #include "quit.h"
 #include "sun.h"
 #include "ui.h"
@@ -63,6 +65,46 @@ std::string fmt_temp_d10(i16 d10)
 	return b;
 }
 
+const char *dist_unit(u8 u)
+{
+	if (u == 1)
+		return "km";
+	if (u == 2)
+		return "mi";
+	return "?";
+}
+
+const char *cons_unit(u8 u)
+{
+	switch (u) {
+	case 1: return "l/100";
+	case 2: return "km/l";
+	case 3: return "mpgUK";
+	case 4: return "mpgUS";
+	default: return "?";
+	}
+}
+
+const char *stat_unit(u8 u)
+{
+	switch (u) {
+	case 0: return "l/100";
+	case 1: return "km/l";
+	case 2: return "mpgUK";
+	case 3: return "mpgUS";
+	default: return "?";
+	}
+}
+
+std::string fmt_cons(bool known, u16 val, u8 u)
+{
+	if (!known)
+		return "-";
+	char b[32];
+	std::snprintf(b, sizeof(b), "%u.%u%s", (unsigned)(val / 10), (unsigned)(val % 10), cons_unit(u));
+	return b;
+}
+
 std::string fmt_tags(const vehicle::Stats &st)
 {
 	std::string s;
@@ -70,7 +112,7 @@ std::string fmt_tags(const vehicle::Stats &st)
 		if ((st.ch5_tags_low & (1u << tag)) != 0) {
 			if (!s.empty())
 				s += ' ';
-			s += vehicle::ch5::tag_name(tag);
+			s += ipc5::tag_name(tag);
 		}
 	}
 	if (st.ch5_tag_timedate) {
@@ -86,9 +128,26 @@ std::string fmt_tags(const vehicle::Stats &st)
 	return s.empty() ? "none" : s;
 }
 
+std::string fmt_bc_fids(u64 mask)
+{
+	if (mask == 0)
+		return "none";
+	std::string s;
+	char b[8];
+	for (u8 fid = 0; fid < 64; fid++) {
+		if ((mask & ((u64)1 << fid)) != 0) {
+			if (!s.empty())
+				s += ' ';
+			std::snprintf(b, sizeof(b), "%02X", (unsigned)fid);
+			s += b;
+		}
+	}
+	return s;
+}
+
 std::string fmt_summary(const vehicle::State &v, const cargps::Latest &g, bool has_gps)
 {
-	char b[320];
+	char b[420];
 	std::string ut = v.unit_temp.known
 		? (std::to_string(v.unit_temp.temp_c) + "C(0x" + ipc4::hex(&v.unit_temp.raw, 1) + ")")
 		: "-";
@@ -100,19 +159,30 @@ std::string fmt_summary(const vehicle::State &v, const cargps::Latest &g, bool h
 		? (std::to_string(g.fix.speed_ckmh / 100) + "." +
 		   (g.fix.speed_ckmh % 100 < 10 ? "0" : "") + std::to_string(g.fix.speed_ckmh % 100))
 		: "-";
+	std::string tank = v.fuel.tank_pct_known ? (std::to_string(v.fuel.tank_pct) + "%") : "-";
+	std::string rng = v.fuel.range_known
+		? (std::to_string(v.fuel.range) + dist_unit(v.fuel.range_unit))
+		: "-";
+	std::string odo = v.fuel.odometer_known
+		? (std::to_string(v.fuel.odometer) + dist_unit(v.fuel.odometer_unit))
+		: "-";
 	std::snprintf(b, sizeof(b),
-	              "utemp=%s night=%s mov=%s rev=%s 0C10=%u.%02u ch1=%s gps=%s ch4=%u ch5=%u tags=0x%08x",
+	              "utemp=%s night=%s mov=%s rev=%s 0C10=%u.%02u ch1=%s gps=%s "
+	              "tank=%s rng=%s odo=%s 0F=0x%llx ch4=%u ch5=%u tags=0x%08x",
 	              ut.c_str(), night.c_str(),
-	              v.driving.known ? (v.is_moving() ? "yes" : "no") : (v.wheels.riz_known ? (v.wheels.moving ? "w:yes" : "w:no") : "-"),
+	              v.driving.known ? (v.is_moving() ? "yes" : "no")
+	                              : (v.wheels.riz_known ? (v.wheels.moving ? "w:yes" : "w:no") : "-"),
 	              v.gear.known ? (v.gear.reverse ? "REV" : "fwd") : "-",
 	              (unsigned)(v.driving.speed_ckmh / 100), (unsigned)(v.driving.speed_ckmh % 100),
 	              ch1_t.c_str(), gps_spd.c_str(),
+	              tank.c_str(), rng.c_str(), odo.c_str(),
+	              (unsigned long long)v.fuel.bc_fids_seen,
 	              v.stats.ch4_telegrams, v.stats.ch5_records, v.stats.ch5_tags_low);
 	return b;
 }
 
 std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Latest &g,
-                                     bool has_gps, const camera::Ch4Stats &c4)
+                                     bool has_gps, const ipc4::Stats &c4, const ipc5::Stats &c5)
 {
 	std::vector<std::string> lines;
 	char b[160];
@@ -190,40 +260,65 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	const char *g_c10 = !v.gear.c10_known ? "-" : (v.gear.c10_reverse ? "rev" : "fwd");
 	const char *g_c0e = !v.gear.c0e_known ? "-" : (v.gear.c0e_reverse ? "rev" : "fwd");
 	const char *g_rev = !v.gear.rev_known ? "-" : (v.gear.rev_reverse ? "rev" : "fwd");
-	std::snprintf(b, sizeof(b), "Gear / Reverse:       %s | 0C10=%s 0C0E=%s ch5REV=%s",
-	              g_all, g_c10, g_c0e, g_rev);
+	std::snprintf(b, sizeof(b), "Gear / Reverse:       %s | 0C0E=%s 0C10=%s ch5REV=%s",
+	              g_all, g_c0e, g_c10, g_rev);
 	lines.emplace_back(b);
 
-	// 8. Gear raw (ch5 RevGear & GearPosition)
-	std::string rg = v.gear.rev_gear_known ? ("0x" + ipc4::hex(&v.gear.rev_gear_raw, 1)) : "-";
-	std::string gp = v.gear.gear_pos_known ? ("0x" + ipc4::hex(&v.gear.gear_pos_raw, 1)) : "-";
-	std::snprintf(b, sizeof(b), "Gear raw (ch5):       RevGear(0x0C)=%s | GearPos(0x0E b9)=%s",
-	              rg.c_str(), gp.c_str());
+	// 8. Fuel / Tank (BAP 0F.27 & DA01.0C11)
+	std::string pct = v.fuel.tank_pct_known ? (std::to_string(v.fuel.tank_pct) + "%") : "-";
+	char ti[48] = "-";
+	if (v.fuel.tank_info_known)
+		std::snprintf(ti, sizeof(ti), "warn=%s(%u) st=%s(%u)",
+		              v.fuel.low_fuel_warn ? "LOW" : "ok", (unsigned)v.fuel.tank_warn_raw,
+		              v.fuel.tank_fault ? "FLT" : "ok", (unsigned)v.fuel.tank_status_raw);
+	std::snprintf(b, sizeof(b), "Fuel / Tank:          0F.27=%s | 0C11 %s", pct.c_str(), ti);
 	lines.emplace_back(b);
 
-	// 9. Unit temps (ch5 0x0F) & OutsideTemp (0x08)
+	// 9. Range & Odometer (BAP 0F.16 / 0F.17 / 0F.24)
+	std::string rng = v.fuel.range_known
+		? (std::to_string(v.fuel.range) + " " + dist_unit(v.fuel.range_unit))
+		: "-";
+	std::string odo = v.fuel.odometer_known
+		? (std::to_string(v.fuel.odometer) + " " + dist_unit(v.fuel.odometer_unit))
+		: "-";
+	std::string rfl = v.fuel.refuel_time_known ? std::to_string(v.fuel.refuel_time) : "-";
+	std::snprintf(b, sizeof(b), "Range / Odo (0F):     rng=%s | odo=%s | refuel=%s",
+	              rng.c_str(), odo.c_str(), rfl.c_str());
+	lines.emplace_back(b);
+
+	// 10. Consumption (BAP 0F.15 / 0F.18 / 0F.1C / 0F.20)
+	std::string c_inst = fmt_cons(v.fuel.inst_cons_known, v.fuel.inst_cons, v.fuel.inst_cons_unit);
+	std::string c_st = fmt_cons(v.fuel.st_avg_known, v.fuel.st_avg_cons, v.fuel.st_avg_unit);
+	std::string c_lt = fmt_cons(v.fuel.lt_avg_known, v.fuel.lt_avg_cons, v.fuel.lt_avg_unit);
+	std::string c_cy = fmt_cons(v.fuel.cy_avg_known, v.fuel.cy_avg_cons, v.fuel.cy_avg_unit);
+	std::snprintf(b, sizeof(b), "Cons (0F):            inst=%s | ST=%s | LT=%s | CY=%s",
+	              c_inst.c_str(), c_st.c_str(), c_lt.c_str(), c_cy.c_str());
+	lines.emplace_back(b);
+
+	// 11. BC Stats & seen FIDs (BAP 0F.2A / 0F.2B)
+	char s2a[32] = "-";
+	if (v.fuel.stat_cur_known)
+		std::snprintf(s2a, sizeof(s2a), "%u(%s)", (unsigned)v.fuel.stat_cur_cons,
+		              stat_unit(v.fuel.stat_cur_unit));
+	char s2b[40] = "-";
+	if (v.fuel.stat_avg_known)
+		std::snprintf(s2b, sizeof(s2b), "t%u/#%u=%u(%s)", (unsigned)v.fuel.stat_trip,
+		              (unsigned)v.fuel.stat_val_cnt, (unsigned)v.fuel.stat_avg_cons,
+		              stat_unit(v.fuel.stat_avg_unit));
+	std::string fids = fmt_bc_fids(v.fuel.bc_fids_seen);
+	if (fids.size() > 26)
+		fids.resize(26);
+	std::snprintf(b, sizeof(b), "BC Stat (0F):         2A=%s | 2B=%s | fids:%s", s2a, s2b, fids.c_str());
+	lines.emplace_back(b);
+
+	// 12. Internal temps (ch5 0x0F)
 	std::string t_ch1 = v.env.ch1_known ? fmt_temp_d10(v.env.ch1_d10) : "-";
 	std::string t_ch0 = v.env.ch0_known ? fmt_temp_d10(v.env.ch0_d10) : "-";
-	std::string t_o8 = v.env.outside8_known ? ("0x" + ipc4::hex(&v.env.outside8_raw, 1)) : "-";
-	std::snprintf(b, sizeof(b), "Temps (ch5 0x0F):     ch1=%s | ch0=%s (sub=0x%02x) | 0x08=%s",
-	              t_ch1.c_str(), t_ch0.c_str(), (unsigned)v.env.temp_subtag, t_o8.c_str());
+	std::snprintf(b, sizeof(b), "Temps (ch5 0x0F):     ch1=%s | ch0=%s (sub=0x%02x)",
+	              t_ch1.c_str(), t_ch0.c_str(), (unsigned)v.env.temp_subtag);
 	lines.emplace_back(b);
 
-	// 10. Rain / Wiper
-	std::string rn = v.env.rain_known ? ("0x" + ipc4::hex(&v.env.rain_raw, 1)) : "-";
-	std::string wp = v.env.wiper_known ? ("0x" + ipc4::hex(&v.env.wiper_raw, 1)) : "-";
-	std::snprintf(b, sizeof(b), "Rain / Wiper (ch5):   Rain(0x09)=%s | Wiper(0x0A)=%s",
-	              rn.c_str(), wp.c_str());
-	lines.emplace_back(b);
-
-	// 11. Brake
-	std::string brk = v.brake.esp_known ? ipc4::hex(v.brake.esp_raw, 2) : "-";
-	std::string trc = v.brake.traction_known ? ("0x" + ipc4::hex(&v.brake.traction_raw, 1)) : "-";
-	std::snprintf(b, sizeof(b), "Brake (ch5):          ESP(0x06)=%s | Traction(0x07)=%s",
-	              brk.c_str(), trc.c_str());
-	lines.emplace_back(b);
-
-	// 12. Steering
+	// 13. Steering
 	std::string sa = v.steering.angle_known ? ipc4::hex(v.steering.angle_raw, 3) : "-";
 	char st_traj[48] = "-";
 	if (v.steering.traj_known)
@@ -233,7 +328,7 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	std::snprintf(b, sizeof(b), "Steering:             STR(0x04)=%s | BAP 0A.1F %s", sa.c_str(), st_traj);
 	lines.emplace_back(b);
 
-	// 13. Engine / Clamp
+	// 14. Engine / Clamp
 	char eng[48] = "-";
 	if (v.engine.c0e_known)
 		std::snprintf(eng, sizeof(eng), "run=%s blower=%u",
@@ -246,7 +341,7 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	std::snprintf(b, sizeof(b), "Engine / Clamp:       0C0E %s | 0C0A %s", eng, clm);
 	lines.emplace_back(b);
 
-	// 14. Car clock
+	// 15. Car clock
 	if (v.clock.known)
 		std::snprintf(b, sizeof(b), "Car clock (BAP 11.11): %02u:%02u:%02u",
 		              (unsigned)v.clock.hour, (unsigned)v.clock.minute, (unsigned)v.clock.second);
@@ -254,7 +349,7 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 		std::snprintf(b, sizeof(b), "Car clock (BAP 11.11): -");
 	lines.emplace_back(b);
 
-	// 15. GPS (cargps)
+	// 16. GPS (cargps)
 	if (has_gps && g.fix.valid()) {
 		std::snprintf(b, sizeof(b), "GPS (ndr AllGps):     %uD %u sats | %u.%02u km/h | hdg %u.%u | HDOP %u.%u",
 		              (unsigned)g.fix.fix, (unsigned)g.fix.sats_used,
@@ -269,24 +364,44 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	}
 	lines.emplace_back(b);
 
-	// 16. IMU
+	// 17. IMU
 	std::snprintf(b, sizeof(b), "IMU (ch5):            gyro=%u upd | accel=%u upd",
 	              v.imu.gyro_updates, v.imu.accel_updates);
 	lines.emplace_back(b);
 
-	// 17. Links
-	std::snprintf(b, sizeof(b), "Links: ch4=%s (%u tg, %u gaps) | ch5=%s (%u rec, %u skip)",
-	              c4.state, v.stats.ch4_telegrams, c4.gaps,
-	              vehicle::ch5_state(), v.stats.ch5_records, v.stats.ch5_skipped);
+	// 18. Unemitted ch5 tags (compact, shows only what ever appears)
+	std::string extra;
+	if (v.brake.esp_known)
+		extra += "ESP=" + ipc4::hex(v.brake.esp_raw, 2) + " ";
+	if (v.brake.traction_known)
+		extra += "Trc=0x" + ipc4::hex(&v.brake.traction_raw, 1) + " ";
+	if (v.env.outside8_known)
+		extra += "Out8=0x" + ipc4::hex(&v.env.outside8_raw, 1) + " ";
+	if (v.env.rain_known)
+		extra += "Rain=0x" + ipc4::hex(&v.env.rain_raw, 1) + " ";
+	if (v.env.wiper_known)
+		extra += "Wip=0x" + ipc4::hex(&v.env.wiper_raw, 1) + " ";
+	if (v.gear.rev_gear_known)
+		extra += "RG=0x" + ipc4::hex(&v.gear.rev_gear_raw, 1) + " ";
+	if (v.gear.gear_pos_known)
+		extra += "GP=0x" + ipc4::hex(&v.gear.gear_pos_raw, 1) + " ";
+	std::snprintf(b, sizeof(b), "Other ch5:            %s", extra.empty() ? "none" : extra.c_str());
 	lines.emplace_back(b);
 
-	// 18. ch5 tags seen
+	// 19. Links
+	std::snprintf(b, sizeof(b), "Links: ch4=%s (%u tg, %u gaps) | ch5=%s (%u rec, %u skip)",
+	              c4.state, v.stats.ch4_telegrams, c4.gaps,
+	              c5.state, v.stats.ch5_records, c5.skipped);
+	lines.emplace_back(b);
+
+	// 20. ch5 tags seen
 	std::string tags = fmt_tags(v.stats);
 	if (tags.size() > 74)
 		tags.resize(74);
 	std::snprintf(b, sizeof(b), "ch5 tags: %s", tags.c_str());
 	lines.emplace_back(b);
 
+	// 21-22. Footer (total 22 lines <= 24 max on 800x480)
 	lines.emplace_back("");
 	lines.emplace_back("Read-only. Press main knob = MARK in log. Pull SD card to stop.");
 	return lines;
@@ -345,13 +460,23 @@ int main(int argc, char *argv[])
 	bool last_a3 = false;
 	bool last_a15 = false;
 	bool drive_logged = false;
+	u64 last_bc_fids = 0;
+	bool last_tank_info = false;
+	u8 last_tank_warn = 0, last_tank_st = 0;
+	bool last_tank_pct_known = false;
+	u8 last_tank_pct = 0;
+	bool last_range_known = false;
+	u16 last_range = 0;
+	bool last_odo_known = false;
+	u32 last_odo = 0;
 
 	while (!quit::stopping()) {
 		unsigned now = log_ms();
 		vehicle::State v = vehicle::snapshot();
 		cargps::Latest g;
 		bool has_gps = cargps::latest(g);
-		camera::Ch4Stats c4 = camera::ch4_stats();
+		ipc4::Stats c4 = ipc4::stats();
+		ipc5::Stats c5 = ipc5::stats();
 
 		// Log notable state transitions (never per-packet)
 		u32 chg = g_pending_chg.exchange(0);
@@ -365,10 +490,10 @@ int main(int argc, char *argv[])
 			        (unsigned)v.night.illum_pct, (unsigned)v.night.illum2_pct);
 		}
 		if ((chg & vehicle::kChgGear) != 0) {
-			log_msg("gear: %s (0C10=%s 0C0E=%s REV=%s RevGear=0x%02x GearPos=0x%02x)",
+			log_msg("gear: %s (0C0E=%s 0C10=%s REV=%s RevGear=0x%02x GearPos=0x%02x)",
 			        !v.gear.known ? "-" : (v.gear.reverse ? "REVERSE" : "FWD"),
-			        !v.gear.c10_known ? "-" : (v.gear.c10_reverse ? "rev" : "fwd"),
 			        !v.gear.c0e_known ? "-" : (v.gear.c0e_reverse ? "rev" : "fwd"),
+			        !v.gear.c10_known ? "-" : (v.gear.c10_reverse ? "rev" : "fwd"),
 			        !v.gear.rev_known ? "-" : (v.gear.rev_reverse ? "rev" : "fwd"),
 			        (unsigned)v.gear.rev_gear_raw, (unsigned)v.gear.gear_pos_raw);
 		}
@@ -384,6 +509,42 @@ int main(int argc, char *argv[])
 				        (unsigned)(v.driving.speed_ckmh / 100), (unsigned)(v.driving.speed_ckmh % 100),
 				        mov ? "yes" : "no", v.driving.above_3kmh ? "yes" : "no",
 				        v.driving.above_15kmh ? "yes" : "no");
+			}
+		}
+		if ((chg & vehicle::kChgFuel) != 0) {
+			if (v.fuel.bc_fids_seen != last_bc_fids) {
+				last_bc_fids = v.fuel.bc_fids_seen;
+				log_msg("bc0f: fids seen (0x%llx): %s",
+				        (unsigned long long)v.fuel.bc_fids_seen,
+				        fmt_bc_fids(v.fuel.bc_fids_seen).c_str());
+			}
+			bool notable = (v.fuel.tank_info_known &&
+			                (!last_tank_info || v.fuel.tank_warn_raw != last_tank_warn ||
+			                 v.fuel.tank_status_raw != last_tank_st)) ||
+			               (v.fuel.tank_pct_known &&
+			                (!last_tank_pct_known || v.fuel.tank_pct != last_tank_pct)) ||
+			               (v.fuel.range_known &&
+			                (!last_range_known || v.fuel.range != last_range)) ||
+			               (v.fuel.odometer_known &&
+			                (!last_odo_known || v.fuel.odometer != last_odo));
+			if (notable) {
+				last_tank_info = v.fuel.tank_info_known;
+				last_tank_warn = v.fuel.tank_warn_raw;
+				last_tank_st = v.fuel.tank_status_raw;
+				last_tank_pct_known = v.fuel.tank_pct_known;
+				last_tank_pct = v.fuel.tank_pct;
+				last_range_known = v.fuel.range_known;
+				last_range = v.fuel.range;
+				last_odo_known = v.fuel.odometer_known;
+				last_odo = v.fuel.odometer;
+				log_msg("fuel: tank=%s 0C11=%u/%u rng=%s odo=%s inst=%s st=%s lt=%s",
+				        v.fuel.tank_pct_known ? (std::to_string(v.fuel.tank_pct) + "%").c_str() : "-",
+				        (unsigned)v.fuel.tank_warn_raw, (unsigned)v.fuel.tank_status_raw,
+				        v.fuel.range_known ? (std::to_string(v.fuel.range) + dist_unit(v.fuel.range_unit)).c_str() : "-",
+				        v.fuel.odometer_known ? (std::to_string(v.fuel.odometer) + dist_unit(v.fuel.odometer_unit)).c_str() : "-",
+				        fmt_cons(v.fuel.inst_cons_known, v.fuel.inst_cons, v.fuel.inst_cons_unit).c_str(),
+				        fmt_cons(v.fuel.st_avg_known, v.fuel.st_avg_cons, v.fuel.st_avg_unit).c_str(),
+				        fmt_cons(v.fuel.lt_avg_known, v.fuel.lt_avg_cons, v.fuel.lt_avg_unit).c_str());
 			}
 		}
 		if ((chg & vehicle::kChgNewTag) != 0) {
@@ -418,7 +579,7 @@ int main(int argc, char *argv[])
 			char title[80];
 			std::snprintf(title, sizeof(title), "vehicle_test  %02u:%02u  [MARK %u]",
 			              sec / 60, sec % 60, seen_marks);
-			if (ui::show_list(title, build_lines(v, g, has_gps, c4)) >= 0)
+			if (ui::show_list(title, build_lines(v, g, has_gps, c4, c5)) >= 0)
 				screen_shown = true;
 		}
 

@@ -1,8 +1,8 @@
-// test_vehicle.cpp - host unit tests for src/common/vehicle (ch5.h, signals.h).
+// test_vehicle.cpp - host unit tests for src/common/ipc (ipc5.h) and src/common/vehicle (signals.h).
 #include "types.h"
-#include "ch5.h"
 #include "check.h"
 #include "ipc4.h"
+#include "ipc5.h"
 #include "signals.h"
 
 #include <cstring>
@@ -39,8 +39,8 @@ std::vector<u8> make_ch5_bytes(u8 tag, u8 subtag, const std::vector<u8> &payload
 
 void test_ch5_splitter()
 {
-	vehicle::ch5::Splitter sp;
-	std::vector<vehicle::ch5::Record> out;
+	ipc5::Splitter sp;
+	std::vector<ipc5::Record> out;
 
 	// Real RIZ + REV + TEMPERATURE records from docs/vehicle-data.md §3.3
 	std::vector<u8> r1 = make_ch5_bytes(0x02, 0x01, {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 100);
@@ -78,9 +78,9 @@ void test_ch5_splitter()
 	CHECK_EQ(out[2].ts, 300);
 	CHECK_EQ(out[2].payload.size(), 16);
 
-	CHECK_STR(vehicle::ch5::tag_name(0x02), "RIZ");
-	CHECK_STR(vehicle::ch5::tag_name(0x0f), "TEMPERATURE");
-	CHECK_STR(vehicle::ch5::tag_name(0x99), "?");
+	CHECK_STR(ipc5::tag_name(0x02), "RIZ");
+	CHECK_STR(ipc5::tag_name(0x0f), "TEMPERATURE");
+	CHECK_STR(ipc5::tag_name(0x99), "?");
 }
 
 void test_ch4_signals()
@@ -189,6 +189,99 @@ void test_ch4_signals()
 	CHECK_EQ(tr.state().steering.traj_side, 0x10);
 	CHECK_EQ(tr.state().steering.traj_r1, 0x0212);
 	CHECK_EQ(tr.state().steering.traj_r2, 0x0434);
+
+	// TankInfo: DA01.0C11 (normal then low-fuel warning)
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C11, 0x0C, {0x01, 0x01}), 5200);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.tank_info_known);
+	CHECK(!tr.state().fuel.low_fuel_warn);
+	CHECK(!tr.state().fuel.tank_fault);
+
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C11, 0x0C, {0x02, 0x01}), 5300);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.low_fuel_warn);
+	CHECK(!tr.state().fuel.tank_fault);
+
+	// BAP 0F.27 BCTanklevel: 64% valid, 0x65 (101) ignored
+	c = tr.feed_ch4(make_bap(0x0F, 0x27, {64}), 5400);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.tank_pct_known);
+	CHECK_EQ(tr.state().fuel.tank_pct, 64);
+	CHECK((tr.state().fuel.bc_fids_seen & ((u64)1 << 0x27)) != 0);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x27, {0x65}), 5450);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.tank_pct, 64);
+
+	// BAP 0F.16 BCCurrentRange: 520 km (0x0208 LE, unit 1), invalid 0x4000 ignored
+	c = tr.feed_ch4(make_bap(0x0F, 0x16, {0x08, 0x02, 0x01}), 5500);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.range_known);
+	CHECK_EQ(tr.state().fuel.range, 520);
+	CHECK_EQ(tr.state().fuel.range_unit, 1);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x16, {0x00, 0x40, 0x01}), 5550);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.range, 520);
+
+	// BAP 0F.17 BCCurrentDistance (odometer): 123456 km (0x0001E240 LE, unit 1), > 0x400000 ignored
+	c = tr.feed_ch4(make_bap(0x0F, 0x17, {0x40, 0xe2, 0x01, 0x00, 0x01}), 5600);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.odometer_known);
+	CHECK_EQ(tr.state().fuel.odometer, 123456);
+	CHECK_EQ(tr.state().fuel.odometer_unit, 1);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x17, {0x01, 0x00, 0x40, 0x00, 0x01}), 5650);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.odometer, 123456);
+
+	// BAP 0F.15 / 0F.18 / 0F.1C / 0F.20 consumption (0.1 units) + 0F.24 refuel time
+	c = tr.feed_ch4(make_bap(0x0F, 0x15, {78, 0x00, 0x01}), 5700); // 7.8 l/100km
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.inst_cons_known);
+	CHECK_EQ(tr.state().fuel.inst_cons, 78);
+	CHECK_EQ(tr.state().fuel.inst_cons_unit, 1);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x18, {65, 0x00, 0x01}), 5710); // 6.5 ST
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK_EQ(tr.state().fuel.st_avg_cons, 65);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x1C, {71, 0x00, 0x01}), 5720); // 7.1 LT
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK_EQ(tr.state().fuel.lt_avg_cons, 71);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x20, {82, 0x00, 0x02}), 5730); // 8.2 km/l CY
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK_EQ(tr.state().fuel.cy_avg_cons, 82);
+	CHECK_EQ(tr.state().fuel.cy_avg_unit, 2);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x24, {0x2c, 0x01}), 5740); // 300
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.refuel_time_known);
+	CHECK_EQ(tr.state().fuel.refuel_time, 300);
+
+	// BAP 0F.2A & 0F.2B (captured car frames; 0xFFFF invalid sentinel ignored)
+	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x01, 0x3d, 0x23}), 5800);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.stat_cur_known);
+	CHECK_EQ(tr.state().fuel.stat_cur_unit, 1);
+	CHECK_EQ(tr.state().fuel.stat_cur_cons, 0x233d);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x01, 0xff, 0xff}), 5810);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.stat_cur_cons, 0x233d);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x03, 0x01, 0x50, 0x00}), 5820);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK(tr.state().fuel.stat_avg_known);
+	CHECK_EQ(tr.state().fuel.stat_trip, 0x94);
+	CHECK_EQ(tr.state().fuel.stat_val_cnt, 0x03);
+	CHECK_EQ(tr.state().fuel.stat_avg_unit, 1);
+	CHECK_EQ(tr.state().fuel.stat_avg_cons, 0x0050);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x04, 0x01, 0xf5, 0xff}), 5830);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.stat_avg_cons, 0x0050);
 }
 
 void test_ch5_signals()
@@ -196,8 +289,8 @@ void test_ch5_signals()
 	vehicle::Tracker tr;
 
 	// RIZ: stationary then moving
-	vehicle::ch5::Record riz;
-	riz.tag = vehicle::ch5::kTagRiz;
+	ipc5::Record riz;
+	riz.tag = ipc5::kTagRiz;
 	riz.subtag = 0x01;
 	riz.payload = {0x04, 0x00, 0, 0, 0, 0, 0, 0};
 	u32 c = tr.feed_ch5(riz, 100);
@@ -220,8 +313,8 @@ void test_ch5_signals()
 	CHECK(tr.state().is_moving());
 
 	// REV: forwards then backwards; ch5 REV must not clobber ch4 0C0E reverse
-	vehicle::ch5::Record rev;
-	rev.tag = vehicle::ch5::kTagRev;
+	ipc5::Record rev;
+	rev.tag = ipc5::kTagRev;
 	rev.subtag = 0x01;
 	rev.payload = {0x01, 0, 0, 0};
 	c = tr.feed_ch5(rev, 400);
@@ -245,8 +338,8 @@ void test_ch5_signals()
 	CHECK(!tr.state().gear.reverse);
 
 	// TEMPERATURE: ch0 = 490 (49.0 C), ch1 = 120 (12.0 C)
-	vehicle::ch5::Record tmp;
-	tmp.tag = vehicle::ch5::kTagTemperature;
+	ipc5::Record tmp;
+	tmp.tag = ipc5::kTagTemperature;
 	tmp.subtag = 0x03;
 	tmp.payload = {0xea, 0x01, 0x78, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 	c = tr.feed_ch5(tmp, 600);
@@ -264,8 +357,8 @@ void test_ch5_signals()
 	CHECK_EQ(tr.state().env.ch1_d10, -55);
 
 	// GearPosition (10 bytes, byte 9 = gear)
-	vehicle::ch5::Record gp;
-	gp.tag = vehicle::ch5::kTagGearPosition;
+	ipc5::Record gp;
+	gp.tag = ipc5::kTagGearPosition;
 	gp.payload = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05};
 	c = tr.feed_ch5(gp, 800);
 	CHECK((c & vehicle::kChgGear) != 0);
@@ -273,22 +366,22 @@ void test_ch5_signals()
 	CHECK_EQ(tr.state().gear.gear_pos_raw, 0x05);
 
 	// BrakeLightESP + STR_ANGLE + GYRO + 3DAcceleration
-	vehicle::ch5::Record brk;
-	brk.tag = vehicle::ch5::kTagBrakeLightEsp;
+	ipc5::Record brk;
+	brk.tag = ipc5::kTagBrakeLightEsp;
 	brk.payload = {0x01, 0x02};
 	c = tr.feed_ch5(brk, 900);
 	CHECK((c & vehicle::kChgBrake) != 0);
 	CHECK_EQ(tr.state().brake.esp_raw[0], 0x01);
 
-	vehicle::ch5::Record str;
-	str.tag = vehicle::ch5::kTagStrAngle;
+	ipc5::Record str;
+	str.tag = ipc5::kTagStrAngle;
 	str.payload = {0x11, 0x22, 0x33};
 	c = tr.feed_ch5(str, 950);
 	CHECK((c & vehicle::kChgSteering) != 0);
 	CHECK(tr.state().steering.angle_known);
 
-	vehicle::ch5::Record gyro;
-	gyro.tag = vehicle::ch5::kTagGyro;
+	ipc5::Record gyro;
+	gyro.tag = ipc5::kTagGyro;
 	gyro.payload = {1, 2, 3, 4, 5, 6};
 	c = tr.feed_ch5(gyro, 1000);
 	CHECK((c & vehicle::kChgImu) != 0);

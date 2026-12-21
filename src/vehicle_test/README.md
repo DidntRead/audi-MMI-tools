@@ -13,9 +13,13 @@ MMI screen and logs transitions and main-knob press marks to `var/vehicle_test.l
   `DD01.0405` distance counter, and GPS speed).
 - **Gear / reverse** (combined reverse flag + per-source `0C10`, `0C0E`, ch5 `REV`,
   `RevGear`, `GearPosition` raw).
-- **Environment & body** (ch5 `TEMPERATURE` ch1/ch0 internal °C, `OutsideTemp`,
-  `RainSens`, `Wiper`, `BrakeLightESP`, `TractionBrake`, `STR_ANGLE`, reverse
-  steering trajectory `BAP 0A.1F`, engine/blower/clamp, car clock `BAP 11.11`, IMU).
+- **Fuel, range, consumption, and odometer** (`DA01.0C11` tank warning/status,
+  `BAP 0F.27` tank level %, `0F.16` range, `0F.17` odometer, `0F.15`/`18`/`1C`/`20`
+  consumption, `0F.24` time to refuel, `0F.2A`/`2B` statistic consumption, and all
+  observed `0F.*` FIDs).
+- **Environment & body** (ch5 `TEMPERATURE` ch1/ch0 internal °C, reverse steering
+  trajectory `BAP 0A.1F`, engine/blower/clamp, car clock `BAP 11.11`, IMU, plus a
+  compact row for any unemitted ch5 tags).
 - **Channel health** (ch4/ch5 state, counts, gaps/skipped, ch5 tags seen).
 
 ## Controls and safety

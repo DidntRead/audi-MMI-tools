@@ -1,21 +1,20 @@
-// ch5.h - /dev/ipc/ch5, the IOC's vehicle-signal stream to ndr
+// ipc5.h - /dev/ipc/ch5, the IOC's vehicle-signal stream to ndr
 // (docs/vehicle-data.md §3). Pure: no car APIs, tested on the host
-// (tests/test_vehicle.cpp).
+// (tests/test_vehicle.cpp). Live reader hub: ch5.h.
 //
 // Record layout (ndr CProcessCh5::interpretBuffer @ 0x08063208, P1001 rev 51):
 //
 //   tag u8 | subtag u8 | len u16 LE | payload[len] | ts u16 LE
 //
 // ts is the IOC's millisecond clock (wraps at 65536).
-#ifndef VEHICLE_CH5_H
-#define VEHICLE_CH5_H
+#ifndef COMMON_IPC_IPC5_H
+#define COMMON_IPC_IPC5_H
 
 #include "types.h"
 
 #include <vector>
 
-namespace vehicle {
-namespace ch5 {
+namespace ipc5 {
 
 constexpr u8 kTagGyro          = 0x01;
 constexpr u8 kTagRiz           = 0x02;
@@ -66,7 +65,6 @@ private:
 	u32 skipped_ = 0;
 };
 
-} // namespace ch5
-} // namespace vehicle
+} // namespace ipc5
 
 #endif

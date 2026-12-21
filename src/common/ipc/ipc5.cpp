@@ -1,8 +1,7 @@
-// ch5.cpp - see ch5.h.
-#include "ch5.h"
+// ipc5.cpp - see ipc5.h.
+#include "ipc5.h"
 
-namespace vehicle {
-namespace ch5 {
+namespace ipc5 {
 
 const char *tag_name(u8 tag)
 {
@@ -60,7 +59,7 @@ void Splitter::feed(const u8 *p, usize n, std::vector<Record> &out)
 		r.payload.assign(buf_.begin() + (isize)(at + 4),
 		                 buf_.begin() + (isize)(at + 4 + len));
 		r.ts = (u16)((u16)buf_[at + 4 + len] | ((u16)buf_[at + 5 + len] << 8));
-		out.push_back(r);
+		out.push_back(std::move(r));
 		records_++;
 		at += need;
 	}
@@ -68,5 +67,4 @@ void Splitter::feed(const u8 *p, usize n, std::vector<Record> &out)
 		buf_.erase(buf_.begin(), buf_.begin() + (isize)at);
 }
 
-} // namespace ch5
-} // namespace vehicle
+} // namespace ipc5

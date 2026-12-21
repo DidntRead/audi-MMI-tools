@@ -4,7 +4,8 @@ common   = $(foreach f,$(1),src/common/$(f).c src/common/$(f).h)
 commonxx = $(foreach f,$(1),src/common/$(f).cpp src/common/$(f).h)
 dir_src  = $(wildcard src/$(1)/*.c src/$(1)/*.cpp src/$(1)/*.h)
 
-BASE     := $(call common,log lmgr lmstate) $(call dir_src,common/quit) $(call dir_src,common/ipc)
+IPC      := $(call dir_src,common/ipc)
+BASE     := $(call common,log lmgr lmstate) $(call dir_src,common/quit) $(IPC)
 TEXT     := $(call common,text) build/gen/font_big.h build/gen/font_small.h
 SCREEN   := $(call common,screen vfbcopy) $(TEXT)
 GL       := $(call common,gfx hud)
@@ -14,15 +15,15 @@ IOM      := $(call common,iom)
 HBDSI    := $(call common,hbdsi hbdsi_wire)
 UI       := $(call commonxx,ui)
 SBCPARSE := $(call commonxx,sbc)
-CAMERA   := $(call dir_src,common/camera)
+CAMERA   := $(call dir_src,common/camera) $(IPC)
 VIDEO    := $(call dir_src,common/video) $(CAMERA) $(IOM)
-BUTTONS  := $(call dir_src,common/buttons) src/common/mono_cond.h
+BUTTONS  := $(call dir_src,common/buttons) $(IPC) src/common/mono_cond.h
 # the 800-wide video path's hardware access (needs PROC)
 V800     := $(call dir_src,common/v800)
 # the car's GPS from ndr (needs CPUMON)
 CARGPS   := $(call dir_src,common/cargps) src/common/mono_cond.h
-# decoded vehicle signals from ch4 + ch5 (uses camera's ch4 reader)
-VEHICLE  := $(call dir_src,common/vehicle) $(CAMERA)
+# decoded vehicle signals from ch4 + ch5 (through common/ipc)
+VEHICLE  := $(call dir_src,common/vehicle) $(IPC)
 
 build/gen/font_big.h:   FONT := Uni2-TerminusBold32x16
 build/gen/font_mid.h:   FONT := Uni2-TerminusBold24x12
@@ -48,12 +49,12 @@ build/test_text:       tests/test_text.c $(call common,text)
 build/test_vfbcopy:    tests/test_vfbcopy.c $(call common,vfbcopy)
 build/test_lmstate:    tests/test_lmstate.c $(call common,lmstate)
 build/test_hbdsi:      tests/test_hbdsi.c $(call common,hbdsi_wire)
-build/test_quit:       tests/test_quit.cpp $(call common,log) $(call dir_src,common/quit) $(call dir_src,common/ipc)
+build/test_quit:       tests/test_quit.cpp $(call common,log) $(call dir_src,common/quit) $(IPC)
 TESTLIBS_test_quit := -lpthread
-build/test_buttons:    tests/test_buttons.cpp $(BUTTONS) $(call common,log) $(call dir_src,common/ipc)
-build/test_camera:     tests/test_camera.cpp $(addprefix src/common/camera/,vcap.h bap.h state.h takeover.h ipc4.cpp ipc4.h)
+build/test_buttons:    tests/test_buttons.cpp $(BUTTONS) $(call common,log)
+build/test_camera:     tests/test_camera.cpp $(addprefix src/common/camera/,vcap.h bap.h state.h takeover.h) $(addprefix src/common/ipc/,ipc4.cpp ipc4.h)
 build/test_rate_limit: tests/test_rate_limit.cpp src/common/rate_limit.h
 build/test_cargps:     tests/test_cargps.cpp src/common/cargps/fix.h src/common/cargps/sun.h
-build/test_vehicle:    tests/test_vehicle.cpp $(addprefix src/common/vehicle/,ch5.cpp ch5.h signals.cpp signals.h) $(addprefix src/common/camera/,ipc4.cpp ipc4.h)
+build/test_vehicle:    tests/test_vehicle.cpp $(addprefix src/common/vehicle/,signals.cpp signals.h) $(addprefix src/common/ipc/,ipc4.cpp ipc4.h ipc5.cpp ipc5.h)
 build/test_sbc:        tests/test_sbc.cpp $(call commonxx,sbc) build/sbc-host/libsbc.a
 TESTFLAGS_test_sbc := -I$(SBC)

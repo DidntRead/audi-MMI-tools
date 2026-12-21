@@ -66,7 +66,7 @@ gradle, adb or gcc.
   VCAP 0 per dev-videoctrl's `/dev/slog` lines, or the camera's BAP session on ch4 ~1 s
   earlier), write nothing to VP1 and show nothing. Retake the screen 1 s after the camera goes
   off (docs/rear-camera.md §9.1). Never open a `/dev/ipc/chN` for reading yourself:
-  `ipc_subscribe` (src/common/ipc, one reader per channel), or `camera::subscribe_ch4` for telegrams.
+  `ipc_subscribe` (src/common/ipc, one reader per channel), `ipc4::subscribe` for ch4 telegrams, or `ipc5::subscribe` for ch5 records.
 - Hardware video: DM642 H.264 Baseline up to 720 wide (800 is refused; an 800-wide picture with
   its SPS cropped to 720 stays black; the DSP's decoder and BT.656 signal are 720 wide, §7.14),
   only through a CS-MP4

@@ -358,7 +358,7 @@ network of logical devices:
 
 Every telegram in the capture parses as one MOST-style message
 [confirmed: all 13 telegrams of `ipc/ch4.bin`, no bytes left over;
-parser `src/common/camera/ipc4.h`]:
+parser `src/common/ipc/ipc4.h`]:
 
 ```
  00 | fblock u8 | inst u8 | fct u16 BE | op u16 LE | plen u16 LE | FF | payload[plen]
@@ -389,6 +389,7 @@ attribute name table at `0x864bcf4`, the order the stub's vtable uses]:
 | `0x0C0C` | ExteriorLight `FUN_083c2de8` | none (sets a "received" flag only) |
 | **`0x0C0D`** | **InteriorLight `FUN_083c2d54`** | **externLightActive (`0x50`)** = record byte 0 != 0 (§5.2) |
 | `0x0C0E` | SoundInfo_1 `FUN_083c3174` | Revolution, AudioParkingSystemActive (`0x3c`, `0x40`) |
+| `0x0C11` | TankInfo `FUN_083c33ec` | `ATST_TankInfo`: `KBI_Tankwarnung` (byte 0), `KBI_FStatus_Tank` (byte 1) |
 | `0x0C13` | trailer `FUN_083c2cb4` | TrailerHitched (`0x80`) |
 | `0x0C36` | CrashIntensity `FUN_083c3374` | crashIntensity (`0x68`) |
 
@@ -463,7 +464,7 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 | `DA01.0C0E` sound info, 5 bytes | on change | Built from MOST `0x0E06` (`0x089e90`) [confirmed]. Byte 0: `0x0E06` byte 4 (cabin climate blower / acoustic level, not engine RPM). Bytes 1–2: **`0x0E06` bytes 2–3 carry engine RPM into the IOC, but `0x089e90` collapses it to boolean `(rpm != 0)`** (`01 00` running, `00 00` off) — exact RPM is discarded by the IOC [confirmed]. Byte 3: `01` → `02` **while in reverse** (`AudioParkingSystemActive`, `0x0E06` byte 6 bit 0/2) [confirmed: matches the camera to 0.1 s and stays `02` while stationary]. Byte 4: `0x0E06` byte 6 bit 1/3 (`01`/`02`). |
 | `DA01.0C0A` clamp/energy, 12 bytes | on change / every 2 s | Built from MOST `0x0E03` + `0x0E04` (`0x08a2a2`, `0x087716`, `0x08875a`) [confirmed]. Bytes 0–3: clamp bits 0–3 (`01` off, `02` on; bytes 1–2 `02 02` → `01 01` at engine off). Bytes 4–8: energy management (`0x0E04` bytes 0–2: switch-off stage, battery charge state). Bytes 9–11: `0x0E03` bytes 3–4 nibbles. |
 | `DA01.0C0C`, `0x0C0F` | — | Hardcoded zeros in `V850app.bin` `0x08a2a2` (1 B and 5 B) [confirmed]. |
-| `DA01.0C11` 2 bytes | on change | Two flags from MOST `0x0E05` byte 5 bits 0–1 (`01`/`02`, enabled 5 s after Kl.15 in `0x08b02a`/`0x08b304`) [confirmed: code; meaning of the 2 bits unverified]. |
+| `DA01.0C11` TankInfo, 2 bytes | on change | `SPHCarService::ATST_TankInfo` (`MMI3GApplication` `0x083c33ec`, from MOST `0x0E05` byte 5 bits 0–1, enabled 5 s after Kl.15 in `V850app.bin` `0x08b02a`/`0x08b304`): byte 0 = **`KBI_Tankwarnung`** (`1` normal, `2` low-fuel warning), byte 1 = **`KBI_FStatus_Tank`** (`1` normal, `2` status/fault active) [confirmed]. |
 | `DA01.0C12` oil level cyclic, 15 bytes | on change / at engine off | Unpacks MOST `0x0E31` bitfields (`0x08a2a2`, `0x08a80c`): oil level / warning / status flags, **not** oil temperature [confirmed]. |
 | `DA01.0C13` trailer, 1 byte | on change | MOST `0x0E32` byte 0 bit 6 (`00`/`01`) [confirmed]. |
 | `DA01.0C1D` VIN, 17 bytes | on request / change | 17-character VIN assembled from three 7-byte MOST `0x0E10` frames (`0x08988a`, `0x089830`) [confirmed]. |
@@ -479,17 +480,17 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 | BAP `0B.16`, `0B.1A` (RVC/VPS) | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
 | BAP `09.11` (Ext light), `0C.10` (Door lock) | at low speed | both toggle around the 2–3 km/h crossings of `0C10`: `09.11` is `01` below ~3 km/h, `0C.10` is `01` when coming to a stop [inferred] |
 | BAP `01.1C/1D/22/23`, `02.1C/1D/22/23` (AC / AC Slave) | on change | climate / seat-heating fields changing in lockstep (`04`–`06`, `02`–`04`) alongside `01.1B/21`, `02.1B/21` (`64 00`, `69 00`) and `01.16/17` |
-| BAP `0F.2B` (BC), 5 bytes | every 300 s | `94 03 01 fd ff`; byte 1 counts up (board computer) |
-| BAP `11.11` (Clock), `0F.2A` (BC) | 1 s / 0.5 s | clock (`hh mm ss`) and board-computer counter (§5.1) |
+| BAP `0F.*` (BC, DF 4.3) | varies | Board computer (`MMI3GApplication` `processStatusBordcomputer` @ `0x0837c652`) [confirmed]: `0F.15` instantaneous consumption (`u16 LE` `<= 0x0fff` + `u8` unit `1..4`: l/100km, km/l, mpg UK, mpg US), `0F.16` range (`u16 LE` `<= 0x3fff` + `u8` unit `1`=km/`2`=mi), `0F.17` odometer (`u32 LE` `<= 0x400000` + `u8` unit `1`/`2`), `0F.18`/`1C`/`20` ST/LT/cycle avg consumption (same layout as `0F.15`), `0F.24` time to refuel (`u16 LE` `<= 0x3fff`), `0F.27` tank level (`u8` `0..100` %, invalid `>= 0x65`), `0F.2A` statistic current avg consumption (`u8` unit `0..3`, `u16 LE`; seen on car), `0F.2B` statistic avg consumption (`u8` trip, `u8` val cnt, `u8` unit `0..3`, `u16 LE`; seen on car every 300 s). Invalid sentinels on `0F.2A`/`2B`: `0xfff0..0xfffc`, `0xffff`. Which FIDs are emitted depends on the instrument cluster's BAP LSG `0x0F` config. |
+| BAP `11.11` (Clock) | 1 s | car clock (`hh mm ss`, §5.1) |
 
 MOST `0x0E24` (`Diagnose_01`: 20-bit odometer + date/time, unpacked in
 `0x049ade`) also arrives at the IOC, but is only passed to internal IOC
 fault-memory timestamping (`ERMS`, `0x044dae`) and is not forwarded on ch4
-or ch5 [confirmed]. Neither outside temperature, engine oil temperature,
-coolant temperature, nor exact engine RPM are emitted by `DA01`, `FB01`,
-`DD01`, or `ch5` [confirmed]; if outside temperature or trip-computer data
-reach the SH4 at all, they would only arrive inside BAP (`01`/`02` AC or
-`0F` BC).
+or ch5 [confirmed]. **Outside air temperature does not exist** anywhere in
+`V850app.bin`, `MMI3GApplication`, or `lsd.jxe` (no MOST function, no BAP
+handler, no DSI attribute) [confirmed]. Engine oil temperature, coolant
+temperature, and exact engine RPM are likewise absent on ch4 and ch5
+[confirmed].
 
 ## 6. What an app of ours can do
 
@@ -503,7 +504,7 @@ reach the SH4 at all, they would only arrive inside BAP (`01`/`02` AC or
 | **F. Other CAN messages** (RPM, coolant, oil temp, …) | only what the J533 gateway puts on MOST (e.g. raw RPM in `0x0E06`, odometer in `0x0E24`, continuous speed in `0x0E06`) — NOT arbitrary CAN IDs | patch and reflash `V850app.bin` | very high: a bad IOC image can leave the unit without power control |
 
 For read-only apps, `src/common/vehicle` combines routes B and E safely
-(ch5 via `ipc_subscribe(5)` and ch4 via `camera::subscribe_ch4()`), and
+(via `ipc4::subscribe()` and `ipc5::subscribe()` in `src/common/ipc`), and
 `src/common/cargps` covers GPS via route A.
 
 ## 7. Open questions
@@ -512,12 +513,10 @@ For read-only apps, `src/common/vehicle` combines routes B and E safely
   `LowLevel` messages.
 - Whether a tunnel with AUTO lights is what gives the short daytime
   `0x0C0D` ramp (§5.2).
-- Exact payloads of BAP `01`/`02` (AC / AC Slave) and `0F` (BC / board
-  computer) on ch4 — whether outside temperature, fuel/range, or
-  consumption appear there.
-- Exact meaning of `DA01.0C11`'s two bits (from MOST `0x0E05` byte 5
-  bits 0–1) and the scaling of `DD01.0405`'s distance counter and ch5
-  `RIZ` ticks per metre.
+- Which BAP `0F` (BC) FIDs (`0F.15`–`0F.27`) the car's cluster actually
+  broadcasts passively on ch4 alongside `0F.2A`/`0F.2B` (or whether some
+  require HMI/BC menu interaction).
+- Scaling of `DD01.0405`'s distance counter and ch5 `RIZ` ticks per metre.
 
 ## 8. Sources
 

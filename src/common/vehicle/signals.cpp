@@ -17,6 +17,16 @@ u16 le16(const u8 *p)
 	return (u16)((u16)p[0] | ((u16)p[1] << 8));
 }
 
+u32 le32(const u8 *p)
+{
+	return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+bool valid_stat_cons(u16 v)
+{
+	return (v < 0xfff0u || v > 0xfffcu) && v != 0xffffu;
+}
+
 bool mark_tag(Stats &s, u8 tag)
 {
 	if (tag < 32) {
@@ -27,11 +37,11 @@ bool mark_tag(Stats &s, u8 tag)
 		}
 		return false;
 	}
-	if (tag == ch5::kTagTimeDate && !s.ch5_tag_timedate) {
+	if (tag == ipc5::kTagTimeDate && !s.ch5_tag_timedate) {
 		s.ch5_tag_timedate = true;
 		return true;
 	}
-	if (tag == ch5::kTagProtocol && !s.ch5_tag_protocol) {
+	if (tag == ipc5::kTagProtocol && !s.ch5_tag_protocol) {
 		s.ch5_tag_protocol = true;
 		return true;
 	}
@@ -159,6 +169,20 @@ u32 Tracker::feed_most(const ipc4::Most &m, u32 ms)
 			st_.engine.clamp_ms = ms;
 			return changed ? kChgEngine : 0;
 		}
+		if (m.fct == kFctTankInfo && p.size() >= 2) {
+			bool low = p[0] == 2;
+			bool flt = p[1] == 2;
+			bool changed = !st_.fuel.tank_info_known || st_.fuel.tank_warn_raw != p[0] ||
+			               st_.fuel.tank_status_raw != p[1];
+			st_.fuel.tank_info_known = true;
+			st_.fuel.low_fuel_warn = low;
+			st_.fuel.tank_fault = flt;
+			st_.fuel.tank_warn_raw = p[0];
+			st_.fuel.tank_status_raw = p[1];
+			st_.fuel.updates++;
+			st_.fuel.ms = ms;
+			return changed ? kChgFuel : 0;
+		}
 		return 0;
 	}
 
@@ -214,17 +238,181 @@ u32 Tracker::feed_bap(const ipc4::BapFn &f, u32 ms)
 		st_.steering.traj_ms = ms;
 		return changed ? kChgSteering : 0;
 	}
+	if (f.lsg == kBapLsgBc) {
+		const std::vector<u8> &p = f.payload;
+		bool changed = false;
+		if (f.fid < 64) {
+			u64 bit = (u64)1 << f.fid;
+			if ((st_.fuel.bc_fids_seen & bit) == 0) {
+				st_.fuel.bc_fids_seen |= bit;
+				changed = true;
+			}
+		}
+		switch (f.fid) {
+		case kBapFidBcCons:
+			if (p.size() >= 3) {
+				u16 v = le16(p.data());
+				u8 u = p[2];
+				if (v <= 0x0fffu && u >= 1 && u <= 4) {
+					if (!st_.fuel.inst_cons_known || st_.fuel.inst_cons != v ||
+					    st_.fuel.inst_cons_unit != u)
+						changed = true;
+					st_.fuel.inst_cons_known = true;
+					st_.fuel.inst_cons = v;
+					st_.fuel.inst_cons_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcRange:
+			if (p.size() >= 3) {
+				u16 v = le16(p.data());
+				u8 u = p[2];
+				if (v <= 0x3fffu && (u == 1 || u == 2)) {
+					if (!st_.fuel.range_known || st_.fuel.range != v ||
+					    st_.fuel.range_unit != u)
+						changed = true;
+					st_.fuel.range_known = true;
+					st_.fuel.range = v;
+					st_.fuel.range_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcMileage:
+			if (p.size() >= 5) {
+				u32 v = le32(p.data());
+				u8 u = p[4];
+				if (v <= 0x400000u && (u == 1 || u == 2)) {
+					if (!st_.fuel.odometer_known || st_.fuel.odometer != v ||
+					    st_.fuel.odometer_unit != u)
+						changed = true;
+					st_.fuel.odometer_known = true;
+					st_.fuel.odometer = v;
+					st_.fuel.odometer_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcStAvg:
+			if (p.size() >= 3) {
+				u16 v = le16(p.data());
+				u8 u = p[2];
+				if (v <= 0x0fffu && u >= 1 && u <= 4) {
+					if (!st_.fuel.st_avg_known || st_.fuel.st_avg_cons != v ||
+					    st_.fuel.st_avg_unit != u)
+						changed = true;
+					st_.fuel.st_avg_known = true;
+					st_.fuel.st_avg_cons = v;
+					st_.fuel.st_avg_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcLtAvg:
+			if (p.size() >= 3) {
+				u16 v = le16(p.data());
+				u8 u = p[2];
+				if (v <= 0x0fffu && u >= 1 && u <= 4) {
+					if (!st_.fuel.lt_avg_known || st_.fuel.lt_avg_cons != v ||
+					    st_.fuel.lt_avg_unit != u)
+						changed = true;
+					st_.fuel.lt_avg_known = true;
+					st_.fuel.lt_avg_cons = v;
+					st_.fuel.lt_avg_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcCyAvg:
+			if (p.size() >= 3) {
+				u16 v = le16(p.data());
+				u8 u = p[2];
+				if (v <= 0x0fffu && u >= 1 && u <= 4) {
+					if (!st_.fuel.cy_avg_known || st_.fuel.cy_avg_cons != v ||
+					    st_.fuel.cy_avg_unit != u)
+						changed = true;
+					st_.fuel.cy_avg_known = true;
+					st_.fuel.cy_avg_cons = v;
+					st_.fuel.cy_avg_unit = u;
+				}
+			}
+			break;
+
+		case kBapFidBcRefuel:
+			if (p.size() >= 2) {
+				u16 v = le16(p.data());
+				if (v <= 0x3fffu) {
+					if (!st_.fuel.refuel_time_known || st_.fuel.refuel_time != v)
+						changed = true;
+					st_.fuel.refuel_time_known = true;
+					st_.fuel.refuel_time = v;
+				}
+			}
+			break;
+
+		case kBapFidBcTankLvl:
+			if (!p.empty() && p[0] <= 100) {
+				if (!st_.fuel.tank_pct_known || st_.fuel.tank_pct != p[0])
+					changed = true;
+				st_.fuel.tank_pct_known = true;
+				st_.fuel.tank_pct = p[0];
+			}
+			break;
+
+		case kBapFidBcStatCur:
+			if (p.size() >= 3) {
+				u8 u = p[0];
+				u16 v = le16(p.data() + 1);
+				if (u <= 3 && valid_stat_cons(v)) {
+					if (!st_.fuel.stat_cur_known || st_.fuel.stat_cur_unit != u ||
+					    st_.fuel.stat_cur_cons != v)
+						changed = true;
+					st_.fuel.stat_cur_known = true;
+					st_.fuel.stat_cur_unit = u;
+					st_.fuel.stat_cur_cons = v;
+				}
+			}
+			break;
+
+		case kBapFidBcStatAvg:
+			if (p.size() >= 5) {
+				u8 trip = p[0];
+				u8 cnt = p[1];
+				u8 u = p[2];
+				u16 v = le16(p.data() + 3);
+				if (u <= 3 && valid_stat_cons(v)) {
+					if (!st_.fuel.stat_avg_known || st_.fuel.stat_trip != trip ||
+					    st_.fuel.stat_val_cnt != cnt || st_.fuel.stat_avg_unit != u ||
+					    st_.fuel.stat_avg_cons != v)
+						changed = true;
+					st_.fuel.stat_avg_known = true;
+					st_.fuel.stat_trip = trip;
+					st_.fuel.stat_val_cnt = cnt;
+					st_.fuel.stat_avg_unit = u;
+					st_.fuel.stat_avg_cons = v;
+				}
+			}
+			break;
+
+		default:
+			break;
+		}
+		st_.fuel.updates++;
+		st_.fuel.ms = ms;
+		return changed ? kChgFuel : 0;
+	}
 	return 0;
 }
 
-u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
+u32 Tracker::feed_ch5(const ipc5::Record &r, u32 ms)
 {
 	st_.stats.ch5_records++;
 	u32 chg = mark_tag(st_.stats, r.tag) ? kChgNewTag : 0;
 	const std::vector<u8> &p = r.payload;
 
 	switch (r.tag) {
-	case ch5::kTagGyro:
+	case ipc5::kTagGyro:
 		if (p.size() >= 6) {
 			std::memcpy(st_.imu.gyro_raw, p.data(), 6);
 			st_.imu.gyro_known = true;
@@ -233,7 +421,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagRiz: {
+	case ipc5::kTagRiz: {
 		bool moved = false;
 		u16 next[4] = {};
 		for (int i = 0; i < 4; i++) {
@@ -257,7 +445,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		break;
 	}
 
-	case ch5::kTagRev: {
+	case ipc5::kTagRev: {
 		bool any = false;
 		bool rev = false;
 		for (int i = 0; i < 4; i++) {
@@ -279,7 +467,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		break;
 	}
 
-	case ch5::kTagStrAngle:
+	case ipc5::kTagStrAngle:
 		if (p.size() >= 3) {
 			bool changed = !st_.steering.angle_known ||
 			               std::memcmp(st_.steering.angle_raw, p.data(), 3) != 0;
@@ -292,7 +480,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagBrakeLightEsp:
+	case ipc5::kTagBrakeLightEsp:
 		if (p.size() >= 2) {
 			bool changed = !st_.brake.esp_known ||
 			               st_.brake.esp_raw[0] != p[0] || st_.brake.esp_raw[1] != p[1];
@@ -306,7 +494,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagTractionBrake:
+	case ipc5::kTagTractionBrake:
 		if (!p.empty()) {
 			bool changed = !st_.brake.traction_known || st_.brake.traction_raw != p[0];
 			st_.brake.traction_raw = p[0];
@@ -317,7 +505,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagOutsideTemp:
+	case ipc5::kTagOutsideTemp:
 		if (!p.empty()) {
 			bool changed = !st_.env.outside8_known || st_.env.outside8_raw != p[0];
 			st_.env.outside8_raw = p[0];
@@ -327,7 +515,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagRainSens:
+	case ipc5::kTagRainSens:
 		if (!p.empty()) {
 			bool changed = !st_.env.rain_known || st_.env.rain_raw != p[0];
 			st_.env.rain_raw = p[0];
@@ -337,7 +525,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagWiper:
+	case ipc5::kTagWiper:
 		if (!p.empty()) {
 			bool changed = !st_.env.wiper_known || st_.env.wiper_raw != p[0];
 			st_.env.wiper_raw = p[0];
@@ -347,7 +535,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagRevGear:
+	case ipc5::kTagRevGear:
 		if (!p.empty()) {
 			bool changed = !st_.gear.rev_gear_known || st_.gear.rev_gear_raw != p[0];
 			st_.gear.rev_gear_raw = p[0];
@@ -358,7 +546,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagSpeedoPulse:
+	case ipc5::kTagSpeedoPulse:
 		if (p.size() >= 2) {
 			u16 v = le16(p.data());
 			bool changed = !st_.wheels.speedo_known || st_.wheels.speedo_pulses != v;
@@ -370,7 +558,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagGearPosition:
+	case ipc5::kTagGearPosition:
 		if (p.size() >= 10) {
 			bool changed = !st_.gear.gear_pos_known || st_.gear.gear_pos_raw != p[9];
 			st_.gear.gear_pos_raw = p[9];
@@ -381,7 +569,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagTemperature:
+	case ipc5::kTagTemperature:
 		if (p.size() >= 4) {
 			bool changed = false;
 			if ((r.subtag & 0x01) != 0) {
@@ -406,7 +594,7 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		break;
 
-	case ch5::kTagAccel3d:
+	case ipc5::kTagAccel3d:
 		if (p.size() >= 14) {
 			std::memcpy(st_.imu.accel_raw, p.data(), 14);
 			st_.imu.accel_known = true;
