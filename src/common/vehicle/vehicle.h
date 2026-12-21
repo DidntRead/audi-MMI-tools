@@ -2,11 +2,11 @@
 //
 //   ch4  camera::subscribe_ch4() (reusing camera's ipc4::Splitter and gap guard):
 //        night/lights (DA01.0C0D), driving state (DA01.0C10), engine/blower/reverse
-//        (DA01.0C0E), clamp (DA01.0C0A), distance counter (DD01.0405), oil temp
+//        (DA01.0C0E), clamp (DA01.0C0A), distance counter (DD01.0405), unit temp
 //        (FB01.0D06), car clock (BAP 11.11), reverse steering trajectory (BAP 0A.1F)
 //   ch5  ipc_subscribe(5) (never opens /dev/ipc/ch5 directly):
 //        wheel pulses (RIZ, SpeedoPulse), wheel direction (REV), reverse/gear
-//        (RevGear, GearPosition), outside & unit temp (TEMPERATURE, OutsideTemp),
+//        (RevGear, GearPosition), internal temps (TEMPERATURE, OutsideTemp),
 //        brake, steering angle, rain/wiper, internal gyro & accelerometer
 //
 // Call camera::start() before or alongside vehicle::start() so ch4 telegrams

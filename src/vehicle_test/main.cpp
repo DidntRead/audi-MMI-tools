@@ -14,6 +14,7 @@
 #include "vehicle.h"
 
 extern "C" {
+#include "ch8.h"
 #include "ipc.h"
 #include "log.h"
 }
@@ -35,11 +36,14 @@ constexpr unsigned kSummaryEveryMs = 10000;
 
 std::atomic<unsigned> g_marks{0};
 std::atomic<u32> g_pending_chg{0};
+bool g_knob_down = false;               // ch8 reader thread only
 
 void on_key(int, u32, const u8 *buf, int n, void *)
 {
-	if (n > 7 && (buf[6] != 0 || buf[7] != 0))
+	bool down = ch8_held(buf, n, CH8_MAIN_KNOB_PRESS) != 0;
+	if (down && !g_knob_down)
 		g_marks++;
+	g_knob_down = down;
 }
 
 void on_vehicle_change(u32 chg, const vehicle::State &)
@@ -85,24 +89,24 @@ std::string fmt_tags(const vehicle::Stats &st)
 std::string fmt_summary(const vehicle::State &v, const cargps::Latest &g, bool has_gps)
 {
 	char b[320];
-	std::string oil = v.oil.known
-		? (std::to_string(v.oil.temp_c) + "C(0x" + ipc4::hex(&v.oil.raw, 1) + ")")
+	std::string ut = v.unit_temp.known
+		? (std::to_string(v.unit_temp.temp_c) + "C(0x" + ipc4::hex(&v.unit_temp.raw, 1) + ")")
 		: "-";
 	std::string night = v.night.known
 		? (std::string(v.night.active ? "ON" : "off") + "(" + std::to_string(v.night.illum_pct) + "%)")
 		: "-";
-	std::string out_t = v.env.outside_known ? fmt_temp_d10(v.env.outside_d10) : "-";
+	std::string ch1_t = v.env.ch1_known ? fmt_temp_d10(v.env.ch1_d10) : "-";
 	std::string gps_spd = (has_gps && g.fix.valid())
 		? (std::to_string(g.fix.speed_ckmh / 100) + "." +
 		   (g.fix.speed_ckmh % 100 < 10 ? "0" : "") + std::to_string(g.fix.speed_ckmh % 100))
 		: "-";
 	std::snprintf(b, sizeof(b),
-	              "oil=%s night=%s mov=%s rev=%s 0C10=%u.%02u out=%s gps=%s ch4=%u ch5=%u tags=0x%08x",
-	              oil.c_str(), night.c_str(),
+	              "utemp=%s night=%s mov=%s rev=%s 0C10=%u.%02u ch1=%s gps=%s ch4=%u ch5=%u tags=0x%08x",
+	              ut.c_str(), night.c_str(),
 	              v.driving.known ? (v.is_moving() ? "yes" : "no") : (v.wheels.riz_known ? (v.wheels.moving ? "w:yes" : "w:no") : "-"),
 	              v.gear.known ? (v.gear.reverse ? "REV" : "fwd") : "-",
 	              (unsigned)(v.driving.speed_ckmh / 100), (unsigned)(v.driving.speed_ckmh % 100),
-	              out_t.c_str(), gps_spd.c_str(),
+	              ch1_t.c_str(), gps_spd.c_str(),
 	              v.stats.ch4_telegrams, v.stats.ch5_records, v.stats.ch5_tags_low);
 	return b;
 }
@@ -113,12 +117,12 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	std::vector<std::string> lines;
 	char b[160];
 
-	// 1. Oil temp
-	if (v.oil.known) {
-		std::snprintf(b, sizeof(b), "Oil temp (FB01.0D06): %d C  (raw 0x%02x, %u upd)",
-		              (int)v.oil.temp_c, (unsigned)v.oil.raw, v.oil.updates);
+	// 1. Unit temp (FB01.0D06)
+	if (v.unit_temp.known) {
+		std::snprintf(b, sizeof(b), "Unit temp (FB01.0D06): %d C  (raw 0x%02x, %u upd)",
+		              (int)v.unit_temp.temp_c, (unsigned)v.unit_temp.raw, v.unit_temp.updates);
 	} else {
-		std::snprintf(b, sizeof(b), "Oil temp (FB01.0D06): waiting...");
+		std::snprintf(b, sizeof(b), "Unit temp (FB01.0D06): waiting...");
 	}
 	lines.emplace_back(b);
 
@@ -197,12 +201,12 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	              rg.c_str(), gp.c_str());
 	lines.emplace_back(b);
 
-	// 9. Outside & unit temp
-	std::string t_out = v.env.outside_known ? fmt_temp_d10(v.env.outside_d10) : "-";
-	std::string t_unit = v.env.unit_known ? fmt_temp_d10(v.env.unit_d10) : "-";
+	// 9. Unit temps (ch5 0x0F) & OutsideTemp (0x08)
+	std::string t_ch1 = v.env.ch1_known ? fmt_temp_d10(v.env.ch1_d10) : "-";
+	std::string t_ch0 = v.env.ch0_known ? fmt_temp_d10(v.env.ch0_d10) : "-";
 	std::string t_o8 = v.env.outside8_known ? ("0x" + ipc4::hex(&v.env.outside8_raw, 1)) : "-";
-	std::snprintf(b, sizeof(b), "Temps (ch5 0x0F):     outside=%s | unit=%s (sub=0x%02x) | 0x08=%s",
-	              t_out.c_str(), t_unit.c_str(), (unsigned)v.env.temp_subtag, t_o8.c_str());
+	std::snprintf(b, sizeof(b), "Temps (ch5 0x0F):     ch1=%s | ch0=%s (sub=0x%02x) | 0x08=%s",
+	              t_ch1.c_str(), t_ch0.c_str(), (unsigned)v.env.temp_subtag, t_o8.c_str());
 	lines.emplace_back(b);
 
 	// 10. Rain / Wiper
@@ -284,7 +288,7 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	lines.emplace_back(b);
 
 	lines.emplace_back("");
-	lines.emplace_back("Read-only. Knob click = MARK in log. Pull SD card to stop.");
+	lines.emplace_back("Read-only. Press main knob = MARK in log. Pull SD card to stop.");
 	return lines;
 }
 
@@ -351,9 +355,9 @@ int main(int argc, char *argv[])
 
 		// Log notable state transitions (never per-packet)
 		u32 chg = g_pending_chg.exchange(0);
-		if ((chg & vehicle::kChgOilTemp) != 0 && v.oil.known) {
-			log_msg("oil: %d C (raw 0x%02x, %u upd)",
-			        (int)v.oil.temp_c, (unsigned)v.oil.raw, v.oil.updates);
+		if ((chg & vehicle::kChgUnitTemp) != 0 && v.unit_temp.known) {
+			log_msg("utemp: %d C (raw 0x%02x, %u upd)",
+			        (int)v.unit_temp.temp_c, (unsigned)v.unit_temp.raw, v.unit_temp.updates);
 		}
 		if ((chg & vehicle::kChgNight) != 0 && v.night.known) {
 			log_msg("night: %s (illum %u%% / %u%%)",

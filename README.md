@@ -159,7 +159,7 @@ default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
 | [hello12](src/hello12/README.md) | live SBC audio through io-media's Bluetooth reader (DSP decode, own resource manager); a stand-in for the Bluetooth stack's `/dev/wms/player1` |
 | [hello13](src/hello13/README.md) | 800×480 through the DSP: the DM642 and io-media patched in RAM, the GPU driver's capture width set to 800 |
 | [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes |
-| [vehicle_test](src/vehicle_test/README.md) | read only: live display and log of decoded vehicle signals (`common/vehicle` + `common/cargps`), including oil temp and Android Auto sensors |
+| [vehicle_test](src/vehicle_test/README.md) | read only: live display and log of decoded vehicle signals (`common/vehicle` + `common/cargps`) |
 
 ## Verified on the car
 

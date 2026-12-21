@@ -140,19 +140,19 @@ void test_ch4_signals()
 	CHECK(tr.state().gear.reverse);
 	CHECK(tr.state().gear_enum() == vehicle::Gear::Reverse);
 
-	// Oil temperature: FB01.0D06 (0x6f = 111 -> 71 C; 0x8b = 139 -> 99 C; 0x1e = 30 -> -10 C)
-	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x6f}), 3000);
-	CHECK_EQ(c, vehicle::kChgOilTemp);
-	CHECK(tr.state().oil.known);
-	CHECK_EQ(tr.state().oil.raw, 0x6f);
-	CHECK_EQ(tr.state().oil.temp_c, 71);
+	// Internal unit temperature: FB01.0D06 (0x74 = 116 -> 16 C; 0x85 = 133 -> 33 C; 0x5a = 90 -> -10 C)
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x74}), 3000);
+	CHECK_EQ(c, vehicle::kChgUnitTemp);
+	CHECK(tr.state().unit_temp.known);
+	CHECK_EQ(tr.state().unit_temp.raw, 0x74);
+	CHECK_EQ(tr.state().unit_temp.temp_c, 16);
 
-	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x8b}), 3100);
-	CHECK_EQ(c, vehicle::kChgOilTemp);
-	CHECK_EQ(tr.state().oil.temp_c, 99);
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x85}), 3100);
+	CHECK_EQ(c, vehicle::kChgUnitTemp);
+	CHECK_EQ(tr.state().unit_temp.temp_c, 33);
 
-	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x1e}), 3200);
-	CHECK_EQ(tr.state().oil.temp_c, -10);
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x5a}), 3200);
+	CHECK_EQ(tr.state().unit_temp.temp_c, -10);
 
 	// Sound info: DA01.0C0E (blower 12, engine on, reverse active)
 	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {12, 1, 0, 2, 0}), 4000);
@@ -219,7 +219,7 @@ void test_ch5_signals()
 	CHECK(tr.state().wheels.moving);
 	CHECK(tr.state().is_moving());
 
-	// REV: forwards then backwards
+	// REV: forwards then backwards; ch5 REV must not clobber ch4 0C0E reverse
 	vehicle::ch5::Record rev;
 	rev.tag = vehicle::ch5::kTagRev;
 	rev.subtag = 0x01;
@@ -233,6 +233,15 @@ void test_ch5_signals()
 	CHECK_EQ(c, vehicle::kChgGear);
 	CHECK(tr.state().gear.reverse);
 
+	// 0C0E says reverse while stationary and ch5 REV says fwd -> stays reverse
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {5, 1, 0, 2, 0}), 520);
+	rev.payload[0] = 0x01;
+	tr.feed_ch5(rev, 540);
+	CHECK(tr.state().gear.reverse);
+	// 0C0E returns to fwd -> clears reverse
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {5, 1, 0, 1, 0}), 560);
+	CHECK(!tr.state().gear.reverse);
+
 	// TEMPERATURE: ch0 = 490 (49.0 C), ch1 = 120 (12.0 C)
 	vehicle::ch5::Record tmp;
 	tmp.tag = vehicle::ch5::kTagTemperature;
@@ -240,19 +249,17 @@ void test_ch5_signals()
 	tmp.payload = {0xea, 0x01, 0x78, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 	c = tr.feed_ch5(tmp, 600);
 	CHECK((c & vehicle::kChgEnvironment) != 0);
-	CHECK(tr.state().env.unit_known);
-	CHECK_EQ(tr.state().env.unit_d10, 490);
-	CHECK(tr.state().env.outside_known);
-	CHECK_EQ(tr.state().env.outside_d10, 120);
-	CHECK_EQ(tr.state().outside_temp_e3(), 12000);
+	CHECK(tr.state().env.ch0_known);
+	CHECK_EQ(tr.state().env.ch0_d10, 490);
+	CHECK(tr.state().env.ch1_known);
+	CHECK_EQ(tr.state().env.ch1_d10, 120);
 
-	// Negative outside temp (-5.5 C = -55 = 0xFFC9)
+	// Negative temp (-5.5 C = -55 = 0xFFC9)
 	tmp.payload[2] = 0xc9;
 	tmp.payload[3] = 0xff;
 	c = tr.feed_ch5(tmp, 700);
 	CHECK_EQ(c, vehicle::kChgEnvironment);
-	CHECK_EQ(tr.state().env.outside_d10, -55);
-	CHECK_EQ(tr.state().outside_temp_e3(), -5500);
+	CHECK_EQ(tr.state().env.ch1_d10, -55);
 
 	// GearPosition (10 bytes, byte 9 = gear)
 	vehicle::ch5::Record gp;

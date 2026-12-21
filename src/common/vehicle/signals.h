@@ -14,7 +14,7 @@ namespace vehicle {
 constexpr u32 kChgNight       = 1u << 0;
 constexpr u32 kChgDriving     = 1u << 1;
 constexpr u32 kChgGear        = 1u << 2;
-constexpr u32 kChgOilTemp     = 1u << 3;
+constexpr u32 kChgUnitTemp    = 1u << 3;
 constexpr u32 kChgEnvironment = 1u << 4;
 constexpr u32 kChgBrake       = 1u << 5;
 constexpr u32 kChgSteering    = 1u << 6;
@@ -34,7 +34,7 @@ constexpr u16 kFctInteriorLight = 0x0C0D;
 constexpr u16 kFctSoundInfo     = 0x0C0E;
 constexpr u16 kFctDrivingState  = 0x0C10;
 constexpr u16 kFctDistCounter   = 0x0405;
-constexpr u16 kFctOilTemp       = 0x0D06;
+constexpr u16 kFctUnitTemp      = 0x0D06;
 
 constexpr u8  kBapLsgParkAid    = 0x0A;
 constexpr u8  kBapFidSteerTraj  = 0x1F;
@@ -109,19 +109,19 @@ struct GearState {
 	u32 ms = 0;
 };
 
-struct OilTemp {
+struct UnitTemp {
 	bool known = false;
 	u8 raw = 0;                // ch4 FB01.0D06 byte 0
-	i16 temp_c = 0;            // (i16)raw - 40 [inferred, §5.3]
+	i16 temp_c = 0;            // (i16)raw - 100 [confirmed: tracks ch5 TEMPERATURE ch1]
 	u32 updates = 0;
 	u32 ms = 0;
 };
 
 struct Environment {
-	bool outside_known = false;
-	i16 outside_d10 = 0;       // ch5 TEMPERATURE (0x0F) ch1, 0.1 degC (subtag bit 1)
-	bool unit_known = false;
-	i16 unit_d10 = 0;          // ch5 TEMPERATURE (0x0F) ch0, 0.1 degC (subtag bit 0)
+	bool ch1_known = false;
+	i16 ch1_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch1, 0.1 degC (internal unit temp, subtag bit 1)
+	bool ch0_known = false;
+	i16 ch0_d10 = 0;           // ch5 TEMPERATURE (0x0F) ch0, 0.1 degC (internal unit temp, subtag bit 0)
 	u8 temp_subtag = 0;
 	u32 temp_updates = 0;
 	u32 temp_ms = 0;
@@ -202,7 +202,7 @@ struct State {
 	Driving     driving;
 	Wheels      wheels;
 	GearState   gear;
-	OilTemp     oil;
+	UnitTemp    unit_temp;
 	Environment env;
 	Brake       brake;
 	Steering    steering;
@@ -244,12 +244,6 @@ struct State {
 		if (!gear.known)
 			return Gear::Unknown;
 		return gear.reverse ? Gear::Reverse : Gear::Forward;
-	}
-
-	// Outside temperature in milli-degC (Android Auto EnvironmentData).
-	i32 outside_temp_e3() const
-	{
-		return (i32)env.outside_d10 * 100;
 	}
 };
 

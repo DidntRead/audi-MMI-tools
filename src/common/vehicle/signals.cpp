@@ -38,6 +38,22 @@ bool mark_tag(Stats &s, u8 tag)
 	return false;
 }
 
+bool update_reverse(GearState &g, u32 ms)
+{
+	bool known = g.c0e_known || g.c10_known || g.rev_known;
+	// Prefer ch4 0C0E / 0C10 over ch5 REV: ch5 REV reports wheel rotation
+	// direction and stays "fwd" while stationary in reverse.
+	bool rev = (g.c0e_known || g.c10_known)
+		? ((g.c0e_known && g.c0e_reverse) || (g.c10_known && g.c10_reverse))
+		: (g.rev_known && g.rev_reverse);
+	bool changed = (g.known != known) || (g.reverse != rev);
+	g.known = known;
+	g.reverse = rev;
+	if (known)
+		g.ms = ms;
+	return changed;
+}
+
 } // namespace
 
 u32 Tracker::feed_ch4(const ipc4::Telegram &t, u32 ms)
@@ -103,14 +119,10 @@ u32 Tracker::feed_most(const ipc4::Most &m, u32 ms)
 			u32 chg = d_chg ? kChgDriving : 0;
 			if (dir == 1 || dir == 2) {
 				bool rev = dir == 2;
-				bool g_chg = !st_.gear.c10_known || st_.gear.c10_reverse != rev ||
-				             !st_.gear.known || st_.gear.reverse != rev;
+				bool src_chg = !st_.gear.c10_known || st_.gear.c10_reverse != rev;
 				st_.gear.c10_known = true;
 				st_.gear.c10_reverse = rev;
-				st_.gear.known = true;
-				st_.gear.reverse = rev;
-				st_.gear.ms = ms;
-				if (g_chg)
+				if (update_reverse(st_.gear, ms) || src_chg)
 					chg |= kChgGear;
 			}
 			return chg;
@@ -128,14 +140,10 @@ u32 Tracker::feed_most(const ipc4::Most &m, u32 ms)
 			u32 chg = e_chg ? kChgEngine : 0;
 			if (p[3] == 1 || p[3] == 2) {
 				bool rev = p[3] == 2;
-				bool g_chg = !st_.gear.c0e_known || st_.gear.c0e_reverse != rev ||
-				             !st_.gear.known || st_.gear.reverse != rev;
+				bool src_chg = !st_.gear.c0e_known || st_.gear.c0e_reverse != rev;
 				st_.gear.c0e_known = true;
 				st_.gear.c0e_reverse = rev;
-				st_.gear.known = true;
-				st_.gear.reverse = rev;
-				st_.gear.ms = ms;
-				if (g_chg)
+				if (update_reverse(st_.gear, ms) || src_chg)
 					chg |= kChgGear;
 			}
 			return chg;
@@ -164,16 +172,16 @@ u32 Tracker::feed_most(const ipc4::Most &m, u32 ms)
 		return changed ? kChgDriving : 0;
 	}
 
-	if (m.fblock == kFblockTemp && m.fct == kFctOilTemp && !p.empty()) {
+	if (m.fblock == kFblockTemp && m.fct == kFctUnitTemp && !p.empty()) {
 		u8 raw = p[0];
-		i16 tc = (i16)raw - 40;
-		bool changed = !st_.oil.known || st_.oil.raw != raw;
-		st_.oil.known = true;
-		st_.oil.raw = raw;
-		st_.oil.temp_c = tc;
-		st_.oil.updates++;
-		st_.oil.ms = ms;
-		return changed ? kChgOilTemp : 0;
+		i16 tc = (i16)raw - 100;
+		bool changed = !st_.unit_temp.known || st_.unit_temp.raw != raw;
+		st_.unit_temp.known = true;
+		st_.unit_temp.raw = raw;
+		st_.unit_temp.temp_c = tc;
+		st_.unit_temp.updates++;
+		st_.unit_temp.ms = ms;
+		return changed ? kChgUnitTemp : 0;
 	}
 
 	return 0;
@@ -261,14 +269,10 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 		}
 		st_.gear.rev_mask = r.subtag;
 		if (any) {
-			bool g_chg = !st_.gear.rev_known || st_.gear.rev_reverse != rev ||
-			             !st_.gear.known || st_.gear.reverse != rev;
+			bool src_chg = !st_.gear.rev_known || st_.gear.rev_reverse != rev;
 			st_.gear.rev_known = true;
 			st_.gear.rev_reverse = rev;
-			st_.gear.known = true;
-			st_.gear.reverse = rev;
-			st_.gear.ms = ms;
-			if (g_chg)
+			if (update_reverse(st_.gear, ms) || src_chg)
 				chg |= kChgGear;
 		}
 		break;
@@ -381,17 +385,17 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 			bool changed = false;
 			if ((r.subtag & 0x01) != 0) {
 				i16 ch0 = (i16)le16(p.data());
-				if (!st_.env.unit_known || st_.env.unit_d10 != ch0)
+				if (!st_.env.ch0_known || st_.env.ch0_d10 != ch0)
 					changed = true;
-				st_.env.unit_known = true;
-				st_.env.unit_d10 = ch0;
+				st_.env.ch0_known = true;
+				st_.env.ch0_d10 = ch0;
 			}
 			if ((r.subtag & 0x02) != 0) {
 				i16 ch1 = (i16)le16(p.data() + 2);
-				if (!st_.env.outside_known || st_.env.outside_d10 != ch1)
+				if (!st_.env.ch1_known || st_.env.ch1_d10 != ch1)
 					changed = true;
-				st_.env.outside_known = true;
-				st_.env.outside_d10 = ch1;
+				st_.env.ch1_known = true;
+				st_.env.ch1_d10 = ch1;
 			}
 			st_.env.temp_subtag = r.subtag;
 			st_.env.temp_updates++;
@@ -415,6 +419,22 @@ u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
 	}
 
 	return chg;
+}
+
+bool update_reverse(GearState &g, u32 ms)
+{
+	bool known = g.c0e_known || g.c10_known || g.rev_known;
+	// Prefer ch4 0C0E / 0C10 over ch5 REV: ch5 REV reports wheel rotation
+	// direction and stays "fwd" while stationary in reverse.
+	bool rev = (g.c0e_known || g.c10_known)
+		? ((g.c0e_known && g.c0e_reverse) || (g.c10_known && g.c10_reverse))
+		: (g.rev_known && g.rev_reverse);
+	bool changed = (g.known != known) || (g.reverse != rev);
+	g.known = known;
+	g.reverse = rev;
+	if (known)
+		g.ms = ms;
+	return changed;
 }
 
 } // namespace vehicle

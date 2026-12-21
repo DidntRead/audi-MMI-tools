@@ -13,13 +13,13 @@ Shared, read-only vehicle data library for the MMI 3G+ (`VEHICLE` group in
   - `DA01.0C0E` — engine running, blower level, reverse (`AudioParkingSystemActive`)
   - `DA01.0C0A` — clamp / energy state
   - `DD01.0405` — cluster distance pulse counter
-  - `FB01.0D06` — oil temperature (`raw - 40` °C `[inferred]`)
+  - `FB01.0D06` — internal MMI unit temperature (`raw - 100` °C `[confirmed]`)
   - `BAP 11.11` — car clock (`hh:mm:ss`)
   - `BAP 0A.1F` — reverse steering trajectory
 - **ch5** via `ipc_subscribe(5)` (never opens `/dev/ipc/ch5` directly):
   - `RIZ` (`0x02`), `SpeedoPulse` (`0x0D`) — wheel / speedo pulse counters
   - `REV` (`0x03`), `RevGear` (`0x0C`), `GearPosition` (`0x0E`) — wheel direction and gear
-  - `TEMPERATURE` (`0x0F`), `OutsideTemp` (`0x08`) — outside and internal temperature
+  - `TEMPERATURE` (`0x0F`), `OutsideTemp` (`0x08`) — internal MMI temperatures (`0x0F` `[confirmed]`), `OutsideTemp` (`0x08`, not seen on car)
   - `BrakeLightESP` (`0x06`), `TractionBrake` (`0x07`), `STR_ANGLE` (`0x04`),
     `RainSens` (`0x09`), `Wiper` (`0x0A`) — raw bytes for validation
   - `GYRO` (`0x01`), `3DAcceleration` (`0x10`) — internal IMU samples

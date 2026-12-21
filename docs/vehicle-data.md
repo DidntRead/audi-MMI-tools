@@ -175,11 +175,15 @@ not decoded yet.
 
 All 1,364 bytes parse [confirmed]. The car was parked, matching the
 stationary counter. That the subtag-1 car sends one wheel counter rather
-than four is [inferred] from the mask. 12 °C fits the weather at capture time,
-so channel 1 is probably the outside temperature [inferred]; 490
-(49.0 °C?) may be a temperature inside the unit [unverified]. Steering
-angle, gear, brake and wiper records did not appear in 3 s with the car
-parked. Whether they need the ignition on or a moving car is [unknown].
+than four is [inferred] from the mask. Over an 18 min drive (0–68 km/h,
+reversing, wipers, P/N/D, parking brake), **only these same 5 tags** ever
+appeared on ch5 (`GYRO`, `RIZ`, `REV`, `TEMPERATURE`, `3DAcceleration`);
+`STR_ANGLE`, `BrakeLightESP`, `TractionBrake`, `OutsideTemp`, `RainSens`,
+`Wiper`, `RevGear`, `SpeedoPulse` and `GearPosition` never appeared
+[confirmed: vehicle_test]. `TEMPERATURE` channel 1 is an **internal head-unit
+temperature**, not outside temperature: it rose linearly from 15.8 to 32.7 °C
+over 18 min while outside air was 9–11.5 °C [confirmed: vehicle_test].
+Channel 0 (490 = 49.0 °C?) may be a second sensor inside the unit [unverified].
 
 ## 4. ndr and its file tree
 
@@ -428,7 +432,7 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 | `DA01.0C13` trailer | rare | always `00`, next to `DD01.0333` |
 | **`DD01.0405`** cluster, 2 bytes | ~1.2 s in town | byte 1 is a **counter that advances only while moving** (wraps at 0xFF), probably distance pulses [inferred: almost all telegrams came while moving]. Byte 0 is `08`, with short bursts `06 05 04 07` |
 | `DD01.0333` cluster, 6 bytes | rare | byte 1 flips `00`/`01` every few seconds |
-| **`FB01.0D06`**, 1 byte | +1 every 60–100 s | climbs steadily (`6f` → `7a` in 14 min, later `83` → `8b`), slower as it rises; followed by `FB01.0D11` `00 04`. Probably the **engine oil or coolant temperature** warming up (with offset −40: 71 → 99 °C); on another drive `67` → `88` in 36 min [inferred] |
+| **`FB01.0D06`**, 1 byte | +1 every 60–100 s | **internal MMI unit temperature, offset −100 °C** (`0x74` → `0x85` = 16 → 33 °C in exact lockstep with every integer °C of ch5 `TEMPERATURE` ch1, 15.8 → 32.7 °C, independent of engine oil temp <60–73 °C) [confirmed: vehicle_test]; followed by `FB01.0D11` `00 04` |
 | **BAP `0A.1F`**, 6 bytes | ~20 Hz, only in reverse | `00 dd aaaa bbbb`: two u16 LE values that fall smoothly from ~11000 to ~530 as the wheel turns; `dd` `10` or `20`. Looks like the **steering trajectory** (turning radii in cm, side in `dd`) [inferred] |
 | BAP `0A.12`, `0A.13`, `0A.15` | at reverse on/off | parking aid on/off (`0A.15` `f1 01` → `11 01` on, `10 00` → `00 00` off; `0A.12/13` `ff ff ff ff 00 00` / `… ee ee`) |
 | BAP `0B.16`, `0B.1A` | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
@@ -463,9 +467,9 @@ protocol work and B adds speed, steering and gear.
   ([rear-camera.md §3.3](rear-camera.md)).
 - Which buses the unit is wired to (§2).
 - §5.3: confirm `0C0E` byte 0 (fan up and down while parked), the BAP
-  `01.x`/`02.x` groups (seat heating, climate), `FB01.0D06` (against the
-  cluster's oil temperature) and the `DD01.0405` counter (against the
-  trip meter).
+  `01.x`/`02.x` groups (seat heating, climate), and the `DD01.0405` counter
+  (against the trip meter). (`FB01.0D06` is confirmed as internal unit
+  temperature, offset −100 °C, not oil temperature.)
 
 A shell script on the SD card answers most of these, no app needed:
 `ls -lR /dev/ndr /dev/navi` and `cat` each `debug/name/sensor/*` node once;
