@@ -370,13 +370,22 @@ std::string Dm642::paged_write(int nvts_pid, const std::vector<pure::WordPatch> 
 		}
 	}
 	unsigned bad = 0;
-	if (err.empty())
-		for (const pure::WordPatch &p : patches) {
-			u32 want = back ? p.old_v : p.new_v;
-			volatile u32 &w = word(p.addr);
-			w = want;
-			bad += w != want;
+	if (err.empty()) {
+		if (back) {
+			for (usize i = patches.size(); i-- > 0;) {
+				const pure::WordPatch &p = patches[i];
+				volatile u32 &w = word(p.addr);
+				w = p.old_v;
+				bad += w != p.old_v;
+			}
+		} else {
+			for (const pure::WordPatch &p : patches) {
+				volatile u32 &w = word(p.addr);
+				w = p.new_v;
+				bad += w != p.new_v;
+			}
 		}
+	}
 	dspp_reg = saved;
 	u32 dspp_back = dspp_reg;
 	unsigned held = log_us() - t0;

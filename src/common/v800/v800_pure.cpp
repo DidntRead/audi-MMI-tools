@@ -247,6 +247,71 @@ std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord>
 	return "";
 }
 
+std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRecord> &recs,
+                            std::vector<WordPatch> &out, bool tff)
+{
+	struct Patch {
+		u32 addr, old_v, new_v;
+		const char *what;
+	};
+	// Cave words MUST precede the hook branch so paged_write() writes the
+	// cave before redirecting execution; revert runs in reverse order.
+	const Patch base[] = {
+		{0x808607acu, 0x0213e05bu, 0x01bc22e4u, "lowlat cave: ldw codec"},
+		{0x808607b0u, 0x0211a264u, 0x02001828u, "lowlat cave: mvk 48, a4"},
+		{0x808607b4u, 0x020c9f83u, 0x02802428u, "lowlat cave: mvk 72, a5"},
+		{0x808607b8u, 0x01907b80u, 0x030010a8u, "lowlat cave: mvk 33, a6"},
+		{0x808607bcu, 0x00000000u, 0x00000000u, "lowlat cave: nop"},
+		{0x808607c0u, 0x018e0ca0u, 0x008c8a64u, "lowlat cave: ldw configured mark"},
+		{0x808607c4u, 0x01907078u, 0x010caa64u, "lowlat cave: ldw packet missing"},
+		{0x808607c8u, 0x01906078u, 0x000cca66u, "lowlat cave: ldw codec type"},
+		{0x808607ccu, 0x01bc82f4u, 0x02801928u, "lowlat cave: mvk 50, a5"},
+		{0x808607d0u, 0x00002000u, 0x00002000u, "lowlat cave: nop 2"},
+		{0x808607d4u, 0x023ca286u, 0x0f66dc10u, "lowlat cave: b 0x80813ea0"},
+		{0x808607d8u, 0x023c22e4u, 0x00780052u, "lowlat cave: addk -4096, b0"},
+		{0x808607dcu, 0x01bcc284u, 0x210000a8u, "lowlat cave: [b0] mvk 1, a2"},
+		{0x808607e0u, 0x00004000u, 0xb0800028u, "lowlat cave: [!a2] mvk 0, a1"},
+		{0x808607e4u, 0x0213e05bu, 0x00000000u, "lowlat cave: nop"},
+		{0x808607e8u, 0x0211c264u, 0x008caa74u, "lowlat cave: stw current mark"},
+		{0x80813e7cu, 0x01bc22e4u, 0x00992990u, "video task low-water hook branch"},
+		{0x80813e80u, 0x00002000u, 0x00008000u, "video task low-water hook nop 5"},
+		{0x808139d0u, 0x020000eau, 0x0200102au, "video task request threshold (64K -> 32 B)"},
+	};
+	const Patch tff_patches[] = {
+		{0x808624bcu, 0x0280a35au, 0x0284a35au, "H264BP path 1 top_field_first 0 -> 1"},
+		{0x80862c58u, 0x0280a35au, 0x0284a35au, "H264BP path 2 top_field_first 0 -> 1"},
+	};
+	std::vector<WordPatch> staged;
+	auto check_add = [&](const Patch &s) -> std::string {
+		u8 b[4];
+		if (!dsp_read(elf, recs, s.addr, b, 4))
+			return std::string(s.what) + ": not in the image";
+		u32 w = le32(b);
+		if (w != s.old_v) {
+			char msg[128];
+			std::snprintf(msg, sizeof(msg), "%s at 0x%08x: 0x%08x, not 0x%08x",
+			              s.what, (unsigned)s.addr, (unsigned)w, (unsigned)s.old_v);
+			return msg;
+		}
+		staged.push_back({s.addr, s.old_v, s.new_v, s.what});
+		return "";
+	};
+	for (const Patch &s : base) {
+		std::string err = check_add(s);
+		if (!err.empty())
+			return err;
+	}
+	if (tff) {
+		for (const Patch &s : tff_patches) {
+			std::string err = check_add(s);
+			if (!err.empty())
+				return err;
+		}
+	}
+	out.insert(out.end(), staged.begin(), staged.end());
+	return "";
+}
+
 std::string ntsc800(const std::vector<u32> &live, u32 dest, std::vector<WordPatch> &out)
 {
 	struct Field {

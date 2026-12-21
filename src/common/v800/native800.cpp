@@ -85,6 +85,13 @@ std::string Native::plan_dsp()
 {
 	plan_.clear();
 	std::string err = pure::dsp800_code(elf_, recs_, plan_);
+	if (err.empty() && lowlat_) {
+		std::string lerr = pure::dsp_lowlat_code(elf_, recs_, plan_, tff_);
+		if (!lerr.empty())
+			log_msg("v800: WARN low-latency DSP patches skipped: %s", lerr.c_str());
+		else
+			log_msg("v800: low-latency DSP patches planned (tff=%d)", tff_ ? 1 : 0);
+	}
 	pure::Cinit ntsc;
 	if (err.empty() && !pure::dsp_cinit(elf_, recs_, kCinitNtsc, ntsc))
 		err = "no NTSC table in the image";
@@ -104,10 +111,12 @@ std::string Native::plan_dsp()
 	return err;
 }
 
-std::string Native::prepare()
+std::string Native::prepare(bool lowlat, bool tff)
 {
 	if (prepared_)
 		return "";
+	lowlat_ = lowlat;
+	tff_ = tff;
 	std::string err = load_image();
 	if (err.empty())
 		err = dsp_.open();

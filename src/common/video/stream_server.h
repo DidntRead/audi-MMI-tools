@@ -83,6 +83,9 @@ public:
 	// Serve stream (configured, outliving the server) at path. "" or what
 	// failed.
 	std::string start(const char *path, StreamSource *stream);
+	// End of stream (stream->finish()), wait briefly for the server thread
+	// to reply EOF to any blocked reads before the client closes.
+	void flush_eof();
 	// End of stream (stream->finish()), waiting reads get what is there,
 	// then the path goes away and the thread stops.
 	void stop();

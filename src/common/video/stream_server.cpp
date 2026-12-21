@@ -38,7 +38,7 @@ constexpr unsigned kNoteReads = 40;     // reads noted in detail
 // player's attach call stuck behind it. Counted as far reads.
 constexpr unsigned kFarS = 10;
 constexpr usize kMaxNotes = 400;
-constexpr long kTickNs = 10 * 1000000L; // dispatch timeout: serve the queue
+constexpr long kTickNs = 2 * 1000000L; // dispatch timeout: serve the queue
 
 // Our attribute: the iofunc one first, so the library's pointer is ours.
 struct Attr {
@@ -445,6 +445,21 @@ std::string StreamServer::start(const char *path, StreamSource *stream)
 	impl_ = d;
 	thread_ = std::thread([d] { d->run(); });
 	return "";
+}
+
+void StreamServer::flush_eof()
+{
+	if (impl_ == nullptr)
+		return;
+	impl_->stream->finish();
+	for (int i = 0; i < 5; i++) {
+		{
+			std::lock_guard<std::mutex> lock(impl_->mu);
+			if (impl_->st.waiting_now == 0)
+				return;
+		}
+		usleep(2 * 1000);
+	}
 }
 
 void StreamServer::stop()

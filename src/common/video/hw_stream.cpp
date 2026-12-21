@@ -79,8 +79,10 @@ void HwStream::stop(bool keep_video)
 	if (video_on_ && !keep_video)
 		vout::hide();
 	video_on_ = false;
-	if (server_.running())
+	if (server_.running()) {
 		stream_.finish();
+		server_.flush_eof();
+	}
 	if (playing_) {
 		player_.poll({});
 		player_.close();

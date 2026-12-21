@@ -182,6 +182,21 @@ void test_unit_image()
 	std::vector<pure::WordPatch> tab;
 	err = pure::ntsc800(live, ntsc.dest, tab);
 	CHECK_STR(err.c_str(), "");
+	// low-latency patches on the unit's own image
+	std::vector<pure::WordPatch> ll;
+	err = pure::dsp_lowlat_code(elf, recs, ll, true);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(ll.size(), 21u);
+	// cave words precede hook branch
+	CHECK_EQ(ll[0].addr, 0x808607acu);
+	CHECK_EQ(ll[16].addr, 0x80813e7cu);
+	CHECK_EQ(ll[18].addr, 0x808139d0u);
+	CHECK_EQ(ll[19].addr, 0x808624bcu);
+	CHECK_EQ(ll[20].addr, 0x80862c58u);
+	ll.clear();
+	err = pure::dsp_lowlat_code(elf, recs, ll, false);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(ll.size(), 19u);
 	CHECK_EQ(tab.size(), 13);
 	CHECK_EQ(tab[0].addr, 0x808f3be0);
 	CHECK_EQ(tab[0].old_v, 0x00f002d0);
@@ -526,11 +541,82 @@ void test_video_strs()
 	CHECK(pure::rect_str(false, src, dst) == "src 0,0-720,480 -> dst 0,0-800,480");
 }
 
+void test_dsp_lowlat()
+{
+	auto put_w = [](std::vector<u8> &v, u32 val) {
+		u8 b[4];
+		put32(b, val);
+		v.insert(v.end(), b, b + 4);
+	};
+	// Synthetic records covering all low-latency patch sites
+	std::vector<u8> rec_req;
+	put_w(rec_req, 0x020000eau);
+	std::vector<u8> rec_hook;
+	put_w(rec_hook, 0x01bc22e4u);
+	put_w(rec_hook, 0x00002000u);
+	std::vector<u8> rec_cave;
+	const u32 cave_old[] = {
+		0x0213e05bu, 0x0211a264u, 0x020c9f83u, 0x01907b80u,
+		0x00000000u, 0x018e0ca0u, 0x01907078u, 0x01906078u,
+		0x01bc82f4u, 0x00002000u, 0x023ca286u, 0x023c22e4u,
+		0x01bcc284u, 0x00004000u, 0x0213e05bu, 0x0211c264u,
+	};
+	for (u32 w : cave_old)
+		put_w(rec_cave, w);
+	std::vector<u8> rec_tff1, rec_tff2;
+	put_w(rec_tff1, 0x0280a35au);
+	put_w(rec_tff2, 0x0280a35au);
+
+	std::vector<u8> elf = make_elf({
+		{0x808139d0u, rec_req},
+		{0x80813e7cu, rec_hook},
+		{0x808607acu, rec_cave},
+		{0x808624bcu, rec_tff1},
+		{0x80862c58u, rec_tff2},
+	});
+	std::vector<pure::DspRecord> recs;
+	std::string err = pure::parse_dsp_image(elf, recs);
+	CHECK_STR(err.c_str(), "");
+	std::vector<pure::WordPatch> out;
+	err = pure::dsp_lowlat_code(elf, recs, out, true);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(out.size(), 21u);
+	// cave before hook branch, hook branch before req threshold
+	usize idx_cave = 0, idx_branch = 0;
+	for (usize i = 0; i < out.size(); i++) {
+		if (out[i].addr == 0x808607acu)
+			idx_cave = i;
+		if (out[i].addr == 0x80813e7cu)
+			idx_branch = i;
+	}
+	CHECK(idx_cave < idx_branch);
+	out.clear();
+	err = pure::dsp_lowlat_code(elf, recs, out, false);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(out.size(), 19u);
+
+	// Mismatched old word must fail without appending anything
+	rec_req[0] ^= 0xff;
+	elf = make_elf({
+		{0x808139d0u, rec_req},
+		{0x80813e7cu, rec_hook},
+		{0x808607acu, rec_cave},
+		{0x808624bcu, rec_tff1},
+		{0x80862c58u, rec_tff2},
+	});
+	err = pure::parse_dsp_image(elf, recs);
+	CHECK_STR(err.c_str(), "");
+	out.clear();
+	CHECK(!pure::dsp_lowlat_code(elf, recs, out, true).empty());
+	CHECK_EQ(out.size(), 0u);
+}
+
 int main()
 {
 	test_pci_info();
 	test_dsp_image();
 	test_unit_image();
+	test_dsp_lowlat();
 	test_annotate();
 	test_asinfo();
 	test_in_ranges();
