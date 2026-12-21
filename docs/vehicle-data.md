@@ -480,7 +480,7 @@ of §5.1; BAP payloads are `lsg.fid: payload`.
 | BAP `0B.16`, `0B.1A` (RVC/VPS) | at reverse on/off | camera session ([rear-camera.md §3.3](rear-camera.md)); `0B.16` also took `18` and `28` while reversing |
 | BAP `09.11` (Ext light), `0C.10` (Door lock) | at low speed | both toggle around the 2–3 km/h crossings of `0C10`: `09.11` is `01` below ~3 km/h, `0C.10` is `01` when coming to a stop [inferred] |
 | BAP `01.1C/1D/22/23`, `02.1C/1D/22/23` (AC / AC Slave) | on change | climate / seat-heating fields changing in lockstep (`04`–`06`, `02`–`04`) alongside `01.1B/21`, `02.1B/21` (`64 00`, `69 00`) and `01.16/17` |
-| BAP `0F.*` (BC, DF 4.3) | varies | Board computer (`MMI3GApplication` `processStatusBordcomputer` @ `0x0837c652`) [confirmed]: `0F.15` instantaneous consumption (`u16 LE` `<= 0x0fff` + `u8` unit `1..4`: l/100km, km/l, mpg UK, mpg US), `0F.16` range (`u16 LE` `<= 0x3fff` + `u8` unit `1`=km/`2`=mi), `0F.17` odometer (`u32 LE` `<= 0x400000` + `u8` unit `1`/`2`), `0F.18`/`1C`/`20` ST/LT/cycle avg consumption (same layout as `0F.15`), `0F.24` time to refuel (`u16 LE` `<= 0x3fff`), `0F.27` tank level (`u8` `0..100` %, invalid `>= 0x65`), `0F.2A` statistic current avg consumption (`u8` unit `0..3`, `u16 LE`; seen on car), `0F.2B` statistic avg consumption (`u8` trip, `u8` val cnt, `u8` unit `0..3`, `u16 LE`; seen on car every 300 s). Invalid sentinels on `0F.2A`/`2B`: `0xfff0..0xfffc`, `0xffff`. Which FIDs are emitted depends on the instrument cluster's BAP LSG `0x0F` config. |
+| BAP `0F.*` (BC, DF 3.1 / 4.3) | varies | Board computer (`MMI3GApplication` `processStatusBordcomputer` @ `0x0837c652`, HMI `lsd.jxe` `CombiProcessor` / `HybridProcessor`) [confirmed]: `0F.15` instantaneous consumption (`u16 LE` `<= 0x0fff` in `0.1` units + `u8` unit `1`=l/100km, `2`=km/l, `3`=mpg, `4`=l/h), `0F.16` range (`u16 LE` `<= 0x3fff` + `u8` unit `1`=km/`2`=mi), `0F.17` odometer (`u32 LE` `<= 0x400000` + `u8` unit `1`/`2`), `0F.18`/`1C`/`20` ST/LT/cycle avg consumption (same `0.1` layout as `0F.15`), `0F.24` time to refuel (`u16 LE` `<= 0x3fff`), `0F.27` tank level (`u8` `0..100` %, invalid `>= 0x65`), **`0F.2A`** statistic current avg consumption (`u8` unit `1`=l/100km, `2`=km/l, `3`=mpg; `u16 LE` in **`0.01` units**; valid `<= 0xfff0`, `0xfffd` = overflow/`>max`; broadcast passively on the car), **`0F.2B`** statistic avg consumption (`u8` trip, `u8` val cnt, `u8` unit `1..3`, `u16 LE` in **`0.01` units**; broadcast passively every 300 s). On a 20-minute drive on this car, only `0F.2A` and `0F.2B` appeared on ch4 (`0F.15`–`0F.27` and `DA01.0C11` were not emitted passively) [confirmed]. |
 | BAP `11.11` (Clock) | 1 s | car clock (`hh mm ss`, §5.1) |
 
 MOST `0x0E24` (`Diagnose_01`: 20-bit odometer + date/time, unpacked in
@@ -513,9 +513,9 @@ For read-only apps, `src/common/vehicle` combines routes B and E safely
   `LowLevel` messages.
 - Whether a tunnel with AUTO lights is what gives the short daytime
   `0x0C0D` ramp (§5.2).
-- Which BAP `0F` (BC) FIDs (`0F.15`–`0F.27`) the car's cluster actually
-  broadcasts passively on ch4 alongside `0F.2A`/`0F.2B` (or whether some
-  require HMI/BC menu interaction).
+- Whether BAP `0F.15`–`0F.27` (tank level, range, odometer, inst/ST/LT
+  consumption) are supported at all by this instrument cluster (only `0F.2A`
+  and `0F.2B` appeared passively during a 20-minute drive).
 - Scaling of `DD01.0405`'s distance counter and ch5 `RIZ` ticks per metre.
 
 ## 8. Sources

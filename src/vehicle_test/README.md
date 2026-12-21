@@ -57,6 +57,9 @@ Run on the car (~18 min drive, 0–68 km/h, reversing, wipers, P/N/D, parking br
   `0C0E`/`0C10` over `ch5 REV`.
 - **Driving state (`DA01.0C10`)**: `moving`/`standstill` tracked reliably; `byte 5` flipped around
   1.0–1.9 km/h up / 0.5–0.9 km/h down, and `byte 4` around 15.1–16.8 km/h up / 4.0–4.7 km/h down.
-- **Channels**: 4,191 ch4 telegrams and 31,526 ch5 records parsed with zero gaps or skipped bytes.
-- Center-knob press marking (`CH8_MAIN_KNOB_PRESS`) was fixed after this run; rebuilt and host-tested
-  (`tests/test_vehicle.cpp`).
+- **Channels**: 4,878 ch4 telegrams and 35,237 ch5 records parsed with zero gaps or skipped bytes.
+- **Board Computer (`BAP 0F`)**: only `0F.2A` (current statistic avg consumption) and `0F.2B`
+  (periodic 300 s statistic avg consumption) broadcast passively on ch4 (`0F.15`–`0F.27` and
+  `DA01.0C11` were not emitted during a 20-minute drive). Both use `0.01` units (`val / 100`,
+  `0xfffd` = `>max` overflow) with unit byte `1` = `l/100km`, `2` = `km/l`, `3` = `mpg`
+  (confirmed in `MMI3GApplication` `0x0837c652` and `lsd.jxe` `CombiProcessor`).

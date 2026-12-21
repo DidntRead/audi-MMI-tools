@@ -79,8 +79,8 @@ const char *cons_unit(u8 u)
 	switch (u) {
 	case 1: return "l/100";
 	case 2: return "km/l";
-	case 3: return "mpgUK";
-	case 4: return "mpgUS";
+	case 3: return "mpg";
+	case 4: return "l/h";
 	default: return "?";
 	}
 }
@@ -88,10 +88,9 @@ const char *cons_unit(u8 u)
 const char *stat_unit(u8 u)
 {
 	switch (u) {
-	case 0: return "l/100";
-	case 1: return "km/l";
-	case 2: return "mpgUK";
-	case 3: return "mpgUS";
+	case 1: return "l/100";
+	case 2: return "km/l";
+	case 3: return "mpg";
 	default: return "?";
 	}
 }
@@ -102,6 +101,19 @@ std::string fmt_cons(bool known, u16 val, u8 u)
 		return "-";
 	char b[32];
 	std::snprintf(b, sizeof(b), "%u.%u%s", (unsigned)(val / 10), (unsigned)(val % 10), cons_unit(u));
+	return b;
+}
+
+std::string fmt_stat_cons(bool known, u16 val, u8 u)
+{
+	if (!known)
+		return "-";
+	char b[32];
+	if (val == vehicle::kBcStatOverflow)
+		std::snprintf(b, sizeof(b), ">max(%s)", stat_unit(u));
+	else
+		std::snprintf(b, sizeof(b), "%u.%02u%s", (unsigned)(val / 100), (unsigned)(val % 100),
+		              stat_unit(u));
 	return b;
 }
 
@@ -166,16 +178,18 @@ std::string fmt_summary(const vehicle::State &v, const cargps::Latest &g, bool h
 	std::string odo = v.fuel.odometer_known
 		? (std::to_string(v.fuel.odometer) + dist_unit(v.fuel.odometer_unit))
 		: "-";
+	std::string s2a = fmt_stat_cons(v.fuel.stat_cur_known, v.fuel.stat_cur_cons, v.fuel.stat_cur_unit);
+	std::string s2b = fmt_stat_cons(v.fuel.stat_avg_known, v.fuel.stat_avg_cons, v.fuel.stat_avg_unit);
 	std::snprintf(b, sizeof(b),
 	              "utemp=%s night=%s mov=%s rev=%s 0C10=%u.%02u ch1=%s gps=%s "
-	              "tank=%s rng=%s odo=%s 0F=0x%llx ch4=%u ch5=%u tags=0x%08x",
+	              "tank=%s rng=%s odo=%s 2A=%s 2B=%s 0F=0x%llx ch4=%u ch5=%u tags=0x%08x",
 	              ut.c_str(), night.c_str(),
 	              v.driving.known ? (v.is_moving() ? "yes" : "no")
 	                              : (v.wheels.riz_known ? (v.wheels.moving ? "w:yes" : "w:no") : "-"),
 	              v.gear.known ? (v.gear.reverse ? "REV" : "fwd") : "-",
 	              (unsigned)(v.driving.speed_ckmh / 100), (unsigned)(v.driving.speed_ckmh % 100),
 	              ch1_t.c_str(), gps_spd.c_str(),
-	              tank.c_str(), rng.c_str(), odo.c_str(),
+	              tank.c_str(), rng.c_str(), odo.c_str(), s2a.c_str(), s2b.c_str(),
 	              (unsigned long long)v.fuel.bc_fids_seen,
 	              v.stats.ch4_telegrams, v.stats.ch5_records, v.stats.ch5_tags_low);
 	return b;
@@ -295,20 +309,19 @@ std::vector<std::string> build_lines(const vehicle::State &v, const cargps::Late
 	              c_inst.c_str(), c_st.c_str(), c_lt.c_str(), c_cy.c_str());
 	lines.emplace_back(b);
 
-	// 11. BC Stats & seen FIDs (BAP 0F.2A / 0F.2B)
-	char s2a[32] = "-";
-	if (v.fuel.stat_cur_known)
-		std::snprintf(s2a, sizeof(s2a), "%u(%s)", (unsigned)v.fuel.stat_cur_cons,
-		              stat_unit(v.fuel.stat_cur_unit));
-	char s2b[40] = "-";
-	if (v.fuel.stat_avg_known)
-		std::snprintf(s2b, sizeof(s2b), "t%u/#%u=%u(%s)", (unsigned)v.fuel.stat_trip,
-		              (unsigned)v.fuel.stat_val_cnt, (unsigned)v.fuel.stat_avg_cons,
-		              stat_unit(v.fuel.stat_avg_unit));
+	// 11. BC Stats & seen FIDs (BAP 0F.2A / 0F.2B, 0.01 units)
+	std::string s2a = fmt_stat_cons(v.fuel.stat_cur_known, v.fuel.stat_cur_cons, v.fuel.stat_cur_unit);
+	char s2b[48] = "-";
+	if (v.fuel.stat_avg_known) {
+		std::string sv = fmt_stat_cons(true, v.fuel.stat_avg_cons, v.fuel.stat_avg_unit);
+		std::snprintf(s2b, sizeof(s2b), "t%u/#%u=%s", (unsigned)v.fuel.stat_trip,
+		              (unsigned)v.fuel.stat_val_cnt, sv.c_str());
+	}
 	std::string fids = fmt_bc_fids(v.fuel.bc_fids_seen);
-	if (fids.size() > 26)
-		fids.resize(26);
-	std::snprintf(b, sizeof(b), "BC Stat (0F):         2A=%s | 2B=%s | fids:%s", s2a, s2b, fids.c_str());
+	if (fids.size() > 22)
+		fids.resize(22);
+	std::snprintf(b, sizeof(b), "BC Stat (0F):         2A=%s | 2B=%s | fids:%s",
+	              s2a.c_str(), s2b, fids.c_str());
 	lines.emplace_back(b);
 
 	// 12. Internal temps (ch5 0x0F)
@@ -469,6 +482,9 @@ int main(int argc, char *argv[])
 	u16 last_range = 0;
 	bool last_odo_known = false;
 	u32 last_odo = 0;
+	bool last_s2b_known = false;
+	u8 last_s2b_trip = 0, last_s2b_cnt = 0;
+	u16 last_s2b_val = 0;
 
 	while (!quit::stopping()) {
 		unsigned now = log_ms();
@@ -526,7 +542,11 @@ int main(int argc, char *argv[])
 			               (v.fuel.range_known &&
 			                (!last_range_known || v.fuel.range != last_range)) ||
 			               (v.fuel.odometer_known &&
-			                (!last_odo_known || v.fuel.odometer != last_odo));
+			                (!last_odo_known || v.fuel.odometer != last_odo)) ||
+			               (v.fuel.stat_avg_known &&
+			                (!last_s2b_known || v.fuel.stat_trip != last_s2b_trip ||
+			                 v.fuel.stat_val_cnt != last_s2b_cnt ||
+			                 v.fuel.stat_avg_cons != last_s2b_val));
 			if (notable) {
 				last_tank_info = v.fuel.tank_info_known;
 				last_tank_warn = v.fuel.tank_warn_raw;
@@ -537,14 +557,18 @@ int main(int argc, char *argv[])
 				last_range = v.fuel.range;
 				last_odo_known = v.fuel.odometer_known;
 				last_odo = v.fuel.odometer;
-				log_msg("fuel: tank=%s 0C11=%u/%u rng=%s odo=%s inst=%s st=%s lt=%s",
+				last_s2b_known = v.fuel.stat_avg_known;
+				last_s2b_trip = v.fuel.stat_trip;
+				last_s2b_cnt = v.fuel.stat_val_cnt;
+				last_s2b_val = v.fuel.stat_avg_cons;
+				log_msg("fuel: tank=%s 0C11=%u/%u rng=%s odo=%s 2A=%s 2B=t%u/#%u:%s",
 				        v.fuel.tank_pct_known ? (std::to_string(v.fuel.tank_pct) + "%").c_str() : "-",
 				        (unsigned)v.fuel.tank_warn_raw, (unsigned)v.fuel.tank_status_raw,
 				        v.fuel.range_known ? (std::to_string(v.fuel.range) + dist_unit(v.fuel.range_unit)).c_str() : "-",
 				        v.fuel.odometer_known ? (std::to_string(v.fuel.odometer) + dist_unit(v.fuel.odometer_unit)).c_str() : "-",
-				        fmt_cons(v.fuel.inst_cons_known, v.fuel.inst_cons, v.fuel.inst_cons_unit).c_str(),
-				        fmt_cons(v.fuel.st_avg_known, v.fuel.st_avg_cons, v.fuel.st_avg_unit).c_str(),
-				        fmt_cons(v.fuel.lt_avg_known, v.fuel.lt_avg_cons, v.fuel.lt_avg_unit).c_str());
+				        fmt_stat_cons(v.fuel.stat_cur_known, v.fuel.stat_cur_cons, v.fuel.stat_cur_unit).c_str(),
+				        (unsigned)v.fuel.stat_trip, (unsigned)v.fuel.stat_val_cnt,
+				        fmt_stat_cons(v.fuel.stat_avg_known, v.fuel.stat_avg_cons, v.fuel.stat_avg_unit).c_str());
 			}
 		}
 		if ((chg & vehicle::kChgNewTag) != 0) {

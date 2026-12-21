@@ -260,8 +260,9 @@ void test_ch4_signals()
 	CHECK(tr.state().fuel.refuel_time_known);
 	CHECK_EQ(tr.state().fuel.refuel_time, 300);
 
-	// BAP 0F.2A & 0F.2B (captured car frames; 0xFFFF invalid sentinel ignored)
-	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x01, 0x3d, 0x23}), 5800);
+	// BAP 0F.2A & 0F.2B (0.01 units, unit 1=l/100km, 2=km/l, 3=mpg; 0xfffd=overflow;
+	// 0xfff1..0xfffc, 0xfffe, 0xffff and unit 0 ignored)
+	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x01, 0x3d, 0x23}), 5800); // 90.21 l/100km
 	CHECK_EQ(c, vehicle::kChgFuel);
 	CHECK(tr.state().fuel.stat_cur_known);
 	CHECK_EQ(tr.state().fuel.stat_cur_unit, 1);
@@ -269,19 +270,28 @@ void test_ch4_signals()
 
 	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x01, 0xff, 0xff}), 5810);
 	CHECK_EQ(c, 0);
+	c = tr.feed_ch4(make_bap(0x0F, 0x2A, {0x00, 0x52, 0x03}), 5812);
+	CHECK_EQ(c, 0);
 	CHECK_EQ(tr.state().fuel.stat_cur_cons, 0x233d);
 
-	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x03, 0x01, 0x50, 0x00}), 5820);
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x03, 0x01, 0x52, 0x03}), 5820); // 8.50 l/100km
 	CHECK_EQ(c, vehicle::kChgFuel);
 	CHECK(tr.state().fuel.stat_avg_known);
 	CHECK_EQ(tr.state().fuel.stat_trip, 0x94);
 	CHECK_EQ(tr.state().fuel.stat_val_cnt, 0x03);
 	CHECK_EQ(tr.state().fuel.stat_avg_unit, 1);
-	CHECK_EQ(tr.state().fuel.stat_avg_cons, 0x0050);
+	CHECK_EQ(tr.state().fuel.stat_avg_cons, 850);
 
-	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x04, 0x01, 0xf5, 0xff}), 5830);
+	// 0xfffd = overflow (>max), accepted; 0xfff5 / 0xfffe ignored
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x04, 0x01, 0xfd, 0xff}), 5825);
+	CHECK_EQ(c, vehicle::kChgFuel);
+	CHECK_EQ(tr.state().fuel.stat_avg_cons, vehicle::kBcStatOverflow);
+
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x05, 0x01, 0xf5, 0xff}), 5830);
 	CHECK_EQ(c, 0);
-	CHECK_EQ(tr.state().fuel.stat_avg_cons, 0x0050);
+	c = tr.feed_ch4(make_bap(0x0F, 0x2B, {0x94, 0x05, 0x01, 0xfe, 0xff}), 5832);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().fuel.stat_avg_cons, vehicle::kBcStatOverflow);
 }
 
 void test_ch5_signals()

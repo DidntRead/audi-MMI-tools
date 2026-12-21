@@ -24,7 +24,8 @@ u32 le32(const u8 *p)
 
 bool valid_stat_cons(u16 v)
 {
-	return (v < 0xfff0u || v > 0xfffcu) && v != 0xffffu;
+	// Matches lsd.jxe CombiProcessor.e(I)Z: 0..0xfff0 valid (0.01 units), 0xfffd overflow.
+	return v <= 0xfff0u || v == kBcStatOverflow;
 }
 
 bool mark_tag(Stats &s, u8 tag)
@@ -364,7 +365,7 @@ u32 Tracker::feed_bap(const ipc4::BapFn &f, u32 ms)
 			if (p.size() >= 3) {
 				u8 u = p[0];
 				u16 v = le16(p.data() + 1);
-				if (u <= 3 && valid_stat_cons(v)) {
+				if (u >= 1 && u <= 3 && valid_stat_cons(v)) {
 					if (!st_.fuel.stat_cur_known || st_.fuel.stat_cur_unit != u ||
 					    st_.fuel.stat_cur_cons != v)
 						changed = true;
@@ -381,7 +382,7 @@ u32 Tracker::feed_bap(const ipc4::BapFn &f, u32 ms)
 				u8 cnt = p[1];
 				u8 u = p[2];
 				u16 v = le16(p.data() + 3);
-				if (u <= 3 && valid_stat_cons(v)) {
+				if (u >= 1 && u <= 3 && valid_stat_cons(v)) {
 					if (!st_.fuel.stat_avg_known || st_.fuel.stat_trip != trip ||
 					    st_.fuel.stat_val_cnt != cnt || st_.fuel.stat_avg_unit != u ||
 					    st_.fuel.stat_avg_cons != v)

@@ -51,6 +51,7 @@ constexpr u8  kBapFidBcRefuel   = 0x24;
 constexpr u8  kBapFidBcTankLvl  = 0x27;
 constexpr u8  kBapFidBcStatCur  = 0x2A;
 constexpr u8  kBapFidBcStatAvg  = 0x2B;
+constexpr u16 kBcStatOverflow   = 0xfffdu; // >max / infinite consumption (e.g. idling)
 constexpr u8  kBapLsgClock      = 0x11;
 constexpr u8  kBapFidClockTime  = 0x11;
 
@@ -219,7 +220,7 @@ struct Fuel {
 	u8 odometer_unit = 0;
 
 	// BAP 0F.15 / 0F.18 / 0F.1C / 0F.20 consumption (0.1 units, u16 LE <= 0x0fff;
-	// unit: 1=l/100km, 2=km/l, 3=mpg UK, 4=mpg US)
+	// unit: 1=l/100km, 2=km/l, 3=mpg, 4=l/h)
 	bool inst_cons_known = false;
 	u16 inst_cons = 0;
 	u8 inst_cons_unit = 0;
@@ -240,12 +241,13 @@ struct Fuel {
 	bool refuel_time_known = false;
 	u16 refuel_time = 0;
 
-	// BAP 0F.2A BCStatisticCurrentAverageConsumption (unit: 0..3, u16 LE)
+	// BAP 0F.2A BCStatisticCurrentAverageConsumption (0.01 units, u16 LE <= 0xfff0
+	// or kBcStatOverflow 0xfffd; unit: 1=l/100km, 2=km/l, 3=mpg)
 	bool stat_cur_known = false;
 	u8 stat_cur_unit = 0;
 	u16 stat_cur_cons = 0;
 
-	// BAP 0F.2B BCStatisticAverageConsumption (trip, val_cnt, unit: 0..3, u16 LE)
+	// BAP 0F.2B BCStatisticAverageConsumption (trip, val_cnt, unit 1..3, 0.01 units)
 	bool stat_avg_known = false;
 	u8 stat_trip = 0;
 	u8 stat_val_cnt = 0;
