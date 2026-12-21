@@ -8,21 +8,36 @@ with the unit's video path set for 800 in RAM
 Before the video, and after it, the MMI shows a status page.
 
 - **Run:** `android_auto <sd_path> [audio=0|1|all] [video=800|off]
-  [rect=full|inset|auto|whole] [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1]
-  [night=auto|day|night]` — runs until the SD card is pulled or
-  SIGTERM/INT/HUP.
+  [rect=full|inset|auto|whole] [sizein=0|1] [lowlat=0|1] [tff=0|1]
+  [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] [ctrl=0|PORT]
+  [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]` — runs until the
+  SD card is pulled or SIGTERM/INT/HUP.
   - `audio=`: by default only Android Auto's system sounds are offered, so
     the phone plays music and navigation itself (its speaker, or Bluetooth
     to the car). `all` also offers media and guidance, which then go silent
     (the app counts and drops all sound); `0` offers none.
-  - `night=`: `auto` (default) from the car's GPS time and position, `day`
-    or `night` fixed.
+  - `night=`: `auto` (default) prefers live vehicle headlights/interior
+    light (`DA01.0C0D` via [common/vehicle](../common/vehicle/vehicle.h))
+    and falls back to GPS sunrise/sunset; `day` or `night` fixed.
   - `video=off`: the video is counted and dropped, nothing is patched.
   - `rect=`: io-media's picture rectangle at the start (default `inset`);
-    the main knob, turned while the video runs, goes to the next one
-    (full → inset → auto → whole). Destinations in
-    [native800.h](../common/v800/native800.h).
+    the bottom-left softkey (in `keys=aa` mode, or the main knob in
+    `keys=rect`) goes to the next one (full → inset → auto → whole).
+    Destinations in [native800.h](../common/v800/native800.h).
   - `sizein=0`: the capture stays at 720 samples a line (default 800).
+  - `lowlat=`: `1` (default) applies reversible P1001 DSP low-water and
+    request-threshold RAM patches; `0` disables them.
+  - `tff=`: `1` (default) patches H264BP `top_field_first` 0→1 for weave
+    deinterlacing; `0` leaves it untouched.
+  - `touch=`: `0` (default) omits the touchscreen from `InputSourceService`
+    so Android Auto uses rotary focus-ring mode; `1` advertises a touchscreen.
+  - `keys=`: `aa` (default) routes `buttons::Hub` knob/panel keys to Android
+    Auto (bottom-left softkey cycles `rect=`); `rect` restores
+    knob-cycles-rect; `off` disables the button listener.
+  - `drive=`: `auto` (default) reads LHD/RHD dynamically from
+    `MMI3GApplication` (falling back to LHD); `lhd` / `rhd` forces it.
+  - `ctrl=`: loopback TCP control port (`127.0.0.1:37001` default; `0`
+    disables).
   - `frame_kb=N`: every frame padded to N KB, bigger ones dropped
     (default 160).
   - `fps=N` (`video=off` only): video acks at most N per second (default 0
@@ -52,13 +67,17 @@ Before the video, and after it, the MMI shows a status page.
 
 - **The unit set for 800** ([common/v800/native800.h](../common/v800/native800.h)),
   at start, before any phone: io-media's size check, ~5 s of a 720×480 video
-  at 25 fps (io-media restarts its capture), the DSP's decoder, frame pool and
-  NTSC table. At the end all of it goes back and a 720 video plays 2 s more
-  (not shown). Steps and checks: [docs/hw-vid-research.md §3](../../docs/hw-vid-research.md).
+  at 25 fps (io-media restarts its capture), the DSP's decoder, frame pool,
+  NTSC table, and (when `lowlat=1` / `tff=1`) reversible P1001 C64x
+  low-water/request-threshold cave and `top_field_first` patches. At the end
+  all of it goes back in reverse order (hook branch unhooked before restoring
+  the cave) and a 720 video plays 2 s more (not shown). Steps and checks:
+  [docs/hw-vid-research.md §3](../../docs/hw-vid-research.md).
 - **Video** ([native.cpp](native.cpp)): each codec config starts an
-  `HwStream` (30 fps, frames padded to `frame_kb`); frames that arrive while
-  it is being made are kept and go in first (Android Auto's first IDR
-  follows its codec config at once). 2 s after the graph plays, the
+  `HwStream` (30 fps, frames padded to `frame_kb`, 2 ms `StreamServer` tick,
+  `flush_eof()` on stop); frames that arrive while it is being made are kept
+  and go in first, and the newest IDR is retained (`kLastIdrMaxAgeMs = 1000`)
+  to seed fast restarts. 2 s after the graph plays, the
   capture records take 800 samples a line (`SIZE_IN`, held once a second);
   io-media's picture rectangle is set. While the rear camera is up the
   stream goes on behind it, with `SIZE_IN` back at 720 and io-media's fit
@@ -72,18 +91,33 @@ Before the video, and after it, the MMI shows a status page.
   [common/cargps](../common/cargps/cargps.h)) goes to Android Auto as its
   location sensor, once a second while the fix is valid; the phone's GPS
   is never used. `gps=0` offers no location.
-- **Night mode:** from the car's GPS time (UTC, taken only with a fix, then
-  carried on by the monotonic clock) and position: night from sunset + 15
-  min to sunrise − 15 min, NOAA's approximation as in the phone app's
-  `NightMode.kt` ([common/cargps/sun.h](../common/cargps/sun.h)); worked
-  out every 10 s, sent on each change. Day until the first fix after the
-  start. Built, not yet on the car.
+- **Night mode & vehicle sensors:** `common/vehicle` supplies live
+  headlights/interior light (`DA01.0C0D`, preferred over GPS sunrise/sunset
+  from [common/cargps/sun.h](../common/cargps/sun.h)), `aa_driving_status`,
+  and gear (sensor 8). GPS fallback uses NOAA's approximation (night from
+  sunset + 15 min to sunrise − 15 min), checked every 10 s and sent on change.
+- **Driver position** ([unit_cfg.h](unit_cfg.h)): `drive=auto` streams the
+  on-disk `MMI3GApplication` ELF (~64 KB buffer) to locate
+  `CCarServicePresCtrl::processEvent`'s steering globals (IOC key `0x100002`,
+  not persisted on SH-4) and reads those 5 bytes read-only from
+  `/proc/<pid>/as`; sets `ServiceDiscoveryResponse` field 6 and default RGI
+  traffic side. Falls back to LHD if unavailable or unread.
+- **Control socket** ([ctrl.h](ctrl.h)): loopback TCP server on
+  `127.0.0.1:37001` speaking the `mmi3g-endgame` line protocol (`SESSION`,
+  `VIDEO`, `NAV*` with `NavCache` dedup, `AAM*`, inbound `K P/R/T/M`, `SHOWN`,
+  `QUIT`) with state replay on connect. On QNX 6.3.2 it loads `libsocket.so.2`
+  via `dlopen`/`dlsym`.
 - **USB:** the AOA host from audi_stream_receiver ([common/aoa_host.cpp](../common/aoa_host.cpp)),
   announcing itself as `Android` / `Android Auto`, so the phone starts Android Auto itself.
 - **Frames** ([frame.h](frame.h)) and **session** ([session.cpp](session.cpp)):
-  version 1.1 → TLS 1.2 → service discovery → channels (input, sensors,
-  800×480 H.264 video, the system sound sink) → video focus → acks and pings.
-  Protobufs written by hand ([common/pb.h](../common/pb.h)) after aasdk's `.proto` files.
+  version 1.6 default → TLS 1.2 → service discovery (non-touch when
+  `touch=0`, extended keycodes) → channels (input, sensors incl. driving
+  status & gear, 800×480 H.264 video, system sound sink, Navigation Status
+  ch 9 with [rgi.h](rgi.h) cluster arrow converter, Media Playback Status
+  ch 10) → video focus → acks and pings. Key and rotary events come from
+  `buttons::Hub` ([common/buttons](../common/buttons/hub.h)) or the control
+  socket. Protobufs written by hand ([common/pb.h](../common/pb.h)) after
+  aasdk's `.proto` files.
 - **TLS** ([tls.cpp](tls.cpp)): mbedTLS client with aasdk's certificate.
   CTR-DRBG is seeded straight from `/dev/urandom` + cycle-counter jitter
   (the unit has no `/dev/random`; `mbedtls_entropy_func` fails with
@@ -110,6 +144,13 @@ Before the video, and after it, the MMI shows a status page.
   (log: `aa: first location sent`, the `locations` count in `stats:`).
 
 **Built, not yet on the car**
+- Phase 1 port: DSP low-latency cave & `top_field_first` (`tff=1`) patches,
+  2 ms `StreamServer` tick + `flush_eof()` + retained-IDR fast restart, AA
+  1.6 default with non-touch discovery, Navigation Status (ch 9) + RGI
+  converter, Media Playback Status (ch 10), `buttons::Hub` key/rotary input,
+  live vehicle sensors (`night_mode`, `aa_driving_status`, `gear`), dynamic
+  LHD/RHD detection from `MMI3GApplication` (`drive=auto`), and the
+  `127.0.0.1:37001` control socket (`dlopen("libsocket.so.2")`).
 - The restart every ~7 min (io-media's 2 GiB at 160 KB a frame): its
   catch-up's IDR request was rate-limited and lost, so the new stream refused
   every frame and the screen stayed black. Now a request that comes too soon
@@ -128,7 +169,7 @@ Before the video, and after it, the MMI shows a status page.
 - Once, the rear camera stopped working at the end of a run
   (docs/rear-camera.md §9); why is open.
 - The first ~20 s are slow (phone side).
-- Touch / knob input and sound output not done (the phone plays music and
-  navigation itself).
+- Knob/button input is wired, though the stock HMI still receives panel keys
+  until the Phase 2 HMI hook; audio output remains phone/Bluetooth.
 
 Details: [docs/android-auto.md](../../docs/android-auto.md).
