@@ -127,8 +127,9 @@ key**. Details: [docs/native-apps.md §4–5](docs/native-apps.md#4-build-system
 Each app lives in `src/<app>/` with a README (what it verifies, what works
 and what doesn't). Shared code is in [src/common/](src/common/): among it
 the knob and button library ([buttons](src/common/buttons/README.md)), the
-rear camera library ([camera](src/common/camera/README.md)) and the car's
-GPS ([cargps](src/common/cargps/cargps.h)). Which apps a card gets by
+rear camera library ([camera](src/common/camera/README.md)), the car's
+GPS ([cargps](src/common/cargps/cargps.h)) and the vehicle data library
+([vehicle](src/common/vehicle/README.md)). Which apps a card gets by
 default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
 
 ### Main apps
@@ -158,6 +159,7 @@ default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
 | [hello12](src/hello12/README.md) | live SBC audio through io-media's Bluetooth reader (DSP decode, own resource manager); a stand-in for the Bluetooth stack's `/dev/wms/player1` |
 | [hello13](src/hello13/README.md) | 800×480 through the DSP: the DM642 and io-media patched in RAM, the GPU driver's capture width set to 800 |
 | [hello14](src/hello14/README.md) | read only: the car's own GPS through ndr's `/dev/ndr/name/sensor/GPS/` nodes |
+| [vehicle_test](src/vehicle_test/README.md) | read only: live display and log of decoded vehicle signals (`common/vehicle` + `common/cargps`), including oil temp and Android Auto sensors |
 
 ## Verified on the car
 

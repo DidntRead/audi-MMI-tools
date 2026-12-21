@@ -1,0 +1,297 @@
+// test_vehicle.cpp - host unit tests for src/common/vehicle (ch5.h, signals.h).
+#include "types.h"
+#include "ch5.h"
+#include "check.h"
+#include "ipc4.h"
+#include "signals.h"
+
+#include <cstring>
+#include <vector>
+
+namespace {
+
+ipc4::Telegram make_most(u8 fblock, u8 inst, u16 fct, u16 op, const std::vector<u8> &payload)
+{
+	ipc4::Telegram t;
+	t.counter = 1;
+	t.type = 1;
+	t.body = {0x00, fblock, inst, (u8)(fct >> 8), (u8)fct, (u8)op, (u8)(op >> 8),
+	          (u8)payload.size(), (u8)(payload.size() >> 8), 0xFF};
+	t.body.insert(t.body.end(), payload.begin(), payload.end());
+	return t;
+}
+
+ipc4::Telegram make_bap(u8 lsg, u8 fid, const std::vector<u8> &payload)
+{
+	std::vector<u8> stream = {lsg, fid, (u8)payload.size(), (u8)(payload.size() >> 8)};
+	stream.insert(stream.end(), payload.begin(), payload.end());
+	return make_most(ipc4::kBapFblock, 0x01, ipc4::kBapFct, vehicle::kMostOpStatus, stream);
+}
+
+std::vector<u8> make_ch5_bytes(u8 tag, u8 subtag, const std::vector<u8> &payload, u16 ts)
+{
+	std::vector<u8> v = {tag, subtag, (u8)payload.size(), (u8)(payload.size() >> 8)};
+	v.insert(v.end(), payload.begin(), payload.end());
+	v.push_back((u8)ts);
+	v.push_back((u8)(ts >> 8));
+	return v;
+}
+
+void test_ch5_splitter()
+{
+	vehicle::ch5::Splitter sp;
+	std::vector<vehicle::ch5::Record> out;
+
+	// Real RIZ + REV + TEMPERATURE records from docs/vehicle-data.md §3.3
+	std::vector<u8> r1 = make_ch5_bytes(0x02, 0x01, {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 100);
+	std::vector<u8> r2 = make_ch5_bytes(0x03, 0x01, {0x01, 0x00, 0x00, 0x00}, 200);
+	std::vector<u8> r3 = make_ch5_bytes(0x0f, 0x03,
+	                                    {0xea, 0x01, 0x78, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 300);
+
+	std::vector<u8> stream;
+	// Leading garbage bytes (unknown tags 0x55, 0xAA) to verify resync
+	stream.push_back(0x55);
+	stream.push_back(0xAA);
+	stream.insert(stream.end(), r1.begin(), r1.end());
+	stream.insert(stream.end(), r2.begin(), r2.end());
+	stream.insert(stream.end(), r3.begin(), r3.end());
+
+	// Feed 1 byte at a time to exercise split-read handling
+	for (u8 b : stream)
+		sp.feed(&b, 1, out);
+
+	CHECK_EQ(out.size(), 3);
+	CHECK_EQ(sp.records(), 3);
+	CHECK_EQ(sp.skipped(), 2);
+
+	CHECK_EQ(out[0].tag, 0x02);
+	CHECK_EQ(out[0].subtag, 0x01);
+	CHECK_EQ(out[0].ts, 100);
+	CHECK_EQ(out[0].payload.size(), 8);
+
+	CHECK_EQ(out[1].tag, 0x03);
+	CHECK_EQ(out[1].ts, 200);
+	CHECK_EQ(out[1].payload.size(), 4);
+
+	CHECK_EQ(out[2].tag, 0x0f);
+	CHECK_EQ(out[2].subtag, 0x03);
+	CHECK_EQ(out[2].ts, 300);
+	CHECK_EQ(out[2].payload.size(), 16);
+
+	CHECK_STR(vehicle::ch5::tag_name(0x02), "RIZ");
+	CHECK_STR(vehicle::ch5::tag_name(0x0f), "TEMPERATURE");
+	CHECK_STR(vehicle::ch5::tag_name(0x99), "?");
+}
+
+void test_ch4_signals()
+{
+	vehicle::Tracker tr;
+
+	// Night mode: DA01.0C0D
+	u32 c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0D, 0x0C, {0x51, 0x64}), 1000);
+	CHECK_EQ(c, vehicle::kChgNight);
+	CHECK(tr.state().night.known);
+	CHECK(tr.state().night.active);
+	CHECK_EQ(tr.state().night.illum_pct, 0x51);
+	CHECK_EQ(tr.state().night.illum2_pct, 0x64);
+
+	// Duplicate value: no change flag, updates incremented
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0D, 0x0C, {0x51, 0x64}), 1100);
+	CHECK_EQ(c, 0);
+	CHECK_EQ(tr.state().night.updates, 2);
+
+	// Error op (0x0F): ignored
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0D, 0x0F, {0x00, 0x64}), 1200);
+	CHECK_EQ(c, 0);
+	CHECK(tr.state().night.active);
+
+	// Lights off
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0D, 0x0C, {0x00, 0x64}), 1300);
+	CHECK_EQ(c, vehicle::kChgNight);
+	CHECK(!tr.state().night.active);
+
+	// Driving state: DA01.0C10 (3.03 km/h, fwd, moving, >3 km/h)
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C10, 0x0C,
+	                          {0x01, 0x2f, 0x01, 0x01, 0x00, 0x02, 0, 0, 0, 0x02, 0x02}), 2000);
+	CHECK((c & vehicle::kChgDriving) != 0);
+	CHECK((c & vehicle::kChgGear) != 0);
+	CHECK_EQ(tr.state().driving.speed_ckmh, 303);
+	CHECK_EQ(tr.state().speed_mm_s(), 841); // 303 * 25 / 9 = 841
+	CHECK(tr.state().is_moving());
+	CHECK(!tr.state().is_standstill());
+	CHECK(tr.state().driving.above_3kmh);
+	CHECK(!tr.state().driving.above_15kmh);
+	CHECK_EQ(tr.state().aa_driving_status(), vehicle::kDriveFullyRestricted);
+	CHECK(!tr.state().gear.reverse);
+	CHECK(tr.state().gear_enum() == vehicle::Gear::Forward);
+
+	// Above 15 km/h (15.41 km/h = 0x0605)
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C10, 0x0C,
+	                          {0x06, 0x05, 0x01, 0x01, 0x02, 0x02, 0, 0, 0, 0x02, 0x02}), 2100);
+	CHECK((c & vehicle::kChgDriving) != 0);
+	CHECK(tr.state().driving.above_15kmh);
+
+	// Reverse + standstill
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C10, 0x0C,
+	                          {0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0, 0, 0, 0x00, 0x00}), 2200);
+	CHECK((c & vehicle::kChgGear) != 0);
+	CHECK(tr.state().is_standstill());
+	CHECK_EQ(tr.state().aa_driving_status(), vehicle::kDriveUnrestricted);
+	CHECK(tr.state().gear.reverse);
+	CHECK(tr.state().gear_enum() == vehicle::Gear::Reverse);
+
+	// Oil temperature: FB01.0D06 (0x6f = 111 -> 71 C; 0x8b = 139 -> 99 C; 0x1e = 30 -> -10 C)
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x6f}), 3000);
+	CHECK_EQ(c, vehicle::kChgOilTemp);
+	CHECK(tr.state().oil.known);
+	CHECK_EQ(tr.state().oil.raw, 0x6f);
+	CHECK_EQ(tr.state().oil.temp_c, 71);
+
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x8b}), 3100);
+	CHECK_EQ(c, vehicle::kChgOilTemp);
+	CHECK_EQ(tr.state().oil.temp_c, 99);
+
+	c = tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {0x1e}), 3200);
+	CHECK_EQ(tr.state().oil.temp_c, -10);
+
+	// Sound info: DA01.0C0E (blower 12, engine on, reverse active)
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {12, 1, 0, 2, 0}), 4000);
+	CHECK((c & vehicle::kChgEngine) != 0);
+	CHECK(tr.state().engine.running);
+	CHECK_EQ(tr.state().engine.blower, 12);
+	CHECK(tr.state().gear.c0e_reverse);
+
+	// Clamp: DA01.0C0A
+	c = tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0A, 0x0C, {0, 2, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0}), 4100);
+	CHECK_EQ(c, vehicle::kChgEngine);
+	CHECK_EQ(tr.state().engine.clamp_b1, 2);
+	CHECK_EQ(tr.state().engine.clamp_b2, 2);
+	CHECK_EQ(tr.state().engine.clamp_b6, 7);
+
+	// Cluster distance counter: DD01.0405
+	c = tr.feed_ch4(make_most(0xDD, 0x01, 0x0405, 0x0C, {0x08, 0x42}), 4200);
+	CHECK_EQ(c, vehicle::kChgDriving);
+	CHECK_EQ(tr.state().wheels.dist_b0, 0x08);
+	CHECK_EQ(tr.state().wheels.dist_counter, 0x42);
+
+	// BAP clock: 11.11 (10:15:07)
+	c = tr.feed_ch4(make_bap(0x11, 0x11, {0x0a, 0x0f, 0x07}), 5000);
+	CHECK_EQ(c, vehicle::kChgClock);
+	CHECK(tr.state().clock.known);
+	CHECK_EQ(tr.state().clock.hour, 10);
+	CHECK_EQ(tr.state().clock.minute, 15);
+	CHECK_EQ(tr.state().clock.second, 7);
+
+	// BAP steering trajectory: 0A.1F
+	c = tr.feed_ch4(make_bap(0x0A, 0x1F, {0x00, 0x10, 0x12, 0x02, 0x34, 0x04}), 5100);
+	CHECK_EQ(c, vehicle::kChgSteering);
+	CHECK(tr.state().steering.traj_known);
+	CHECK_EQ(tr.state().steering.traj_side, 0x10);
+	CHECK_EQ(tr.state().steering.traj_r1, 0x0212);
+	CHECK_EQ(tr.state().steering.traj_r2, 0x0434);
+}
+
+void test_ch5_signals()
+{
+	vehicle::Tracker tr;
+
+	// RIZ: stationary then moving
+	vehicle::ch5::Record riz;
+	riz.tag = vehicle::ch5::kTagRiz;
+	riz.subtag = 0x01;
+	riz.payload = {0x04, 0x00, 0, 0, 0, 0, 0, 0};
+	u32 c = tr.feed_ch5(riz, 100);
+	CHECK((c & vehicle::kChgNewTag) != 0);
+	CHECK((c & vehicle::kChgDriving) != 0);
+	CHECK(tr.state().wheels.riz_known);
+	CHECK_EQ(tr.state().wheels.pulses[0], 4);
+	CHECK(!tr.state().wheels.moving);
+	CHECK(tr.state().is_standstill());
+
+	// Same value again: still stationary, no new tag
+	c = tr.feed_ch5(riz, 200);
+	CHECK_EQ(c, 0);
+
+	// Wheel counter advances -> moving
+	riz.payload[0] = 0x05;
+	c = tr.feed_ch5(riz, 300);
+	CHECK_EQ(c, vehicle::kChgDriving);
+	CHECK(tr.state().wheels.moving);
+	CHECK(tr.state().is_moving());
+
+	// REV: forwards then backwards
+	vehicle::ch5::Record rev;
+	rev.tag = vehicle::ch5::kTagRev;
+	rev.subtag = 0x01;
+	rev.payload = {0x01, 0, 0, 0};
+	c = tr.feed_ch5(rev, 400);
+	CHECK((c & vehicle::kChgGear) != 0);
+	CHECK(!tr.state().gear.reverse);
+
+	rev.payload[0] = 0x02;
+	c = tr.feed_ch5(rev, 500);
+	CHECK_EQ(c, vehicle::kChgGear);
+	CHECK(tr.state().gear.reverse);
+
+	// TEMPERATURE: ch0 = 490 (49.0 C), ch1 = 120 (12.0 C)
+	vehicle::ch5::Record tmp;
+	tmp.tag = vehicle::ch5::kTagTemperature;
+	tmp.subtag = 0x03;
+	tmp.payload = {0xea, 0x01, 0x78, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	c = tr.feed_ch5(tmp, 600);
+	CHECK((c & vehicle::kChgEnvironment) != 0);
+	CHECK(tr.state().env.unit_known);
+	CHECK_EQ(tr.state().env.unit_d10, 490);
+	CHECK(tr.state().env.outside_known);
+	CHECK_EQ(tr.state().env.outside_d10, 120);
+	CHECK_EQ(tr.state().outside_temp_e3(), 12000);
+
+	// Negative outside temp (-5.5 C = -55 = 0xFFC9)
+	tmp.payload[2] = 0xc9;
+	tmp.payload[3] = 0xff;
+	c = tr.feed_ch5(tmp, 700);
+	CHECK_EQ(c, vehicle::kChgEnvironment);
+	CHECK_EQ(tr.state().env.outside_d10, -55);
+	CHECK_EQ(tr.state().outside_temp_e3(), -5500);
+
+	// GearPosition (10 bytes, byte 9 = gear)
+	vehicle::ch5::Record gp;
+	gp.tag = vehicle::ch5::kTagGearPosition;
+	gp.payload = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05};
+	c = tr.feed_ch5(gp, 800);
+	CHECK((c & vehicle::kChgGear) != 0);
+	CHECK(tr.state().gear.gear_pos_known);
+	CHECK_EQ(tr.state().gear.gear_pos_raw, 0x05);
+
+	// BrakeLightESP + STR_ANGLE + GYRO + 3DAcceleration
+	vehicle::ch5::Record brk;
+	brk.tag = vehicle::ch5::kTagBrakeLightEsp;
+	brk.payload = {0x01, 0x02};
+	c = tr.feed_ch5(brk, 900);
+	CHECK((c & vehicle::kChgBrake) != 0);
+	CHECK_EQ(tr.state().brake.esp_raw[0], 0x01);
+
+	vehicle::ch5::Record str;
+	str.tag = vehicle::ch5::kTagStrAngle;
+	str.payload = {0x11, 0x22, 0x33};
+	c = tr.feed_ch5(str, 950);
+	CHECK((c & vehicle::kChgSteering) != 0);
+	CHECK(tr.state().steering.angle_known);
+
+	vehicle::ch5::Record gyro;
+	gyro.tag = vehicle::ch5::kTagGyro;
+	gyro.payload = {1, 2, 3, 4, 5, 6};
+	c = tr.feed_ch5(gyro, 1000);
+	CHECK((c & vehicle::kChgImu) != 0);
+	CHECK_EQ(tr.state().imu.gyro_updates, 1);
+}
+
+} // namespace
+
+int main()
+{
+	test_ch5_splitter();
+	test_ch4_signals();
+	test_ch5_signals();
+	CHECK_DONE();
+}

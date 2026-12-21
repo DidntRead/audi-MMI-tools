@@ -40,7 +40,8 @@ fetch = rm -rf $(3) && mkdir -p third_party && curl -fsSL -o $(3).part $(1) && \
 # are compiled as C in the same command. -Wno-ignored-attributes: QNX's
 # _Uint8t/_Uint32t carry __aligned__, which g++ reports on every use.
 CFLAGS   := -O2 -g -Wall -Isrc/common -Isrc/common/camera -Isrc/common/video -Isrc/common/quit \
-            -Isrc/common/ipc -Isrc/common/qnx -Isrc/common/v800 -Isrc/common/cargps -Ibuild/gen
+            -Isrc/common/ipc -Isrc/common/qnx -Isrc/common/v800 -Isrc/common/cargps \
+            -Isrc/common/vehicle -Ibuild/gen
 CXXFLAGS := $(CFLAGS) -D_Static_assert=static_assert -Wno-ignored-attributes
 
 APPS  :=

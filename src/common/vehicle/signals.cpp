@@ -1,0 +1,420 @@
+// signals.cpp - see signals.h.
+#include "signals.h"
+
+#include <cstring>
+
+namespace vehicle {
+
+namespace {
+
+u16 be16(const u8 *p)
+{
+	return (u16)(((u16)p[0] << 8) | (u16)p[1]);
+}
+
+u16 le16(const u8 *p)
+{
+	return (u16)((u16)p[0] | ((u16)p[1] << 8));
+}
+
+bool mark_tag(Stats &s, u8 tag)
+{
+	if (tag < 32) {
+		u32 bit = 1u << tag;
+		if ((s.ch5_tags_low & bit) == 0) {
+			s.ch5_tags_low |= bit;
+			return true;
+		}
+		return false;
+	}
+	if (tag == ch5::kTagTimeDate && !s.ch5_tag_timedate) {
+		s.ch5_tag_timedate = true;
+		return true;
+	}
+	if (tag == ch5::kTagProtocol && !s.ch5_tag_protocol) {
+		s.ch5_tag_protocol = true;
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
+u32 Tracker::feed_ch4(const ipc4::Telegram &t, u32 ms)
+{
+	st_.stats.ch4_telegrams++;
+	if (t.type != 1)
+		return 0;
+	ipc4::Most m;
+	if (!ipc4::parse_most(t.body, m))
+		return 0;
+	if (ipc4::is_bap(m)) {
+		std::vector<ipc4::BapFn> fns;
+		ipc4::parse_bap(m.payload, fns);
+		u32 chg = 0;
+		for (const ipc4::BapFn &f : fns)
+			chg |= feed_bap(f, ms);
+		return chg;
+	}
+	return feed_most(m, ms);
+}
+
+u32 Tracker::feed_most(const ipc4::Most &m, u32 ms)
+{
+	if (m.inst != 0x01 || m.op != kMostOpStatus)
+		return 0;
+	const std::vector<u8> &p = m.payload;
+
+	if (m.fblock == kFblockCar) {
+		if (m.fct == kFctInteriorLight && !p.empty()) {
+			bool active = p[0] != 0;
+			u8 p2 = p.size() >= 2 ? p[1] : 0;
+			bool changed = !st_.night.known || st_.night.active != active ||
+			               st_.night.illum_pct != p[0] || st_.night.illum2_pct != p2;
+			st_.night.known = true;
+			st_.night.active = active;
+			st_.night.illum_pct = p[0];
+			st_.night.illum2_pct = p2;
+			st_.night.updates++;
+			st_.night.ms = ms;
+			return changed ? kChgNight : 0;
+		}
+		if (m.fct == kFctDrivingState && p.size() >= 6) {
+			u16 spd = be16(p.data());
+			u8 dir = p[2];
+			u8 mot = p[3];
+			bool a15 = p[4] == 2;
+			bool a3 = p[5] == 2;
+			bool d_chg = !st_.driving.known || st_.driving.speed_ckmh != spd ||
+			             st_.driving.direction != dir || st_.driving.motion != mot ||
+			             st_.driving.above_15kmh != a15 || st_.driving.above_3kmh != a3;
+			st_.driving.known = true;
+			st_.driving.speed_ckmh = spd;
+			st_.driving.direction = dir;
+			st_.driving.motion = mot;
+			st_.driving.above_15kmh = a15;
+			st_.driving.above_3kmh = a3;
+			usize copy_n = p.size() < sizeof(st_.driving.raw) ? p.size() : sizeof(st_.driving.raw);
+			std::memcpy(st_.driving.raw, p.data(), copy_n);
+			st_.driving.raw_len = (u8)copy_n;
+			st_.driving.updates++;
+			st_.driving.ms = ms;
+
+			u32 chg = d_chg ? kChgDriving : 0;
+			if (dir == 1 || dir == 2) {
+				bool rev = dir == 2;
+				bool g_chg = !st_.gear.c10_known || st_.gear.c10_reverse != rev ||
+				             !st_.gear.known || st_.gear.reverse != rev;
+				st_.gear.c10_known = true;
+				st_.gear.c10_reverse = rev;
+				st_.gear.known = true;
+				st_.gear.reverse = rev;
+				st_.gear.ms = ms;
+				if (g_chg)
+					chg |= kChgGear;
+			}
+			return chg;
+		}
+		if (m.fct == kFctSoundInfo && p.size() >= 4) {
+			bool run = p[1] == 1;
+			u8 blow = p[0];
+			bool e_chg = !st_.engine.c0e_known || st_.engine.running != run ||
+			             st_.engine.blower != blow;
+			st_.engine.c0e_known = true;
+			st_.engine.running = run;
+			st_.engine.blower = blow;
+			st_.engine.c0e_ms = ms;
+
+			u32 chg = e_chg ? kChgEngine : 0;
+			if (p[3] == 1 || p[3] == 2) {
+				bool rev = p[3] == 2;
+				bool g_chg = !st_.gear.c0e_known || st_.gear.c0e_reverse != rev ||
+				             !st_.gear.known || st_.gear.reverse != rev;
+				st_.gear.c0e_known = true;
+				st_.gear.c0e_reverse = rev;
+				st_.gear.known = true;
+				st_.gear.reverse = rev;
+				st_.gear.ms = ms;
+				if (g_chg)
+					chg |= kChgGear;
+			}
+			return chg;
+		}
+		if (m.fct == kFctClampEnergy && p.size() >= 7) {
+			bool changed = !st_.engine.clamp_known || st_.engine.clamp_b1 != p[1] ||
+			               st_.engine.clamp_b2 != p[2] || st_.engine.clamp_b6 != p[6];
+			st_.engine.clamp_known = true;
+			st_.engine.clamp_b1 = p[1];
+			st_.engine.clamp_b2 = p[2];
+			st_.engine.clamp_b6 = p[6];
+			st_.engine.clamp_ms = ms;
+			return changed ? kChgEngine : 0;
+		}
+		return 0;
+	}
+
+	if (m.fblock == kFblockCluster && m.fct == kFctDistCounter && p.size() >= 2) {
+		bool changed = !st_.wheels.dist_known || st_.wheels.dist_counter != p[1] ||
+		               st_.wheels.dist_b0 != p[0];
+		st_.wheels.dist_known = true;
+		st_.wheels.dist_b0 = p[0];
+		st_.wheels.dist_counter = p[1];
+		st_.wheels.dist_updates++;
+		st_.wheels.dist_ms = ms;
+		return changed ? kChgDriving : 0;
+	}
+
+	if (m.fblock == kFblockTemp && m.fct == kFctOilTemp && !p.empty()) {
+		u8 raw = p[0];
+		i16 tc = (i16)raw - 40;
+		bool changed = !st_.oil.known || st_.oil.raw != raw;
+		st_.oil.known = true;
+		st_.oil.raw = raw;
+		st_.oil.temp_c = tc;
+		st_.oil.updates++;
+		st_.oil.ms = ms;
+		return changed ? kChgOilTemp : 0;
+	}
+
+	return 0;
+}
+
+u32 Tracker::feed_bap(const ipc4::BapFn &f, u32 ms)
+{
+	if (f.lsg == kBapLsgClock && f.fid == kBapFidClockTime && f.payload.size() >= 3) {
+		bool changed = !st_.clock.known || st_.clock.hour != f.payload[0] ||
+		               st_.clock.minute != f.payload[1] || st_.clock.second != f.payload[2];
+		st_.clock.known = true;
+		st_.clock.hour = f.payload[0];
+		st_.clock.minute = f.payload[1];
+		st_.clock.second = f.payload[2];
+		st_.clock.ms = ms;
+		return changed ? kChgClock : 0;
+	}
+	if (f.lsg == kBapLsgParkAid && f.fid == kBapFidSteerTraj && f.payload.size() >= 6) {
+		u8 side = f.payload[1];
+		u16 r1 = le16(f.payload.data() + 2);
+		u16 r2 = le16(f.payload.data() + 4);
+		bool changed = !st_.steering.traj_known || st_.steering.traj_side != side ||
+		               st_.steering.traj_r1 != r1 || st_.steering.traj_r2 != r2;
+		st_.steering.traj_known = true;
+		st_.steering.traj_side = side;
+		st_.steering.traj_r1 = r1;
+		st_.steering.traj_r2 = r2;
+		st_.steering.traj_updates++;
+		st_.steering.traj_ms = ms;
+		return changed ? kChgSteering : 0;
+	}
+	return 0;
+}
+
+u32 Tracker::feed_ch5(const ch5::Record &r, u32 ms)
+{
+	st_.stats.ch5_records++;
+	u32 chg = mark_tag(st_.stats, r.tag) ? kChgNewTag : 0;
+	const std::vector<u8> &p = r.payload;
+
+	switch (r.tag) {
+	case ch5::kTagGyro:
+		if (p.size() >= 6) {
+			std::memcpy(st_.imu.gyro_raw, p.data(), 6);
+			st_.imu.gyro_known = true;
+			st_.imu.gyro_updates++;
+			chg |= kChgImu;
+		}
+		break;
+
+	case ch5::kTagRiz: {
+		bool moved = false;
+		u16 next[4] = {};
+		for (int i = 0; i < 4; i++) {
+			if ((usize)(i * 2 + 2) <= p.size())
+				next[i] = le16(p.data() + i * 2);
+			if (st_.wheels.riz_known && (r.subtag & (1u << i)) != 0 &&
+			    next[i] != st_.wheels.pulses[i])
+				moved = true;
+		}
+		bool state_chg = !st_.wheels.riz_known || st_.wheels.moving != moved ||
+		                 st_.wheels.valid_mask != r.subtag;
+		st_.wheels.riz_known = true;
+		st_.wheels.valid_mask = r.subtag;
+		for (int i = 0; i < 4; i++)
+			st_.wheels.pulses[i] = next[i];
+		st_.wheels.moving = moved;
+		st_.wheels.riz_updates++;
+		st_.wheels.riz_ms = ms;
+		if (state_chg)
+			chg |= kChgDriving;
+		break;
+	}
+
+	case ch5::kTagRev: {
+		bool any = false;
+		bool rev = false;
+		for (int i = 0; i < 4; i++) {
+			u8 v = (usize)i < p.size() ? p[(usize)i] : 0;
+			st_.gear.rev_wheels[i] = v;
+			if (!any && (r.subtag & (1u << i)) != 0 && (v == 1 || v == 2)) {
+				any = true;
+				rev = (v == 2);
+			}
+		}
+		st_.gear.rev_mask = r.subtag;
+		if (any) {
+			bool g_chg = !st_.gear.rev_known || st_.gear.rev_reverse != rev ||
+			             !st_.gear.known || st_.gear.reverse != rev;
+			st_.gear.rev_known = true;
+			st_.gear.rev_reverse = rev;
+			st_.gear.known = true;
+			st_.gear.reverse = rev;
+			st_.gear.ms = ms;
+			if (g_chg)
+				chg |= kChgGear;
+		}
+		break;
+	}
+
+	case ch5::kTagStrAngle:
+		if (p.size() >= 3) {
+			bool changed = !st_.steering.angle_known ||
+			               std::memcmp(st_.steering.angle_raw, p.data(), 3) != 0;
+			std::memcpy(st_.steering.angle_raw, p.data(), 3);
+			st_.steering.angle_known = true;
+			st_.steering.angle_updates++;
+			st_.steering.angle_ms = ms;
+			if (changed)
+				chg |= kChgSteering;
+		}
+		break;
+
+	case ch5::kTagBrakeLightEsp:
+		if (p.size() >= 2) {
+			bool changed = !st_.brake.esp_known ||
+			               st_.brake.esp_raw[0] != p[0] || st_.brake.esp_raw[1] != p[1];
+			st_.brake.esp_raw[0] = p[0];
+			st_.brake.esp_raw[1] = p[1];
+			st_.brake.esp_known = true;
+			st_.brake.esp_updates++;
+			st_.brake.esp_ms = ms;
+			if (changed)
+				chg |= kChgBrake;
+		}
+		break;
+
+	case ch5::kTagTractionBrake:
+		if (!p.empty()) {
+			bool changed = !st_.brake.traction_known || st_.brake.traction_raw != p[0];
+			st_.brake.traction_raw = p[0];
+			st_.brake.traction_known = true;
+			st_.brake.traction_updates++;
+			if (changed)
+				chg |= kChgBrake;
+		}
+		break;
+
+	case ch5::kTagOutsideTemp:
+		if (!p.empty()) {
+			bool changed = !st_.env.outside8_known || st_.env.outside8_raw != p[0];
+			st_.env.outside8_raw = p[0];
+			st_.env.outside8_known = true;
+			if (changed)
+				chg |= kChgEnvironment;
+		}
+		break;
+
+	case ch5::kTagRainSens:
+		if (!p.empty()) {
+			bool changed = !st_.env.rain_known || st_.env.rain_raw != p[0];
+			st_.env.rain_raw = p[0];
+			st_.env.rain_known = true;
+			if (changed)
+				chg |= kChgEnvironment;
+		}
+		break;
+
+	case ch5::kTagWiper:
+		if (!p.empty()) {
+			bool changed = !st_.env.wiper_known || st_.env.wiper_raw != p[0];
+			st_.env.wiper_raw = p[0];
+			st_.env.wiper_known = true;
+			if (changed)
+				chg |= kChgEnvironment;
+		}
+		break;
+
+	case ch5::kTagRevGear:
+		if (!p.empty()) {
+			bool changed = !st_.gear.rev_gear_known || st_.gear.rev_gear_raw != p[0];
+			st_.gear.rev_gear_raw = p[0];
+			st_.gear.rev_gear_known = true;
+			st_.gear.ms = ms;
+			if (changed)
+				chg |= kChgGear;
+		}
+		break;
+
+	case ch5::kTagSpeedoPulse:
+		if (p.size() >= 2) {
+			u16 v = le16(p.data());
+			bool changed = !st_.wheels.speedo_known || st_.wheels.speedo_pulses != v;
+			st_.wheels.speedo_pulses = v;
+			st_.wheels.speedo_known = true;
+			st_.wheels.speedo_updates++;
+			if (changed)
+				chg |= kChgDriving;
+		}
+		break;
+
+	case ch5::kTagGearPosition:
+		if (p.size() >= 10) {
+			bool changed = !st_.gear.gear_pos_known || st_.gear.gear_pos_raw != p[9];
+			st_.gear.gear_pos_raw = p[9];
+			st_.gear.gear_pos_known = true;
+			st_.gear.ms = ms;
+			if (changed)
+				chg |= kChgGear;
+		}
+		break;
+
+	case ch5::kTagTemperature:
+		if (p.size() >= 4) {
+			bool changed = false;
+			if ((r.subtag & 0x01) != 0) {
+				i16 ch0 = (i16)le16(p.data());
+				if (!st_.env.unit_known || st_.env.unit_d10 != ch0)
+					changed = true;
+				st_.env.unit_known = true;
+				st_.env.unit_d10 = ch0;
+			}
+			if ((r.subtag & 0x02) != 0) {
+				i16 ch1 = (i16)le16(p.data() + 2);
+				if (!st_.env.outside_known || st_.env.outside_d10 != ch1)
+					changed = true;
+				st_.env.outside_known = true;
+				st_.env.outside_d10 = ch1;
+			}
+			st_.env.temp_subtag = r.subtag;
+			st_.env.temp_updates++;
+			st_.env.temp_ms = ms;
+			if (changed)
+				chg |= kChgEnvironment;
+		}
+		break;
+
+	case ch5::kTagAccel3d:
+		if (p.size() >= 14) {
+			std::memcpy(st_.imu.accel_raw, p.data(), 14);
+			st_.imu.accel_known = true;
+			st_.imu.accel_updates++;
+			chg |= kChgImu;
+		}
+		break;
+
+	default:
+		break;
+	}
+
+	return chg;
+}
+
+} // namespace vehicle

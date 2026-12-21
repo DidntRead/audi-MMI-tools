@@ -1,0 +1,275 @@
+// signals.h - decoded vehicle state from /dev/ipc/ch4 (MOST / BAP) and
+// /dev/ipc/ch5 (ndr vehicle signals), docs/vehicle-data.md §3 and §5.
+// Pure: no car APIs, tested on the host (tests/test_vehicle.cpp).
+#ifndef VEHICLE_SIGNALS_H
+#define VEHICLE_SIGNALS_H
+
+#include "ch5.h"
+#include "ipc4.h"
+#include "types.h"
+
+namespace vehicle {
+
+// Change bitmask returned by Tracker::feed_* and delivered to subscribers.
+constexpr u32 kChgNight       = 1u << 0;
+constexpr u32 kChgDriving     = 1u << 1;
+constexpr u32 kChgGear        = 1u << 2;
+constexpr u32 kChgOilTemp     = 1u << 3;
+constexpr u32 kChgEnvironment = 1u << 4;
+constexpr u32 kChgBrake       = 1u << 5;
+constexpr u32 kChgSteering    = 1u << 6;
+constexpr u32 kChgEngine      = 1u << 7;
+constexpr u32 kChgClock       = 1u << 8;
+constexpr u32 kChgImu         = 1u << 9;
+constexpr u32 kChgNewTag      = 1u << 10;
+
+// MOST function blocks / functions on ch4 (docs/vehicle-data.md §5.1-5.3).
+constexpr u8  kFblockCar     = 0xDA;
+constexpr u8  kFblockCluster = 0xDD;
+constexpr u8  kFblockTemp    = 0xFB;
+constexpr u16 kMostOpStatus  = 0x0C;
+
+constexpr u16 kFctClampEnergy   = 0x0C0A;
+constexpr u16 kFctInteriorLight = 0x0C0D;
+constexpr u16 kFctSoundInfo     = 0x0C0E;
+constexpr u16 kFctDrivingState  = 0x0C10;
+constexpr u16 kFctDistCounter   = 0x0405;
+constexpr u16 kFctOilTemp       = 0x0D06;
+
+constexpr u8  kBapLsgParkAid    = 0x0A;
+constexpr u8  kBapFidSteerTraj  = 0x1F;
+constexpr u8  kBapLsgClock      = 0x11;
+constexpr u8  kBapFidClockTime  = 0x11;
+
+// Android Auto DrivingStatus bitmask (DrivingStatus.proto).
+constexpr u32 kDriveUnrestricted    = 0;
+constexpr u32 kDriveFullyRestricted = 0x1Fu;
+
+enum class Gear : u8 {
+	Unknown,
+	Forward,
+	Reverse,
+};
+
+struct Night {
+	bool known = false;
+	bool active = false;       // byte0 != 0 (HMI externLightActive, §5.2)
+	u8 illum_pct = 0;          // byte0: illumination level (%)
+	u8 illum2_pct = 0;         // byte1: second percentage (0 if 1-byte payload)
+	u32 updates = 0;
+	u32 ms = 0;
+};
+
+struct Driving {
+	bool known = false;
+	u16 speed_ckmh = 0;        // DA01.0C10 bytes 0-1 (u16 BE): 0.01 km/h at threshold crossing
+	u8 direction = 0;          // byte 2: 1 = forwards, 2 = reverse
+	u8 motion = 0;             // byte 3: 1 = moving, 2 = standstill
+	bool above_15kmh = false;  // byte 4 == 2
+	bool above_3kmh = false;   // byte 5 == 2
+	u8 raw[11] = {};
+	u8 raw_len = 0;
+	u32 updates = 0;
+	u32 ms = 0;
+};
+
+struct Wheels {
+	bool riz_known = false;
+	u8 valid_mask = 0;         // ch5 RIZ subtag: bit n = wheel n valid
+	u16 pulses[4] = {};        // 4 x u16 LE pulse counters
+	bool moving = false;       // true when any valid wheel counter advanced
+	u32 riz_updates = 0;
+	u32 riz_ms = 0;
+
+	bool speedo_known = false;
+	u16 speedo_pulses = 0;     // ch5 SpeedoPulse (0x0D)
+	u32 speedo_updates = 0;
+
+	bool dist_known = false;
+	u8 dist_b0 = 0;            // ch4 DD01.0405 byte 0
+	u8 dist_counter = 0;       // ch4 DD01.0405 byte 1 (wraps at 255)
+	u32 dist_updates = 0;
+	u32 dist_ms = 0;
+};
+
+struct GearState {
+	bool known = false;
+	bool reverse = false;      // combined: latest authoritative source
+
+	// Per-source readings for validation.
+	bool c10_known = false, c10_reverse = false;      // ch4 DA01.0C10 byte 2 == 2
+	bool c0e_known = false, c0e_reverse = false;      // ch4 DA01.0C0E byte 3 == 2
+	bool rev_known = false, rev_reverse = false;      // ch5 REV (0x03) valid wheel == 2
+	u8 rev_mask = 0;
+	u8 rev_wheels[4] = {};
+	bool rev_gear_known = false;
+	u8 rev_gear_raw = 0;                              // ch5 RevGear (0x0C) byte 0
+	bool gear_pos_known = false;
+	u8 gear_pos_raw = 0;                              // ch5 GearPosition (0x0E) byte 9
+	u32 ms = 0;
+};
+
+struct OilTemp {
+	bool known = false;
+	u8 raw = 0;                // ch4 FB01.0D06 byte 0
+	i16 temp_c = 0;            // (i16)raw - 40 [inferred, §5.3]
+	u32 updates = 0;
+	u32 ms = 0;
+};
+
+struct Environment {
+	bool outside_known = false;
+	i16 outside_d10 = 0;       // ch5 TEMPERATURE (0x0F) ch1, 0.1 degC (subtag bit 1)
+	bool unit_known = false;
+	i16 unit_d10 = 0;          // ch5 TEMPERATURE (0x0F) ch0, 0.1 degC (subtag bit 0)
+	u8 temp_subtag = 0;
+	u32 temp_updates = 0;
+	u32 temp_ms = 0;
+
+	bool outside8_known = false;
+	u8 outside8_raw = 0;       // ch5 OutsideTemp (0x08) byte 0
+	bool rain_known = false;
+	u8 rain_raw = 0;           // ch5 RainSens (0x09) byte 0
+	bool wiper_known = false;
+	u8 wiper_raw = 0;          // ch5 Wiper (0x0A) byte 0
+};
+
+struct Brake {
+	bool esp_known = false;
+	u8 esp_raw[2] = {};        // ch5 BrakeLightESP (0x06)
+	u32 esp_updates = 0;
+	u32 esp_ms = 0;
+
+	bool traction_known = false;
+	u8 traction_raw = 0;       // ch5 TractionBrake (0x07)
+	u32 traction_updates = 0;
+};
+
+struct Steering {
+	bool angle_known = false;
+	u8 angle_raw[3] = {};      // ch5 STR_ANGLE (0x04)
+	u32 angle_updates = 0;
+	u32 angle_ms = 0;
+
+	bool traj_known = false;
+	u8 traj_side = 0;          // ch4 BAP 0A.1F byte 1 (0x10 / 0x20)
+	u16 traj_r1 = 0;           // bytes 2-3 (u16 LE)
+	u16 traj_r2 = 0;           // bytes 4-5 (u16 LE)
+	u32 traj_updates = 0;
+	u32 traj_ms = 0;
+};
+
+struct Engine {
+	bool c0e_known = false;
+	bool running = false;      // ch4 DA01.0C0E byte 1 == 1
+	u8 blower = 0;             // ch4 DA01.0C0E byte 0 [inferred: climate blower]
+	u32 c0e_ms = 0;
+
+	bool clamp_known = false;
+	u8 clamp_b1 = 0;           // ch4 DA01.0C0A byte 1 (02 running -> 01 off)
+	u8 clamp_b2 = 0;           // byte 2
+	u8 clamp_b6 = 0;           // byte 6
+	u32 clamp_ms = 0;
+};
+
+struct Clock {
+	bool known = false;
+	u8 hour = 0, minute = 0, second = 0;   // ch4 BAP 11.11
+	u32 ms = 0;
+};
+
+struct Imu {
+	bool gyro_known = false;
+	u8 gyro_raw[6] = {};       // ch5 GYRO (0x01)
+	u32 gyro_updates = 0;
+
+	bool accel_known = false;
+	u8 accel_raw[14] = {};     // ch5 3DAcceleration (0x10)
+	u32 accel_updates = 0;
+};
+
+struct Stats {
+	u32 ch4_telegrams = 0;
+	u32 ch5_records = 0;
+	u32 ch5_skipped = 0;
+	u32 ch5_tags_low = 0;      // bit tag for tags 0x00..0x1F
+	bool ch5_tag_timedate = false;
+	bool ch5_tag_protocol = false;
+};
+
+struct State {
+	Night       night;
+	Driving     driving;
+	Wheels      wheels;
+	GearState   gear;
+	OilTemp     oil;
+	Environment env;
+	Brake       brake;
+	Steering    steering;
+	Engine      engine;
+	Clock       clock;
+	Imu         imu;
+	Stats       stats;
+
+	// ---- Android Auto & high-level helpers ----
+
+	bool is_moving() const
+	{
+		if (driving.known)
+			return driving.motion == 1;
+		return wheels.riz_known && wheels.moving;
+	}
+
+	bool is_standstill() const
+	{
+		if (driving.known)
+			return driving.motion == 2;
+		return wheels.riz_known && !wheels.moving;
+	}
+
+	// Android Auto DrivingStatus (unrestricted when parked/unknown).
+	u32 aa_driving_status() const
+	{
+		return is_moving() ? kDriveFullyRestricted : kDriveUnrestricted;
+	}
+
+	// Android Auto speed in mm/s (from DA01.0C10's 0.01 km/h snapshot).
+	i32 speed_mm_s() const
+	{
+		return (i32)((i64)driving.speed_ckmh * 25 / 9);
+	}
+
+	Gear gear_enum() const
+	{
+		if (!gear.known)
+			return Gear::Unknown;
+		return gear.reverse ? Gear::Reverse : Gear::Forward;
+	}
+
+	// Outside temperature in milli-degC (Android Auto EnvironmentData).
+	i32 outside_temp_e3() const
+	{
+		return (i32)env.outside_d10 * 100;
+	}
+};
+
+class Tracker {
+public:
+	// Feed one ch4 telegram; returns bitmask of kChg* flags.
+	u32 feed_ch4(const ipc4::Telegram &t, u32 ms);
+	// Feed one ch5 record; returns bitmask of kChg* flags.
+	u32 feed_ch5(const ch5::Record &r, u32 ms);
+	void set_ch5_skipped(u32 skipped) { st_.stats.ch5_skipped = skipped; }
+
+	const State &state() const { return st_; }
+
+private:
+	u32 feed_most(const ipc4::Most &m, u32 ms);
+	u32 feed_bap(const ipc4::BapFn &f, u32 ms);
+
+	State st_;
+};
+
+} // namespace vehicle
+
+#endif

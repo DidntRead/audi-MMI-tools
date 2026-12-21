@@ -212,6 +212,7 @@ docs/                   this guide and the deep dives
 | `V800` | `src/common/v800/` (C++, on the include path for all), needs `PROC` and `VIDEO` | the unit's video path set for 800 wide in RAM and back (DSP over PCI, io-media's size check, the capture records, io-media's picture rectangle: [hw-vid-research.md](hw-vid-research.md) §3) |
 | `CAMERA` | `src/common/camera/` (C++, on the include path for all) | is the rear camera up (slog + its BAP session on ch4), change observers, ch4's telegrams ([README](../src/common/camera/README.md)) |
 | `CARGPS` | `src/common/cargps/` (C++, on the include path for all), needs `CPUMON` | the car's GPS fix from ndr's `AllGps` node, read by a thread every 250 ms, in Android Auto's units ([cargps.h](../src/common/cargps/cargps.h), [vehicle-data.md](vehicle-data.md) §4.1) |
+| `VEHICLE` | `src/common/vehicle/` (C++, on the include path for all), + `CAMERA` | decoded vehicle signals from ch4 (`camera::subscribe_ch4`) and ch5 (`ipc_subscribe(5)`): night/lights, driving state, wheel pulses, gear/reverse, oil temp, outside temp, brake, steering, clock, IMU ([README](../src/common/vehicle/README.md), [vehicle-data.md](vehicle-data.md)) |
 
 Integer, size and float types use the short names from `src/common/types.h`
 (C and C++): `u8`..`u64`, `i8`..`i64`, `usize`, `isize`, `f32`, `f64`. Include
