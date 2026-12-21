@@ -398,6 +398,96 @@ void test_ch5_signals()
 	CHECK_EQ(tr.state().imu.gyro_updates, 1);
 }
 
+void test_convenience_getters()
+{
+	vehicle::Tracker tr;
+	const vehicle::State &s = tr.state();
+
+	// Nothing known yet -> std::nullopt
+	CHECK(!s.night_mode().has_value());
+	CHECK(!s.illumination_pct().has_value());
+	CHECK(!s.moving().has_value());
+	CHECK(!s.speed_kmh().has_value());
+	CHECK(!s.in_reverse().has_value());
+	CHECK(!s.engine_running().has_value());
+	CHECK(!s.blower_level().has_value());
+	CHECK(!s.unit_temp_c().has_value());
+	CHECK(!s.board_temp_c().has_value());
+	CHECK(!s.car_clock().has_value());
+	CHECK(!s.avg_consumption().has_value());
+	CHECK(!s.period_avg_consumption().has_value());
+	CHECK(!s.inst_consumption().has_value());
+	CHECK(!s.tank_level_pct().has_value());
+	CHECK(!s.low_fuel().has_value());
+	CHECK(!s.range().has_value());
+	CHECK(!s.odometer().has_value());
+
+	// Unit temp fallback: FB01.0D06 first (1 C), then overridden by ch5 ch1 (0.1 C)
+	tr.feed_ch4(make_most(0xFB, 0x01, 0x0D06, 0x0C, {120}), 100); // 20 C
+	CHECK(s.unit_temp_c().has_value());
+	CHECK_EQ((int)(*s.unit_temp_c() * 10.0f), 200);
+
+	ipc5::Record tmp;
+	tmp.tag = ipc5::kTagTemperature;
+	tmp.subtag = 0x03;
+	tmp.payload = {0x90, 0x01, 0xcf, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}; // ch0=40.0, ch1=20.7
+	tr.feed_ch5(tmp, 200);
+	CHECK_EQ((int)(*s.unit_temp_c() * 10.0f + 0.5f), 207);
+	CHECK(s.board_temp_c().has_value());
+	CHECK_EQ((int)(*s.board_temp_c() * 10.0f + 0.5f), 400);
+
+	// Night, driving, gear, engine, clock
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0D, 0x0C, {0x61, 0x64}), 300);
+	CHECK(*s.night_mode());
+	CHECK_EQ(*s.illumination_pct(), 0x61);
+
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C10, 0x0C,
+	                      {0x05, 0xdc, 0x01, 0x01, 0x02, 0x02, 0, 0, 0, 0, 0}), 310); // 15.00 km/h
+	CHECK(*s.moving());
+	CHECK_EQ((int)(*s.speed_kmh() * 100.0f + 0.5f), 1500);
+	CHECK(!*s.in_reverse());
+
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C0E, 0x0C, {7, 1, 0, 2, 0}), 320);
+	CHECK(*s.in_reverse());
+	CHECK(*s.engine_running());
+	CHECK_EQ(*s.blower_level(), 7);
+
+	tr.feed_ch4(make_bap(0x11, 0x11, {20, 42, 15}), 330);
+	CHECK(s.car_clock().has_value());
+	CHECK_EQ(s.car_clock()->hour, 20);
+	CHECK_EQ(s.car_clock()->minute, 42);
+
+	// Consumption fallback: 0F.2B first, then 0F.2A overrides avg_consumption()
+	tr.feed_ch4(make_bap(0x0F, 0x2B, {1, 2, 1, 0xfd, 0xff}), 400); // overflow
+	CHECK(s.period_avg_consumption().has_value());
+	CHECK(s.period_avg_consumption()->overflow);
+	CHECK(s.avg_consumption().has_value());
+	CHECK(s.avg_consumption()->overflow);
+	CHECK_STR(vehicle::unit_name(s.avg_consumption()->unit), "l/100km");
+
+	tr.feed_ch4(make_bap(0x0F, 0x2A, {1, 0x4e, 0x03}), 410); // 846 -> 8.46 l/100km
+	CHECK(!s.avg_consumption()->overflow);
+	CHECK_EQ((int)(s.avg_consumption()->value * 100.0f + 0.5f), 846);
+	CHECK(s.avg_consumption()->unit == vehicle::ConsUnit::LPer100Km);
+
+	tr.feed_ch4(make_bap(0x0F, 0x15, {12, 0, 4}), 420); // 1.2 l/h
+	CHECK(s.inst_consumption().has_value());
+	CHECK_EQ((int)(s.inst_consumption()->value * 10.0f + 0.5f), 12);
+	CHECK_STR(vehicle::unit_name(s.inst_consumption()->unit), "l/h");
+
+	// Tank, low fuel, range, odometer
+	tr.feed_ch4(make_most(0xDA, 0x01, 0x0C11, 0x0C, {2, 1}), 430);
+	CHECK(*s.low_fuel());
+	tr.feed_ch4(make_bap(0x0F, 0x27, {18}), 435);
+	CHECK_EQ(*s.tank_level_pct(), 18);
+	tr.feed_ch4(make_bap(0x0F, 0x16, {0x96, 0x00, 0x01}), 440); // 150 km
+	CHECK_EQ(s.range()->value, 150);
+	CHECK_STR(vehicle::unit_name(s.range()->unit), "km");
+	tr.feed_ch4(make_bap(0x0F, 0x17, {0x40, 0xe2, 0x01, 0x00, 0x02}), 445); // 123456 mi
+	CHECK_EQ(s.odometer()->value, 123456);
+	CHECK_STR(vehicle::unit_name(s.odometer()->unit), "mi");
+}
+
 } // namespace
 
 int main()
@@ -405,5 +495,6 @@ int main()
 	test_ch5_splitter();
 	test_ch4_signals();
 	test_ch5_signals();
+	test_convenience_getters();
 	CHECK_DONE();
 }

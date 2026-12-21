@@ -30,6 +30,27 @@ void stop();
 // Thread-safe copy of the latest decoded vehicle state.
 State snapshot();
 
+// Thread-safe last-known-data getters (std::nullopt until received).
+std::optional<bool>        night_mode();
+std::optional<u8>          illumination_pct();
+std::optional<bool>        moving();
+std::optional<f32>         speed_kmh();
+std::optional<bool>        in_reverse();
+Gear                       gear();
+u32                        aa_driving_status();
+std::optional<bool>        engine_running();
+std::optional<u8>          blower_level();
+std::optional<f32>         unit_temp_c();
+std::optional<f32>         board_temp_c();
+std::optional<Clock>       car_clock();
+std::optional<Consumption> avg_consumption();
+std::optional<Consumption> period_avg_consumption();
+std::optional<Consumption> inst_consumption();
+std::optional<u8>          tank_level_pct();
+std::optional<bool>        low_fuel();
+std::optional<Distance>    range();
+std::optional<Distance>    odometer();
+
 // Change observer: called on the ch4 or ch5 reader thread when any flag in
 // `mask` changes. Default mask excludes high-rate IMU (gyro/accel) updates.
 // Keep callbacks short, never block, never subscribe/unsubscribe inside one.

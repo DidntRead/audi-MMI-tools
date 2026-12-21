@@ -8,6 +8,8 @@
 #include "ipc5.h"
 #include "types.h"
 
+#include <optional>
+
 namespace vehicle {
 
 // Change bitmask returned by Tracker::feed_* and delivered to subscribers.
@@ -63,6 +65,51 @@ enum class Gear : u8 {
 	Unknown,
 	Forward,
 	Reverse,
+};
+
+enum class ConsUnit : u8 {
+	Unknown,
+	LPer100Km,
+	KmPerL,
+	Mpg,
+	LPerH,
+};
+
+enum class DistUnit : u8 {
+	Unknown,
+	Km,
+	Mi,
+};
+
+inline const char *unit_name(ConsUnit u)
+{
+	switch (u) {
+	case ConsUnit::LPer100Km: return "l/100km";
+	case ConsUnit::KmPerL:    return "km/l";
+	case ConsUnit::Mpg:       return "mpg";
+	case ConsUnit::LPerH:     return "l/h";
+	default:                  return "?";
+	}
+}
+
+inline const char *unit_name(DistUnit u)
+{
+	switch (u) {
+	case DistUnit::Km: return "km";
+	case DistUnit::Mi: return "mi";
+	default:           return "?";
+	}
+}
+
+struct Consumption {
+	f32 value = 0.0f;          // scaled (0.01 for 0F.2A/2B, 0.1 for 0F.15/18/1C/20)
+	ConsUnit unit = ConsUnit::Unknown;
+	bool overflow = false;     // true on kBcStatOverflow (0xfffd, >max / idling)
+};
+
+struct Distance {
+	u32 value = 0;
+	DistUnit unit = DistUnit::Unknown;
 };
 
 struct Night {
@@ -326,6 +373,172 @@ struct State {
 		if (!gear.known)
 			return Gear::Unknown;
 		return gear.reverse ? Gear::Reverse : Gear::Forward;
+	}
+
+	// ---- Ergonomic last-known-data getters (std::nullopt until received) ----
+
+	std::optional<bool> night_mode() const
+	{
+		if (!night.known)
+			return std::nullopt;
+		return night.active;
+	}
+
+	std::optional<u8> illumination_pct() const
+	{
+		if (!night.known)
+			return std::nullopt;
+		return night.illum_pct;
+	}
+
+	std::optional<bool> moving() const
+	{
+		if (driving.known)
+			return driving.motion == 1;
+		if (wheels.riz_known)
+			return wheels.moving;
+		return std::nullopt;
+	}
+
+	// Last known DA01.0C10 threshold-crossing speed in km/h.
+	std::optional<f32> speed_kmh() const
+	{
+		if (!driving.known)
+			return std::nullopt;
+		return (f32)driving.speed_ckmh / 100.0f;
+	}
+
+	std::optional<bool> in_reverse() const
+	{
+		if (!gear.known)
+			return std::nullopt;
+		return gear.reverse;
+	}
+
+	std::optional<bool> engine_running() const
+	{
+		if (!engine.c0e_known)
+			return std::nullopt;
+		return engine.running;
+	}
+
+	std::optional<u8> blower_level() const
+	{
+		if (!engine.c0e_known)
+			return std::nullopt;
+		return engine.blower;
+	}
+
+	// Internal MMI unit temp in deg C (prefers 0.1 C ch5 ch1, falls back to 1 C FB01.0D06).
+	std::optional<f32> unit_temp_c() const
+	{
+		if (env.ch1_known)
+			return (f32)env.ch1_d10 / 10.0f;
+		if (unit_temp.known)
+			return (f32)unit_temp.temp_c;
+		return std::nullopt;
+	}
+
+	// On-board ADC NTC temperature (ch5 TEMPERATURE ch0) in deg C.
+	std::optional<f32> board_temp_c() const
+	{
+		if (!env.ch0_known)
+			return std::nullopt;
+		return (f32)env.ch0_d10 / 10.0f;
+	}
+
+	std::optional<Clock> car_clock() const
+	{
+		if (!clock.known)
+			return std::nullopt;
+		return clock;
+	}
+
+	// Live statistic average consumption (prefers 0F.2A, falls back to 0F.2B).
+	std::optional<Consumption> avg_consumption() const
+	{
+		if (fuel.stat_cur_known)
+			return make_stat_cons(fuel.stat_cur_cons, fuel.stat_cur_unit);
+		if (fuel.stat_avg_known)
+			return make_stat_cons(fuel.stat_avg_cons, fuel.stat_avg_unit);
+		return std::nullopt;
+	}
+
+	// Periodic 300 s statistic average consumption (BAP 0F.2B).
+	std::optional<Consumption> period_avg_consumption() const
+	{
+		if (!fuel.stat_avg_known)
+			return std::nullopt;
+		return make_stat_cons(fuel.stat_avg_cons, fuel.stat_avg_unit);
+	}
+
+	// Instantaneous consumption (BAP 0F.15).
+	std::optional<Consumption> inst_consumption() const
+	{
+		if (!fuel.inst_cons_known)
+			return std::nullopt;
+		return make_bc_cons(fuel.inst_cons, fuel.inst_cons_unit);
+	}
+
+	std::optional<u8> tank_level_pct() const
+	{
+		if (!fuel.tank_pct_known)
+			return std::nullopt;
+		return fuel.tank_pct;
+	}
+
+	std::optional<bool> low_fuel() const
+	{
+		if (!fuel.tank_info_known)
+			return std::nullopt;
+		return fuel.low_fuel_warn;
+	}
+
+	std::optional<Distance> range() const
+	{
+		if (!fuel.range_known)
+			return std::nullopt;
+		return Distance{fuel.range, to_dist_unit(fuel.range_unit)};
+	}
+
+	std::optional<Distance> odometer() const
+	{
+		if (!fuel.odometer_known)
+			return std::nullopt;
+		return Distance{fuel.odometer, to_dist_unit(fuel.odometer_unit)};
+	}
+
+private:
+	static DistUnit to_dist_unit(u8 u)
+	{
+		if (u == 1)
+			return DistUnit::Km;
+		if (u == 2)
+			return DistUnit::Mi;
+		return DistUnit::Unknown;
+	}
+
+	static ConsUnit to_cons_unit(u8 u)
+	{
+		switch (u) {
+		case 1: return ConsUnit::LPer100Km;
+		case 2: return ConsUnit::KmPerL;
+		case 3: return ConsUnit::Mpg;
+		case 4: return ConsUnit::LPerH;
+		default: return ConsUnit::Unknown;
+		}
+	}
+
+	static Consumption make_stat_cons(u16 raw, u8 unit)
+	{
+		if (raw == kBcStatOverflow)
+			return Consumption{0.0f, to_cons_unit(unit), true};
+		return Consumption{(f32)raw / 100.0f, to_cons_unit(unit), false};
+	}
+
+	static Consumption make_bc_cons(u16 raw, u8 unit)
+	{
+		return Consumption{(f32)raw / 10.0f, to_cons_unit(unit), false};
 	}
 };
 

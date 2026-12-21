@@ -32,6 +32,25 @@ Shared, read-only vehicle data library for the MMI 3G+ (`VEHICLE` group in
 
 GPS (`SENSOR_LOCATION`) stays in `src/common/cargps/`.
 
+## Usage
+
+```cpp
+vehicle::start();
+
+if (auto night = vehicle::night_mode()) { /* true = headlights on */ }
+if (auto rev = vehicle::in_reverse(); rev.value_or(false)) { /* reversing */ }
+if (auto c = vehicle::avg_consumption(); c && !c->overflow) {
+    printf("%.2f %s\n", c->value, vehicle::unit_name(c->unit));
+}
+if (auto t = vehicle::unit_temp_c()) { /* internal unit temp in C */ }
+
+// Or take one consistent snapshot and call the same getters on it:
+vehicle::State s = vehicle::snapshot();
+if (auto spd = s.speed_kmh()) { ... }
+
+vehicle::stop();
+```
+
 ## Files
 
 - `signals.h` / `signals.cpp` — pure `vehicle::State` and `vehicle::Tracker`.
