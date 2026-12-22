@@ -184,9 +184,9 @@ void test_unit_image()
 	CHECK_STR(err.c_str(), "");
 	// low-latency patches on the unit's own image
 	std::vector<pure::WordPatch> ll;
-	err = pure::dsp_lowlat_code(elf, recs, ll, true);
+	err = pure::dsp_lowlat_code(elf, recs, ll, true, true);
 	CHECK_STR(err.c_str(), "");
-	CHECK_EQ(ll.size(), 21u);
+	CHECK_EQ(ll.size(), 25u);
 	// cave words precede hook branch
 	CHECK_EQ(ll[0].addr, 0x808607acu);
 	CHECK_EQ(ll[16].addr, 0x80813e80u);
@@ -194,8 +194,20 @@ void test_unit_image()
 	CHECK_EQ(ll[18].addr, 0x808139d0u);
 	CHECK_EQ(ll[19].addr, 0x80862978u);
 	CHECK_EQ(ll[20].addr, 0x80862e20u);
+	CHECK_EQ(ll[21].addr, 0x809b5924u);
+	CHECK_EQ(ll[21].new_v, 0x020000aau);
+	CHECK_EQ(ll[22].addr, 0x809b592cu);
+	CHECK_EQ(ll[22].new_v, 0x320000a8u);
+	CHECK_EQ(ll[23].addr, 0x809b6438u);
+	CHECK_EQ(ll[23].new_v, 0x0210faf2u);
+	CHECK_EQ(ll[24].addr, 0x809b6444u);
+	CHECK_EQ(ll[24].new_v, 0x0390e058u);
 	ll.clear();
-	err = pure::dsp_lowlat_code(elf, recs, ll, false);
+	err = pure::dsp_lowlat_code(elf, recs, ll, false, true);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(ll.size(), 23u);
+	ll.clear();
+	err = pure::dsp_lowlat_code(elf, recs, ll, false, false);
 	CHECK_STR(err.c_str(), "");
 	CHECK_EQ(ll.size(), 19u);
 	CHECK_EQ(tab.size(), 13);
@@ -584,9 +596,13 @@ void test_dsp_lowlat()
 	};
 	for (u32 w : cave_old)
 		put_w(rec_cave, w);
-	std::vector<u8> rec_tff1, rec_tff2;
+	std::vector<u8> rec_tff1, rec_tff2, rec_d1, rec_d2, rec_s1, rec_s2;
 	put_w(rec_tff1, 0x0280a35au);
 	put_w(rec_tff2, 0x0280a35au);
+	put_w(rec_d1, 0x0200082au);
+	put_w(rec_d2, 0x32000828u);
+	put_w(rec_s1, 0x02107af2u);
+	put_w(rec_s2, 0x03906058u);
 
 	std::vector<u8> elf = make_elf({
 		{0x808139d0u, rec_req},
@@ -594,14 +610,18 @@ void test_dsp_lowlat()
 		{0x808607acu, rec_cave},
 		{0x80862978u, rec_tff1},
 		{0x80862e20u, rec_tff2},
+		{0x809b5924u, rec_d1},
+		{0x809b592cu, rec_d2},
+		{0x809b6438u, rec_s1},
+		{0x809b6444u, rec_s2},
 	});
 	std::vector<pure::DspRecord> recs;
 	std::string err = pure::parse_dsp_image(elf, recs);
 	CHECK_STR(err.c_str(), "");
 	std::vector<pure::WordPatch> out;
-	err = pure::dsp_lowlat_code(elf, recs, out, true);
+	err = pure::dsp_lowlat_code(elf, recs, out, true, true);
 	CHECK_STR(err.c_str(), "");
-	CHECK_EQ(out.size(), 21u);
+	CHECK_EQ(out.size(), 25u);
 	// cave before hook branch, hook branch before req threshold
 	usize idx_cave = 0, idx_branch = 0;
 	for (usize i = 0; i < out.size(); i++) {
@@ -612,9 +632,37 @@ void test_dsp_lowlat()
 	}
 	CHECK(idx_cave < idx_branch);
 	out.clear();
-	err = pure::dsp_lowlat_code(elf, recs, out, false);
+	err = pure::dsp_lowlat_code(elf, recs, out, true, false);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(out.size(), 21u);
+	out.clear();
+	err = pure::dsp_lowlat_code(elf, recs, out, false, true);
+	CHECK_STR(err.c_str(), "");
+	CHECK_EQ(out.size(), 23u);
+	out.clear();
+	err = pure::dsp_lowlat_code(elf, recs, out, false, false);
 	CHECK_STR(err.c_str(), "");
 	CHECK_EQ(out.size(), 19u);
+
+	// Mismatched old word at a delay1 site must fail without appending anything
+	rec_s2[0] ^= 0xff;
+	elf = make_elf({
+		{0x808139d0u, rec_req},
+		{0x80813e80u, rec_hook},
+		{0x808607acu, rec_cave},
+		{0x80862978u, rec_tff1},
+		{0x80862e20u, rec_tff2},
+		{0x809b5924u, rec_d1},
+		{0x809b592cu, rec_d2},
+		{0x809b6438u, rec_s1},
+		{0x809b6444u, rec_s2},
+	});
+	err = pure::parse_dsp_image(elf, recs);
+	CHECK_STR(err.c_str(), "");
+	out.clear();
+	CHECK(!pure::dsp_lowlat_code(elf, recs, out, true, true).empty());
+	CHECK_EQ(out.size(), 0u);
+	rec_s2[0] ^= 0xff;
 
 	// Mismatched old word must fail without appending anything
 	rec_req[0] ^= 0xff;
@@ -624,11 +672,15 @@ void test_dsp_lowlat()
 		{0x808607acu, rec_cave},
 		{0x80862978u, rec_tff1},
 		{0x80862e20u, rec_tff2},
+		{0x809b5924u, rec_d1},
+		{0x809b592cu, rec_d2},
+		{0x809b6438u, rec_s1},
+		{0x809b6444u, rec_s2},
 	});
 	err = pure::parse_dsp_image(elf, recs);
 	CHECK_STR(err.c_str(), "");
 	out.clear();
-	CHECK(!pure::dsp_lowlat_code(elf, recs, out, true).empty());
+	CHECK(!pure::dsp_lowlat_code(elf, recs, out, true, true).empty());
 	CHECK_EQ(out.size(), 0u);
 }
 

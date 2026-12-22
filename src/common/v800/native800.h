@@ -62,7 +62,7 @@ bool parse_rect(const char *s, Rect &out);
 
 class Native {
 public:
-	std::string prepare(bool lowlat = false, bool tff = false);
+	std::string prepare(bool lowlat = false, bool tff = false, bool delay1 = false);
 	bool prepared() const { return prepared_; }
 	std::string iom_on();
 	std::string lowlat_on();
@@ -89,7 +89,7 @@ private:
 	void rect_restore();
 
 	bool prepared_ = false;
-	bool lowlat_ = false, tff_ = false;
+	bool lowlat_ = false, tff_ = false, delay1_ = false;
 	std::vector<u8> elf_;
 	std::vector<pure::DspRecord> recs_;
 	std::vector<pure::WordPatch> lowlat_plan_;

@@ -36,6 +36,7 @@ struct Options {
 	bool size_in = true;                // capture 800 samples a line (sizein=1)
 	bool lowlat = true;                 // low-latency DSP hooks (lowlat=1)
 	bool tff = true;                    // H264BP top_field_first 0->1 for weave (tff=1)
+	bool delay1 = true;                 // H264BP DPB display delay 5->1 (delay1=1)
 	u32 frame_kb = 160;                 // every frame padded to this; bigger ones dropped
 	unsigned lead_ms = 300;             // target lead ahead of io-media's play clock (ms)
 	std::string sd_path;                // clips/ (the 25 fps switch video)

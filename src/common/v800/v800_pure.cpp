@@ -266,7 +266,7 @@ std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord>
 }
 
 std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRecord> &recs,
-                            std::vector<WordPatch> &out, bool tff)
+                            std::vector<WordPatch> &out, bool tff, bool delay1)
 {
 	struct Patch {
 		u32 addr, old_v, new_v;
@@ -299,6 +299,12 @@ std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRec
 		{0x80862978u, 0x0280a35au, 0x0284a35au, "H264BP path 1 top_field_first 0 -> 1"},
 		{0x80862e20u, 0x0280a35au, 0x0284a35au, "H264BP path 2 top_field_first 0 -> 1"},
 	};
+	const Patch delay1_patches[] = {
+		{0x809b5924u, 0x0200082au, 0x020000aau, "H264BP DPB delay cap 16 -> 1 (mvk b4)"},
+		{0x809b592cu, 0x32000828u, 0x320000a8u, "H264BP DPB delay cap 16 -> 1 (mvk a4)"},
+		{0x809b6438u, 0x02107af2u, 0x0210faf2u, "H264BP picture stores delay+3 -> delay+7 (b4)"},
+		{0x809b6444u, 0x03906058u, 0x0390e058u, "H264BP picture stores delay+3 -> delay+7 (a7)"},
+	};
 	std::vector<WordPatch> staged;
 	auto check_add = [&](const Patch &s) -> std::string {
 		u8 b[4];
@@ -321,6 +327,13 @@ std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRec
 	}
 	if (tff) {
 		for (const Patch &s : tff_patches) {
+			std::string err = check_add(s);
+			if (!err.empty())
+				return err;
+		}
+	}
+	if (delay1) {
+		for (const Patch &s : delay1_patches) {
 			std::string err = check_add(s);
 			if (!err.empty())
 				return err;

@@ -230,7 +230,7 @@ std::string play_switch(const char *what, unsigned ms, bool keep, bool show = tr
 std::string patch_on()
 {
 	set_status("setting the unit up for 800");
-	std::string err = nat.prepare(opt.lowlat, opt.tff);
+	std::string err = nat.prepare(opt.lowlat, opt.tff, opt.delay1);
 	if (err.empty())
 		err = nat.iom_on();
 	if (err.empty())
@@ -658,9 +658,9 @@ std::string start(const Options &o)
 		opt.on = false;
 		return err;
 	}
-	log_msg("video: native %s, rect %s, SIZE_IN %s, frames up to %u KB, lead %u ms; switch video %u frames",
-	        "800", v800::rect_name(opt.rect), opt.size_in ? "800" : "off", (unsigned)opt.frame_kb,
-	        opt.lead_ms, (unsigned)clip.frames.size());
+	log_msg("video: native %s, rect %s, SIZE_IN %s, delay1 %s, frames up to %u KB, lead %u ms; switch video %u frames",
+	        "800", v800::rect_name(opt.rect), opt.size_in ? "800" : "off", opt.delay1 ? "on" : "off",
+	        (unsigned)opt.frame_kb, opt.lead_ms, (unsigned)clip.frames.size());
 	rect_idx = (unsigned)opt.rect;
 	quit = false;
 	try {

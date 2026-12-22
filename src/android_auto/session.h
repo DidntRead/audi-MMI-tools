@@ -92,9 +92,9 @@ struct Config {
 	bool        touch_screen = true;
 	// Driver position in ServiceDiscoveryResponse (field 6: 0 = left, 1 = right).
 	bool        left_hand_drive = true;
-	// Offer only ChaCha20-Poly1305 TLS ciphersuites (default false: prefer
-	// AES-128-GCM with MBEDTLS_GCM_LARGE_TABLE, zero MAC errors on car).
-	bool        tls_chacha_only = false;
+	// Offer only ChaCha20-Poly1305 TLS ciphersuites (default true; tls=all
+	// selects AES-128-GCM with MBEDTLS_GCM_LARGE_TABLE).
+	bool        tls_chacha_only = true;
 	std::string display_name = "MMI 3G+";
 	// Offer a location sensor (SENSOR_LOCATION): the app feeds positions
 	// with Session::set_location().

@@ -87,13 +87,13 @@ std::string Native::plan_dsp()
 	plan_.clear();
 	std::string err = pure::dsp800_code(elf_, recs_, plan_);
 	if (err.empty() && lowlat_) {
-		std::string lerr = pure::dsp_lowlat_code(elf_, recs_, lowlat_plan_, tff_);
+		std::string lerr = pure::dsp_lowlat_code(elf_, recs_, lowlat_plan_, tff_, delay1_);
 		if (!lerr.empty()) {
 			lowlat_plan_.clear();
 			log_msg("v800: WARN low-latency DSP patches skipped: %s", lerr.c_str());
 		} else {
-			log_msg("v800: low-latency DSP patches planned (%u words, tff=%d)",
-			        (unsigned)lowlat_plan_.size(), tff_ ? 1 : 0);
+			log_msg("v800: low-latency DSP patches planned (%u words, tff=%d, delay1=%d)",
+			        (unsigned)lowlat_plan_.size(), tff_ ? 1 : 0, delay1_ ? 1 : 0);
 		}
 	}
 	pure::Cinit ntsc;
@@ -117,12 +117,13 @@ std::string Native::plan_dsp()
 	return err;
 }
 
-std::string Native::prepare(bool lowlat, bool tff)
+std::string Native::prepare(bool lowlat, bool tff, bool delay1)
 {
 	if (prepared_)
 		return "";
 	lowlat_ = lowlat;
 	tff_ = tff;
+	delay1_ = delay1;
 	std::string err = load_image();
 	if (err.empty())
 		err = dsp_.open();

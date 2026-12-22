@@ -891,6 +891,8 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.video.lowlat = a[7] != '0';
 		else if (std::strncmp(a, "tff=", 4) == 0)
 			o.video.tff = a[4] != '0';
+		else if (std::strncmp(a, "delay1=", 7) == 0)
+			o.video.delay1 = a[7] != '0';
 		else if (std::strncmp(a, "touch=", 6) == 0)
 			o.cfg.touch_screen = a[6] != '0';
 		else if (std::strncmp(a, "ctrl=", 5) == 0 && std::atoi(a + 5) >= 0 && std::atoi(a + 5) <= 65535)
@@ -1069,7 +1071,7 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [keys_log=0|1] "
+		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1] [touch=0|1] [keys=aa|rect|off] [keys_log=0|1] "
 		             "[drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [lead_ms=N] [fps=N] "
 		             "[gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;

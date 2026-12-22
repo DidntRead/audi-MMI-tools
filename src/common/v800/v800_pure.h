@@ -170,10 +170,14 @@ std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord>
 //   3. Optionally (tff=true): H264BP descriptor desc.u16[6] (top_field_first)
 //      0 -> 1 on both descriptor paths (0x80862978, 0x80862e20) for clean
 //      progressive weave without combing.
+//   4. Optionally (delay1=true): Ittiam H.264 BP DPB display delay cap
+//      16 -> 1 (0x809b5924, 0x809b592c) and picture stores count
+//      delay + 3 -> delay + 7 (0x809b6438, 0x809b6444) so all 6 allocated
+//      stores stay usable while cutting decoder hold from 5 to 1 frame.
 // Cave words are appended before the hook branch so paged_write() populates the
 // cave before redirecting execution (and revert reverses order).
 std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRecord> &recs,
-                            std::vector<WordPatch> &out, bool tff = true);
+                            std::vector<WordPatch> &out, bool tff = true, bool delay1 = true);
 
 // The NTSC port table as the DSP holds it (live words from dest), turned
 // 800 wide: picture width per field, h-blank start, the 720 / 360 / 736
