@@ -1,18 +1,21 @@
 // aa_hmi - zero-flash Phase 2 runner entry for MMI 3G+ P1001.
-// Copies aa/aa_hmi.jar and apps/android_auto to /tmp, generates /tmp/lsd_aa.sh
-// from stock /lsd/lsd.sh with DSITRACER=/tmp/aa_hmi.jar, restarts j9 in its
-// own detached process group, then execv()s /tmp/android_auto <sd> hmi=1 so
-// runner monitors android_auto until SD pull without touching j9.
+// Stages the IBM J9 2.3 runtime (because MU9411 ifs-root marks
+// /mnt/ifs-root/j9/bin/j9 auto-unlink on first exec), aa/aa_hmi.jar, and
+// apps/android_auto into /tmp, generates /tmp/lsd_aa.sh from stock /lsd/lsd.sh,
+// restarts j9 at stock priority 9 in its own detached process group, verifies
+// the new j9 PID is alive, then execv()s /tmp/android_auto <sd> hmi=1.
 #include "types.h"
 
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include <fcntl.h>
+#include <sched.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -24,21 +27,54 @@ namespace {
 
 constexpr const char *kTmpJar = "/tmp/aa_hmi.jar";
 constexpr const char *kTmpBin = "/tmp/android_auto";
+constexpr const char *kTmpJ9 = "/tmp/j9";
+constexpr const char *kTmpJ9Vm = "/tmp/libj9vm23.so";
 constexpr const char *kTmpLsd = "/tmp/lsd_aa.sh";
+constexpr const char *kTmpLsdFallback = "/tmp/lsd_stock_aa.sh";
 constexpr const char *kTmpLsdLog = "/tmp/lsd_aa.log";
+constexpr const char *kTmpJ9Pid = "/tmp/j9_aa.pid";
 constexpr const char *kStockMarker = "DSITRACER=/lsd/DSITracer.jar";
 constexpr const char *kPatchedMarker = "DSITRACER=/tmp/aa_hmi.jar";
+constexpr const char *kLdLibPrefix = "export LD_LIBRARY_PATH=";
+constexpr const char *kTimeLoggerLine = "$TIMELOGGER \"Before J9 start\"";
+constexpr const char *kJ9Cmd = "j9 $VMOPTIONS";
+constexpr const char *kTmpJ9Cmd = "/tmp/j9 $VMOPTIONS";
+constexpr const char *kIfsJ9Dir = "/mnt/ifs-root/j9/bin";
+constexpr i32 kStockJ9Prio = 9;
+
+struct J9File {
+	const char *name;
+	mode_t mode;
+};
+
+constexpr J9File kJ9Files[] = {
+	{"j9", 0755},
+	{"java.properties", 0644},
+	{"libiverel23.so", 0755},
+	{"libj9bcv23.so", 0755},
+	{"libj9dyn23.so", 0755},
+	{"libj9gc23.so", 0755},
+	{"libj9hookable23.so", 0755},
+	{"libj9jit23.so", 0755},
+	{"libj9jpi23.so", 0755},
+	{"libj9prf23.so", 0755},
+	{"libj9prt23.so", 0755},
+	{"libj9thr23.so", 0755},
+	{"libj9vm23.so", 0755},
+	{"libj9zlib23.so", 0755},
+	{"libjclfoun10_23.so", 0755},
+};
 
 bool copy_file(const std::string &src, const std::string &dst, mode_t mode)
 {
-	int in = open(src.c_str(), O_RDONLY);
+	i32 in = open(src.c_str(), O_RDONLY);
 	if (in < 0) {
 		std::fprintf(stderr, "FAIL: open %s: %s\n", src.c_str(), std::strerror(errno));
 		return false;
 	}
-	int out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
+	i32 out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
 	if (out < 0) {
-		int e = errno;
+		i32 e = errno;
 		close(in);
 		std::fprintf(stderr, "FAIL: create %s: %s\n", dst.c_str(), std::strerror(e));
 		return false;
@@ -93,7 +129,7 @@ bool read_all(const std::string &path, std::string &out)
 
 bool write_all(const std::string &path, const std::string &data, mode_t mode)
 {
-	int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
+	i32 fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
 	if (fd < 0) {
 		std::fprintf(stderr, "FAIL: create %s: %s\n", path.c_str(), std::strerror(errno));
 		return false;
@@ -102,7 +138,7 @@ bool write_all(const std::string &path, const std::string &data, mode_t mode)
 	while (off < data.size()) {
 		isize w = write(fd, data.data() + off, data.size() - off);
 		if (w <= 0) {
-			int e = errno;
+			i32 e = errno;
 			close(fd);
 			std::fprintf(stderr, "FAIL: write %s: %s\n", path.c_str(), std::strerror(e));
 			return false;
@@ -117,14 +153,69 @@ bool write_all(const std::string &path, const std::string &data, mode_t mode)
 	return true;
 }
 
-// Spawn a command in its own process group with an empty signal mask and
-// stdin/stdout/stderr redirected so child background processes (j9) never
-// inherit runner's fds or process group.
-int run_detached_cmd(const std::vector<std::string> &args, const char *log_path)
+void replace_all(std::string &s, const char *from, const char *to)
 {
-	int out = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-	int in = open("/dev/null", O_RDONLY);
-	int fd_map[3] = {
+	usize flen = std::strlen(from);
+	usize tlen = std::strlen(to);
+	usize pos = 0;
+	while ((pos = s.find(from, pos)) != std::string::npos) {
+		s.replace(pos, flen, to);
+		pos += tlen;
+	}
+}
+
+bool env_key_matches(const char *entry, const char *key)
+{
+	usize klen = std::strlen(key);
+	return std::strncmp(entry, key, klen) == 0 && entry[klen] == '=';
+}
+
+// Build child environment matching QNX srv-starter's settings for /lsd/lsd.sh.
+std::vector<std::string> build_lsd_env()
+{
+	static const char *const kOverrideKeys[] = {
+		"MALLOC_ARENA_SIZE",
+		"MALLOC_ARENA_CACHE_MAXSZ",
+		"MALLOC_ARENA_CACHE_MAXBLK",
+		"LD_PRELOAD",
+		"PATH",
+		"LD_LIBRARY_PATH",
+	};
+	std::vector<std::string> env;
+	if (environ != nullptr) {
+		for (usize i = 0; environ[i] != nullptr; i++) {
+			bool skip = false;
+			for (const char *k : kOverrideKeys) {
+				if (env_key_matches(environ[i], k)) {
+					skip = true;
+					break;
+				}
+			}
+			if (!skip)
+				env.emplace_back(environ[i]);
+		}
+	}
+	env.emplace_back("MALLOC_ARENA_SIZE=32768");
+	env.emplace_back("MALLOC_ARENA_CACHE_MAXSZ=32768");
+	env.emplace_back("MALLOC_ARENA_CACHE_MAXBLK=32");
+	if (access("/usr/lib/libmc.so", R_OK) == 0)
+		env.emplace_back("LD_PRELOAD=/usr/lib/libmc.so");
+	env.emplace_back("PATH=/tmp:/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin");
+	env.emplace_back("LD_LIBRARY_PATH=/tmp:.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/mnt/ifs-root/j9/bin:/j9/bin:/lsd");
+	return env;
+}
+
+// Spawn a command in its own detached process group with an empty signal mask
+// and stdin/stdout/stderr redirected so child background processes (j9) never
+// inherit runner's fds or process group.
+i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
+                     bool truncate_log, bool stock_lsd_sched,
+                     const std::vector<std::string> *custom_env)
+{
+	i32 flags = O_WRONLY | O_CREAT | (truncate_log ? O_TRUNC : O_APPEND);
+	i32 out = open(log_path, flags, 0644);
+	i32 in = open("/dev/null", O_RDONLY);
+	i32 fd_map[3] = {
 		in >= 0 ? in : SPAWN_FDCLOSED,
 		out >= 0 ? out : SPAWN_FDCLOSED,
 		out >= 0 ? out : SPAWN_FDCLOSED,
@@ -135,14 +226,28 @@ int run_detached_cmd(const std::vector<std::string> &args, const char *log_path)
 	inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGMASK;
 	inh.pgroup = SPAWN_NEWPGROUP;
 	sigemptyset(&inh.sigmask);
+	if (stock_lsd_sched) {
+		inh.flags |= SPAWN_EXPLICIT_SCHED;
+		inh.policy = SCHED_RR;
+		inh.param.sched_priority = kStockJ9Prio;
+	}
 
 	std::vector<char *> argv;
 	for (const std::string &a : args)
 		argv.push_back(const_cast<char *>(a.c_str()));
 	argv.push_back(nullptr);
 
-	pid_t pid = spawn(argv[0], 3, fd_map, &inh, argv.data(), environ);
-	int err = errno;
+	std::vector<char *> envp;
+	char **use_env = environ;
+	if (custom_env != nullptr) {
+		for (const std::string &e : *custom_env)
+			envp.push_back(const_cast<char *>(e.c_str()));
+		envp.push_back(nullptr);
+		use_env = envp.data();
+	}
+
+	pid_t pid = spawn(argv[0], 3, fd_map, &inh, argv.data(), use_env);
+	i32 err = errno;
 	if (out >= 0)
 		close(out);
 	if (in >= 0)
@@ -151,7 +256,7 @@ int run_detached_cmd(const std::vector<std::string> &args, const char *log_path)
 		std::fprintf(stderr, "FAIL: spawn %s: %s\n", argv[0], std::strerror(err));
 		return -1;
 	}
-	int st = 0;
+	i32 st = 0;
 	while (waitpid(pid, &st, 0) < 0) {
 		if (errno != EINTR) {
 			std::fprintf(stderr, "FAIL: waitpid %s: %s\n", argv[0], std::strerror(errno));
@@ -161,7 +266,43 @@ int run_detached_cmd(const std::vector<std::string> &args, const char *log_path)
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-bool build_lsd_script()
+bool stage_j9_runtime(const std::string &sd)
+{
+	std::string sd_j9 = sd + "/aa/j9";
+	i32 copied = 0;
+	for (const J9File &jf : kJ9Files) {
+		std::string dst = std::string("/tmp/") + jf.name;
+		std::string src_sd = sd_j9 + "/" + jf.name;
+		std::string src_ifs = std::string(kIfsJ9Dir) + "/" + jf.name;
+		const std::string *chosen = nullptr;
+		if (access(src_sd.c_str(), R_OK) == 0)
+			chosen = &src_sd;
+		else if (access(src_ifs.c_str(), R_OK) == 0)
+			chosen = &src_ifs;
+		if (chosen == nullptr) {
+			std::fprintf(stderr, "FAIL: missing J9 runtime file %s (checked %s and %s)\n",
+			             jf.name, src_sd.c_str(), src_ifs.c_str());
+			return false;
+		}
+		if (!copy_file(*chosen, dst, jf.mode))
+			return false;
+		copied++;
+	}
+	if (access(kTmpJ9, X_OK) != 0) {
+		std::fprintf(stderr, "FAIL: %s is not executable after staging: %s\n",
+		             kTmpJ9, std::strerror(errno));
+		return false;
+	}
+	if (access(kTmpJ9Vm, R_OK) != 0) {
+		std::fprintf(stderr, "FAIL: %s is not readable after staging: %s\n",
+		             kTmpJ9Vm, std::strerror(errno));
+		return false;
+	}
+	std::printf("aa_hmi: staged %d J9 runtime file(s) into /tmp\n", copied);
+	return true;
+}
+
+bool build_lsd_script(const char *out_path, bool use_aa_jar, bool write_pid)
 {
 	std::string script;
 	const char *used = "/lsd/lsd.sh";
@@ -172,21 +313,81 @@ bool build_lsd_script()
 			return false;
 		}
 	}
-	usize pos = script.find(kStockMarker);
-	if (pos == std::string::npos) {
-		std::fprintf(stderr, "FAIL: %s does not contain %s\n", used, kStockMarker);
-		return false;
+	if (use_aa_jar) {
+		usize pos = script.find(kStockMarker);
+		if (pos == std::string::npos) {
+			std::fprintf(stderr, "FAIL: %s does not contain %s\n", used, kStockMarker);
+			return false;
+		}
+		script.replace(pos, std::strlen(kStockMarker), kPatchedMarker);
 	}
-	script.replace(pos, std::strlen(kStockMarker), kPatchedMarker);
-	if (!write_all(kTmpLsd, script, 0755))
+	usize ld_pos = script.find(kLdLibPrefix);
+	if (ld_pos != std::string::npos)
+		script.replace(ld_pos, std::strlen(kLdLibPrefix), "export LD_LIBRARY_PATH=/tmp:");
+	replace_all(script, kTimeLoggerLine, "[ -x \"$TIMELOGGER\" ] && $TIMELOGGER \"Before J9 start\"");
+	replace_all(script, kJ9Cmd, kTmpJ9Cmd);
+
+	if (write_pid) {
+		// Capture the backgrounded /tmp/j9 PID into kTmpJ9Pid so we can verify it is alive.
+		usize search = 0;
+		while ((search = script.find(kTmpJ9Cmd, search)) != std::string::npos) {
+			usize eol = script.find('\n', search);
+			usize line_end = (eol == std::string::npos) ? script.size() : eol;
+			usize trim = line_end;
+			while (trim > search && (script[trim - 1] == '\r' || script[trim - 1] == ' ' || script[trim - 1] == '\t'))
+				trim--;
+			if (trim > search && script[trim - 1] == '&') {
+				std::string pid_line = std::string("\n  echo $! > ") + kTmpJ9Pid;
+				script.insert(line_end, pid_line);
+				search = line_end + pid_line.size() + 1;
+			} else {
+				search = line_end;
+			}
+		}
+	}
+
+	if (!write_all(out_path, script, 0755))
 		return false;
-	std::printf("aa_hmi: generated %s from %s\n", kTmpLsd, used);
+	std::printf("aa_hmi: generated %s from %s\n", out_path, used);
 	return true;
+}
+
+bool check_j9_alive(i32 &out_pid)
+{
+	out_pid = -1;
+	std::string text;
+	if (!read_all(kTmpJ9Pid, text))
+		return false;
+	i32 pid = std::atoi(text.c_str());
+	if (pid <= 0)
+		return false;
+	out_pid = pid;
+	if (kill((pid_t)pid, 0) != 0)
+		return false;
+	char proc_path[32];
+	std::snprintf(proc_path, sizeof(proc_path), "/proc/%d", pid);
+	return access(proc_path, F_OK) == 0;
+}
+
+void mirror_lsd_log_to_sd(const std::string &sd)
+{
+	if (access(kTmpLsdLog, R_OK) != 0)
+		return;
+	std::string dst = sd + "/var/lsd_aa.log";
+	(void)copy_file(kTmpLsdLog, dst, 0644);
+}
+
+void dump_file_to_stderr(const char *path)
+{
+	std::string text;
+	if (!read_all(path, text))
+		return;
+	std::fprintf(stderr, "--- %s ---\n%s\n--- end %s ---\n", path, text.c_str(), path);
 }
 
 } // namespace
 
-int main(int argc, char *argv[])
+i32 main(i32 argc, char *argv[])
 {
 	if (argc < 2) {
 		std::fprintf(stderr, "usage: %s <sd_path> [android_auto args...]\n", argv[0]);
@@ -202,23 +403,47 @@ int main(int argc, char *argv[])
 	std::printf("aa_hmi: copying %s -> %s\n", bin_src.c_str(), kTmpBin);
 	if (!copy_file(bin_src, kTmpBin, 0755))
 		return 1;
-	if (!build_lsd_script())
+	// Stage J9 runtime BEFORE killing stock j9: MU9411 auto-unlinks /mnt/ifs-root/j9/bin/j9
+	// on first exec, so aborting here leaves stock HMI completely untouched.
+	if (!stage_j9_runtime(sd)) {
+		std::fprintf(stderr, "aa_hmi: aborting without stopping stock j9 (run tools/extract_j9.py -> %s/aa/j9)\n",
+		             sd.c_str());
+		return 1;
+	}
+	if (!build_lsd_script(kTmpLsd, true, true))
 		return 1;
 
+	unlink(kTmpJ9Pid);
+	std::vector<std::string> lsd_env = build_lsd_env();
+
 	// Stop existing j9 and launch patched /tmp/lsd_aa.sh from /lsd in a
-	// detached process group so runner killing/stopping android_auto leaves j9 alone.
-	std::printf("aa_hmi: restarting j9 with %s\n", kTmpJar);
+	// detached process group at stock priority 9 so runner stopping android_auto
+	// leaves j9 alone.
+	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, kTmpJar);
 	std::fflush(stdout);
-	run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog);
+	run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true, false, nullptr);
 	usleep(1000 * 1000);
 
 	if (chdir("/lsd") != 0)
 		std::fprintf(stderr, "WARN: chdir /lsd: %s\n", std::strerror(errno));
-	int rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog);
-	if (rc != 0) {
-		std::fprintf(stderr, "FAIL: %s exited %d (see %s)\n", kTmpLsd, rc, kTmpLsdLog);
+	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, true, &lsd_env);
+	usleep(1500 * 1000);
+	mirror_lsd_log_to_sd(sd);
+
+	i32 j9_pid = -1;
+	bool alive = (rc == 0) && check_j9_alive(j9_pid);
+	if (!alive) {
+		std::fprintf(stderr, "FAIL: /tmp/j9 did not start cleanly (rc=%d, pid=%d)\n", rc, j9_pid);
+		dump_file_to_stderr(kTmpLsdLog);
+		std::fprintf(stderr, "aa_hmi: attempting fallback restart of stock HMI via /tmp/j9...\n");
+		if (build_lsd_script(kTmpLsdFallback, false, true)) {
+			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env);
+			usleep(1500 * 1000);
+			mirror_lsd_log_to_sd(sd);
+		}
 		return 1;
 	}
+	std::printf("aa_hmi: /tmp/j9 running (pid=%d)\n", j9_pid);
 
 	std::string var_dir = sd + "/var";
 	if (chdir(var_dir.c_str()) != 0)
@@ -228,7 +453,7 @@ int main(int argc, char *argv[])
 	aa_args.push_back(kTmpBin);
 	aa_args.push_back(sd);
 	aa_args.push_back("hmi=1");
-	for (int i = 2; i < argc; i++)
+	for (i32 i = 2; i < argc; i++)
 		aa_args.push_back(argv[i]);
 
 	std::vector<char *> exec_argv;
