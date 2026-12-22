@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "mbedtls/chachapoly.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/debug.h"
 #include "mbedtls/entropy.h"
@@ -278,6 +279,11 @@ bool Tls::done() const
 	return d_->done;
 }
 
+usize Tls::in_pending() const
+{
+	return d_->in.size() >= d_->in_off ? d_->in.size() - d_->in_off : 0;
+}
+
 std::string Tls::suite() const
 {
 	const char *s = mbedtls_ssl_get_ciphersuite(&d_->ssl);
@@ -322,6 +328,72 @@ bool Tls::decrypt(const u8 *p, usize n, std::vector<u8> &out)
 		set_error("decrypt", rc == 0 ? MBEDTLS_ERR_SSL_CONN_EOF : rc);
 		return false;
 	}
+}
+
+std::string chachapoly_self_check()
+{
+	int rc = mbedtls_chachapoly_self_test(0);
+	if (rc != 0)
+		return "mbedtls_chachapoly_self_test failed: " + std::to_string(rc);
+
+	static const usize kLens[] = {
+		0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 127, 128, 129,
+		191, 255, 256, 257, 513, 1000, 1024, 1400, 2048, 4096, 8191, 8192,
+		12345, 16384
+	};
+	u8 key[32];
+	u8 nonce[12];
+	u8 aad[13];
+	for (usize i = 0; i < sizeof(key); i++)
+		key[i] = (u8)(0xa5u ^ (i * 13u));
+	for (usize i = 0; i < sizeof(nonce); i++)
+		nonce[i] = (u8)(0x3cu + i * 7u);
+	for (usize i = 0; i < sizeof(aad); i++)
+		aad[i] = (u8)(0x55u + i * 11u);
+
+	mbedtls_chachapoly_context ctx;
+	mbedtls_chachapoly_init(&ctx);
+	rc = mbedtls_chachapoly_setkey(&ctx, key);
+	if (rc != 0) {
+		mbedtls_chachapoly_free(&ctx);
+		return "setkey failed: " + std::to_string(rc);
+	}
+	std::vector<u8> pt, ct, out;
+	for (usize len : kLens) {
+		pt.resize(len);
+		ct.resize(len);
+		out.resize(len);
+		for (usize i = 0; i < len; i++)
+			pt[i] = (u8)((i * 37u + len * 17u) & 0xffu);
+		nonce[11] = (u8)(nonce[11] + 1u);
+		aad[12] = (u8)(len & 0xffu);
+		u8 tag[16];
+		rc = mbedtls_chachapoly_encrypt_and_tag(&ctx, len, nonce, aad, sizeof(aad),
+		                                        pt.data(), ct.data(), tag);
+		if (rc != 0) {
+			mbedtls_chachapoly_free(&ctx);
+			return "encrypt failed at len " + std::to_string(len) + ": " + std::to_string(rc);
+		}
+		rc = mbedtls_chachapoly_auth_decrypt(&ctx, len, nonce, aad, sizeof(aad),
+		                                     tag, ct.data(), out.data());
+		if (rc != 0) {
+			mbedtls_chachapoly_free(&ctx);
+			return "decrypt failed at len " + std::to_string(len) + ": " + std::to_string(rc);
+		}
+		if (len > 0 && std::memcmp(pt.data(), out.data(), len) != 0) {
+			mbedtls_chachapoly_free(&ctx);
+			return "plaintext mismatch at len " + std::to_string(len);
+		}
+		tag[0] ^= 1u;
+		rc = mbedtls_chachapoly_auth_decrypt(&ctx, len, nonce, aad, sizeof(aad),
+		                                     tag, ct.data(), out.data());
+		if (rc == 0) {
+			mbedtls_chachapoly_free(&ctx);
+			return "tampered tag accepted at len " + std::to_string(len);
+		}
+	}
+	mbedtls_chachapoly_free(&ctx);
+	return "";
 }
 
 } // namespace aa

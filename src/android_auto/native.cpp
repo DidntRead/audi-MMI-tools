@@ -40,7 +40,11 @@ constexpr const char *kSwitchClip = "c13_h264_480.h264";
 constexpr unsigned kFps = 30;                // Android Auto's rate; NTSC on the DSP
 constexpr unsigned kSwitchMs = 4000;         // the 25 fps video, after the picture is on
 constexpr unsigned kStartMs = 1000;          // play -> picture on
-constexpr unsigned kAheadMs = 100;           // acks held while the stream is further ahead of its clock
+constexpr unsigned kAheadMs = 100;           // fallback wall-clock lead if TIME never arrives
+constexpr unsigned kPreRollFrames = 12;      // max frames before io-media's first TIME event
+constexpr unsigned kPreRollTimeoutMs = 2500; // fallback to wall clock if first TIME never arrives
+constexpr unsigned kTimeStallMs = 450;       // TIME stalled this long while held: bump lead_ms
+constexpr unsigned kMaxHoldCapMs = 1500;     // safety cap against ack deadlock
 constexpr unsigned kIdrEveryMs = 3000;       // IDR requests at most this often
 constexpr unsigned kResyncMs = 2500;         // still no IDR this long after refusing for one: ask again
 constexpr unsigned kSizeInAfterMs = 2000;    // SIZE_IN this long after the graph plays
@@ -86,6 +90,8 @@ unsigned idr_asked_ms = 0;                  // the last IDR request, for "IDR in
 unsigned held_since = 0;                    // acks held since (0: not now)
 u64 held_ms = 0;
 u32 held_times = 0;
+unsigned eff_lead_ms = 300;                 // effective target lead ahead of io-media's play clock
+unsigned last_bump_ms = 0;
 
 std::atomic<bool> is_active{false}, screen_free{false}, quit{false}, want_idr{false};
 std::atomic<bool> patched{false};
@@ -228,6 +234,8 @@ std::string patch_on()
 	if (err.empty())
 		err = nat.iom_on();
 	if (err.empty())
+		err = nat.lowlat_on();   // before play_switch so DM642 L1P/L2 are cold
+	if (err.empty())
 		err = play_switch("switch before 800", kSwitchMs, true);
 	if (err.empty())
 		err = nat.dsp_on();
@@ -326,6 +334,8 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 	o.cfg.ring_frames = std::min<u32>(128, std::max<u32>(16, kRingBytes / o.cfg.sample_size));
 	o.cfg.catch_up_frames = std::min<u32>(kCatchUpFrames, o.cfg.ring_frames / 2);
 	o.cfg.resync_ms = kResyncMs;
+	o.cfg.pre_roll_frames = kPreRollFrames;
+	o.cfg.fill_lead_ms = opt.lead_ms;
 	o.path = kPath;
 	o.graph = graph_name("live");
 	o.video_after_ms = kStartMs;
@@ -363,6 +373,9 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 		hw.swap(h);
 		refused_logged = 0;
 		last_refusal = live::Push::Ok;
+		eff_lead_ms = opt.lead_ms;
+		last_bump_ms = 0;
+		held_since = 0;
 		status_line = std::to_string(sps.width) + "x" + std::to_string(sps.height) +
 		              (idr_in ? " starting" : " waiting for an IDR");
 	}
@@ -540,6 +553,7 @@ void run()
 			continue;
 		}
 		std::string err = h->poll([&w, h](unsigned, i64 pos) {
+			h->stream().sync_play_pos(pos, log_ms());
 			i64 lag = h->lag_ms(pos);
 			if (lag != INT64_MIN && w.lags.size() < 2000)
 				w.lags.push_back(lag);
@@ -644,9 +658,9 @@ std::string start(const Options &o)
 		opt.on = false;
 		return err;
 	}
-	log_msg("video: native %s, rect %s, SIZE_IN %s, frames up to %u KB; switch video %u frames",
+	log_msg("video: native %s, rect %s, SIZE_IN %s, frames up to %u KB, lead %u ms; switch video %u frames",
 	        "800", v800::rect_name(opt.rect), opt.size_in ? "800" : "off", (unsigned)opt.frame_kb,
-	        (unsigned)clip.frames.size());
+	        opt.lead_ms, (unsigned)clip.frames.size());
 	rect_idx = (unsigned)opt.rect;
 	quit = false;
 	try {
@@ -749,22 +763,58 @@ bool may_ack()
 {
 	if (!opt.on)
 		return true;
-	std::lock_guard<std::mutex> lock(mu);
-	bool ok = hw || !(config_pending || making);   // the stream is being made: the next frame can wait
-	if (hw && hw->stream().started() && hw->stream().frames() > 0) {
-		const live::Stream &s = hw->stream();
-		i64 clock = (i64)log_ms() - (i64)s.start_ms();
-		i64 at = (i64)((s.frames() - 1) * 1000 / s.config().fps);
-		ok = at - clock <= (i64)kAheadMs;
+	bool bumped = false;
+	unsigned bump_stall = 0, bump_lead = 0;
+	i64 bump_cur_lead = 0;
+	bool ok;
+	{
+		std::lock_guard<std::mutex> lock(mu);
+		unsigned now = log_ms();
+		ok = hw || !(config_pending || making);   // the stream is being made: the next frame can wait
+		if (hw && hw->stream().started() && hw->stream().frames() > 0) {
+			live::Stream &s = hw->stream();
+			const Player &p = hw->player();
+			unsigned fps = s.config().fps;
+			if (fps > 0) {
+				i64 stream_ms = (i64)((s.frames() - 1) * 1000 / fps);
+				if (p.has_time()) {
+					i64 play_ms = p.play_pos_ms(now);
+					i64 lead = stream_ms - play_ms;
+					unsigned max_lead = std::max<unsigned>(opt.lead_ms, 550u);
+					if (lead > (i64)eff_lead_ms && held_since != 0 &&
+					    now - held_since >= kTimeStallMs &&
+					    p.time_stall_ms(now) >= kTimeStallMs &&
+					    now - last_bump_ms >= kTimeStallMs &&
+					    eff_lead_ms < max_lead) {
+						eff_lead_ms = std::min<unsigned>(eff_lead_ms + 35, max_lead);
+						last_bump_ms = now;
+						s.set_fill_lead_ms(eff_lead_ms);
+						bumped = true;
+						bump_stall = p.time_stall_ms(now);
+						bump_lead = eff_lead_ms;
+						bump_cur_lead = lead;
+					}
+					ok = (lead <= (i64)eff_lead_ms) ||
+					     (held_since != 0 && now - held_since >= kMaxHoldCapMs);
+				} else if (hw->play_ms() != 0 && now - hw->play_ms() >= kPreRollTimeoutMs) {
+					i64 clock = (i64)now - (i64)s.start_ms();
+					ok = stream_ms - clock <= (i64)kAheadMs;
+				} else {
+					ok = s.frames() < kPreRollFrames;
+				}
+			}
+		}
+		if (!ok && held_since == 0) {
+			held_since = now ? now : 1;
+			held_times++;
+		} else if (ok && held_since != 0) {
+			held_ms += now - held_since;
+			held_since = 0;
+		}
 	}
-	unsigned now = log_ms();
-	if (!ok && held_since == 0) {
-		held_since = now ? now : 1;
-		held_times++;
-	} else if (ok && held_since != 0) {
-		held_ms += now - held_since;
-		held_since = 0;
-	}
+	if (bumped)
+		log_msg("video: io-media TIME stalled %u ms at lead %lld ms; bumping lead to %u ms",
+		        bump_stall, (long long)bump_cur_lead, bump_lead);
 	return ok;
 }
 

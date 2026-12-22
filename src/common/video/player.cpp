@@ -10,6 +10,7 @@ extern "C" {
 #include "log.h"
 }
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -25,8 +26,11 @@ namespace {
 // unit's MME outputdevices table; TDM2 (a rear zone) first. The clips are
 // silent or have no audio at all.
 const char *const kOutputs[] = {
+	"mixer:DSPOUT_TDM2_20?delay=0",
 	"mixer:DSPOUT_TDM2_20?delay=130",
+	"mixer:DSPOUT_TDM3_20?delay=0",
 	"mixer:DSPOUT_TDM3_20?delay=130",
+	"mixer:DSPOUT_TDM1_51_SAD?delay=0",
 	"mixer:DSPOUT_TDM1_51_SAD?delay=130",
 };
 
@@ -74,6 +78,13 @@ std::string Player::open(const std::string &name, const std::string &url)
 {
 	close();
 	st_ = PlayStats();
+	{
+		std::lock_guard<std::mutex> lock(pos_mu_);
+		has_time_ = false;
+		last_pos_ms_ = -1;
+		last_pos_at_ms_ = 0;
+		last_pos_change_ms_ = 0;
+	}
 	name_ = name;
 	g_ = new iom_state();
 	int rc = iom_create(&g_->g, name.c_str());
@@ -221,6 +232,15 @@ void Player::event(u32 type, const u8 *p, u32 len,
 		if (len < 24)
 			break;
 		i64 pos = (i64)rd64(p + 8);
+		unsigned now = log_ms();
+		{
+			std::lock_guard<std::mutex> lock(pos_mu_);
+			if (!has_time_ || pos > last_pos_ms_)
+				last_pos_change_ms_ = now;
+			has_time_ = true;
+			last_pos_ms_ = pos;
+			last_pos_at_ms_ = now;
+		}
 		if (st_.time_events++ == 0) {
 			st_.first_time_ms = t ? t : 1;
 			log_msg("  +%u ms first TIME: at %lld of %llu ms", t, (long long)pos,
@@ -277,8 +297,37 @@ void Player::poll(const std::function<void(unsigned, i64)> &on_time)
 	}
 }
 
+bool Player::has_time() const
+{
+	std::lock_guard<std::mutex> lock(pos_mu_);
+	return has_time_;
+}
+
+i64 Player::play_pos_ms(unsigned now_ms) const
+{
+	std::lock_guard<std::mutex> lock(pos_mu_);
+	if (!has_time_)
+		return -1;
+	return last_pos_ms_ + (i64)std::min<unsigned>(now_ms - last_pos_at_ms_, 300u);
+}
+
+unsigned Player::time_stall_ms(unsigned now_ms) const
+{
+	std::lock_guard<std::mutex> lock(pos_mu_);
+	if (!has_time_)
+		return 0;
+	return now_ms - last_pos_change_ms_;
+}
+
 void Player::close()
 {
+	{
+		std::lock_guard<std::mutex> lock(pos_mu_);
+		has_time_ = false;
+		last_pos_ms_ = -1;
+		last_pos_at_ms_ = 0;
+		last_pos_change_ms_ = 0;
+	}
 	if (g_ == nullptr)
 		return;
 	iom_close(&g_->g);

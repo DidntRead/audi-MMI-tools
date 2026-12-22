@@ -81,6 +81,8 @@ struct Config {
 	unsigned resync_ms = 0;          // frames refused waiting for an IDR this long:
 	                                 // sync_wanted() again, and again (0: never).
 	                                 // A lost or ignored request never stalls it.
+	unsigned pre_roll_frames = 0;    // max frames fill() emits before sync_play_pos() (0: uncapped)
+	unsigned fill_lead_ms = 0;       // target lead ahead of play clock in fill() (0: wall clock)
 };
 
 enum class Push {
@@ -201,6 +203,11 @@ public:
 	// io-media has read up to byte served_end (the server's highest answered
 	// offset): drives the catch-up. Any thread, e.g. the owner's poll.
 	void reader_at(u64 served_end);
+	// Feed io-media's TIME playback position so fill() tracks its real clock
+	// (e.g. 29.97 Hz NTSC) instead of drifting ahead on wall clock.
+	void sync_play_pos(i64 pos_ms, u64 now_ms);
+	// Update fill_lead_ms dynamically (e.g. stall auto-bump).
+	void set_fill_lead_ms(unsigned ms);
 	bool catching_up() const;
 
 	// ---- serving ----
@@ -259,6 +266,9 @@ private:
 	Stats::CatchUp cu_;        // this catch-up so far
 	i64 reading_ = -1;         // the frame io-media reads (reader_at()), -1 = unknown
 	f64 held_ = 9.0;           // frames io-media holds between reading and showing (smoothed)
+	bool play_synced_ = false;
+	i64 play_pos_ms_ = 0;
+	u64 play_pos_at_ms_ = 0;
 	unsigned prev_ref_frame_num_ = 0, last_poc_lsb_ = 0;
 	std::vector<u8> sample_, filler_;
 	Stats st_;

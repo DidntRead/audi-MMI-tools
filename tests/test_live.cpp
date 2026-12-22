@@ -1509,6 +1509,70 @@ static void test_idr_request()
 	CHECK(w.due(0xFFFFFF00u + 500));          // across the wrap
 }
 
+// Startup pre-roll cap before sync_play_pos(), and play-clock-synced fill()
+// tracking io-media's actual 29.97 Hz clock without drifting ahead.
+static void test_preroll_and_play_clock()
+{
+	h264::Sps s;
+	h264::parse_sps(kSps.data(), kSps.size(), s);
+	live::Config c = cfg(8192, 0, true, 64);
+	c.fps = 30;
+	c.pre_roll_frames = 12;
+	c.fill_lead_ms = 300;
+	live::Stream st;
+	CHECK_OK(st.configure(c));
+	std::vector<u8> f = idr_au(s, kSps, kPps);
+	CHECK((int)st.push(f.data(), f.size(), 0) == (int)live::Push::Ok);
+	// Even after 5 s wall clock before first TIME, fill() caps at pre_roll_frames.
+	for (u64 t = 100; t <= 5000; t += 100)
+		st.fill(t);
+	CHECK_EQ(st.frames(), 12);
+
+	// First TIME at 0: target = 300 ms -> due = 10; stream already has 12, no skips.
+	st.sync_play_pos(0, 5000);
+	CHECK_EQ(st.fill(5100), 0);
+	CHECK_EQ(st.frames(), 12);
+
+	// Advance play clock slowly (like 29.97 Hz NTSC) with idle sender: fill() tracks it.
+	for (u64 t = 5200; t <= 7200; t += 100) {
+		i64 pos = (i64)((t - 5000) * 2997 / 3000);
+		if ((t - 5000) % 250 == 0)
+			st.sync_play_pos(pos, t);
+		st.fill(t);
+	}
+	// At t=7200, pos ~= 2197 ms, target ~= 2497 ms -> ~75 frames (capped <= 76).
+	CHECK(st.frames() >= 70 && st.frames() <= 77);
+
+	// set_fill_lead_ms adjusts target dynamically.
+	st.set_fill_lead_ms(500);
+	st.sync_play_pos(2200, 7200);
+	CHECK(st.fill(7260) <= 4); // burst capped to 4 skips per call
+
+	// After a catch-up, a large pos_ms from io-media's clock is clamped via reader_at().
+	live::Config c2 = cfg(8192, 0, true, 64);
+	c2.fps = 30;
+	c2.catch_up_frames = 5;
+	c2.fill_lead_ms = 300;
+	live::Stream st2;
+	CHECK_OK(st2.configure(c2));
+	CHECK((int)st2.push(f.data(), f.size(), 0) == (int)live::Push::Ok);
+	for (unsigned k = 1; k < 20; k++) {
+		std::vector<u8> p = p_au(s, k % 16);
+		st2.push(p.data(), p.size(), k * 33);
+	}
+	st2.reader_at(st2.data_off() + 10 * 8192);
+	st2.reader_at(st2.data_off() + 10 * 8192);
+	CHECK(st2.catching_up());
+	for (unsigned k = 0; k < 10; k++) {
+		std::vector<u8> p = p_au(s, k % 16);
+		if (st2.push(p.data(), p.size(), 670 + k * 2) == live::Push::WaitIdr)
+			break;
+	}
+	CHECK((int)st2.push(f.data(), f.size(), 700) == (int)live::Push::Ok); // IDR ends catch-up
+	st2.sync_play_pos(60000, 700); // bogus clock ahead of reader: clamped to reading_ - held_
+	CHECK_EQ(st2.fill(900), 0);
+}
+
 int main()
 {
 	test_parse();
@@ -1532,5 +1596,6 @@ int main()
 	test_with_clip();
 	test_paced();
 	test_near_declared_end();
+	test_preroll_and_play_clock();
 	CHECK_DONE();
 }

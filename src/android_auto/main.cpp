@@ -130,6 +130,7 @@ struct Options {
 	native::Options video;
 	Night night = Night::Auto;
 	KeyMode keys = KeyMode::Aa;
+	bool keys_log = false;
 	DriveSide drive = DriveSide::Auto;
 	u16 ctrl_port = ctrl::kDefaultPort;
 };
@@ -349,6 +350,9 @@ private:
 			st.fps10 = st.kbps = 0;
 		});
 		nav_rht_ = opt_.cfg.left_hand_drive;
+		last_report_ = last_log_ = log_ms();
+		last_frames_ = last_bytes_ = last_held_ = last_wait_sum_ = 0;
+		log_held_ = log_frames_ = log_wait_sum_ = 0;
 		session_.reset(new aa::Session(opt_.cfg, *this));
 		session_->start(cert_, key_);
 	}
@@ -586,6 +590,16 @@ private:
 				while (session_->video_unacked() > 0 && native::may_ack())
 					session_->ack_video();
 				report(log_ms());
+				aa::Phase ph = session_->phase();
+				if (ph == aa::Phase::Failed || ph == aa::Phase::Ended) {
+					bool failed = ph == aa::Phase::Failed;
+					std::string why = session_->stats().error.empty()
+					                      ? aa::phase_name(ph)
+					                      : session_->stats().error;
+					close_session(why.c_str());
+					if (failed)
+						aoa_host::reconnect("session failed");
+				}
 			}
 		}
 		if (session_)
@@ -871,6 +885,8 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.cfg.location = a[4] != '0';
 		else if (std::strncmp(a, "frame_kb=", 9) == 0 && std::atoi(a + 9) >= 32 && std::atoi(a + 9) <= 512)
 			o.video.frame_kb = (u32)std::atoi(a + 9);
+		else if (std::strncmp(a, "lead_ms=", 8) == 0 && std::atoi(a + 8) >= 150 && std::atoi(a + 8) <= 1000)
+			o.video.lead_ms = (unsigned)std::atoi(a + 8);
 		else if (std::strncmp(a, "lowlat=", 7) == 0)
 			o.video.lowlat = a[7] != '0';
 		else if (std::strncmp(a, "tff=", 4) == 0)
@@ -885,6 +901,8 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.keys = KeyMode::Rect;
 		else if (std::strcmp(a, "keys=off") == 0)
 			o.keys = KeyMode::Off;
+		else if (std::strncmp(a, "keys_log=", 9) == 0)
+			o.keys_log = a[9] != '0';
 		else if (std::strcmp(a, "drive=auto") == 0)
 			o.drive = DriveSide::Auto;
 		else if (std::strcmp(a, "drive=lhd") == 0)
@@ -947,13 +965,15 @@ static void on_button(const buttons::Event &e)
 		native::next_rect();
 		return;
 	}
-	if (e.action == buttons::Action::Press || e.action == buttons::Action::Release) {
+	if (e.action == buttons::Action::Press) {
 		u32 kc = map_hw_key(e.key);
 		if (kc != 0) {
 			InputEv iv;
 			iv.kind = InputEv::Kind::Key;
 			iv.keycode = kc;
-			iv.down = e.action == buttons::Action::Press;
+			iv.down = true;
+			the_app->post_input(iv);
+			iv.down = false;
 			the_app->post_input(iv);
 		}
 	}
@@ -1049,8 +1069,9 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] "
-		             "[tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
+		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [touch=0|1] [keys=aa|rect|off] [keys_log=0|1] "
+		             "[drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [lead_ms=N] [fps=N] "
+		             "[gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	std::signal(SIGPIPE, SIG_IGN);
@@ -1094,6 +1115,10 @@ int main(int argc, char *argv[])
 	cpumon_name_thread("main");
 	cpumon_start(kCpuWindowMs, kCpuWarnPct);
 	aa::Tls::set_debug(1);            // mbedTLS errors into the log
+	{
+		std::string chk = aa::chachapoly_self_check();
+		log_msg("tls: chachapoly check: %s", chk.empty() ? "ok" : chk.c_str());
+	}
 
 	camera::start();                  // before the video: its switch videos wait for the camera
 	vehicle::start();                 // live lights, driving status, gear (read-only ch4/ch5)
@@ -1107,6 +1132,7 @@ int main(int argc, char *argv[])
 	opt.cfg.video_ack_by_host = opt.video.on && verr.empty();
 	if (opt.keys != KeyMode::Off) {
 		buttons::Hub &hub = *new buttons::Hub;   // never freed (buttons/hub.h)
+		hub.set_logging(opt.keys_log);
 		hub.subscribe(on_button, "android_auto");
 		hub.listen();
 	}

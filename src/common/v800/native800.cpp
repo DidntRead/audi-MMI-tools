@@ -83,14 +83,18 @@ std::string Native::load_image()
 // DSP's live copy (hello13 dsp_plan).
 std::string Native::plan_dsp()
 {
+	lowlat_plan_.clear();
 	plan_.clear();
 	std::string err = pure::dsp800_code(elf_, recs_, plan_);
 	if (err.empty() && lowlat_) {
-		std::string lerr = pure::dsp_lowlat_code(elf_, recs_, plan_, tff_);
-		if (!lerr.empty())
+		std::string lerr = pure::dsp_lowlat_code(elf_, recs_, lowlat_plan_, tff_);
+		if (!lerr.empty()) {
+			lowlat_plan_.clear();
 			log_msg("v800: WARN low-latency DSP patches skipped: %s", lerr.c_str());
-		else
-			log_msg("v800: low-latency DSP patches planned (tff=%d)", tff_ ? 1 : 0);
+		} else {
+			log_msg("v800: low-latency DSP patches planned (%u words, tff=%d)",
+			        (unsigned)lowlat_plan_.size(), tff_ ? 1 : 0);
+		}
 	}
 	pure::Cinit ntsc;
 	if (err.empty() && !pure::dsp_cinit(elf_, recs_, kCinitNtsc, ntsc))
@@ -106,8 +110,10 @@ std::string Native::plan_dsp()
 		std::memcpy(live.data(), reqs[0].got.data(), reqs[0].n);
 		err = pure::ntsc800(live, ntsc.dest, plan_);
 	}
-	if (!err.empty())
+	if (!err.empty()) {
+		lowlat_plan_.clear();
 		plan_.clear();
+	}
 	return err;
 }
 
@@ -136,8 +142,8 @@ std::string Native::prepare(bool lowlat, bool tff)
 		err = size_page_.find(iom_pid_);
 	if (err.empty())
 		err = gpu_.open();
-	log_msg("v800: prepare: %s (%u DSP words planned)", err.empty() ? "ready" : err.c_str(),
-	        (unsigned)plan_.size());
+	log_msg("v800: prepare: %s (%u + %u DSP words planned)", err.empty() ? "ready" : err.c_str(),
+	        (unsigned)lowlat_plan_.size(), (unsigned)plan_.size());
 	prepared_ = err.empty();
 	return err;
 }
@@ -146,6 +152,22 @@ std::string Native::iom_on()
 {
 	std::string err = prepared_ ? size_page_.set(800) : "not prepared";
 	log_msg("v800: io-media size check 800: %s", err.empty() ? "set" : err.c_str());
+	return err;
+}
+
+std::string Native::lowlat_on()
+{
+	if (!prepared_)
+		return "not prepared";
+	if (lowlat_plan_.empty())
+		return "";
+	unsigned held = 0;
+	lowlat_on_ = true;
+	std::string err = dsp_.paged_write(nvts_pid_, lowlat_plan_, false, &held);
+	if (!err.empty() && err.find(" holds ") != std::string::npos)
+		lowlat_on_ = false;   // the check failed: nothing was written
+	log_msg("v800: dsp lowlat: %s (%u words, devg-NVTS stopped %u us)", err.empty() ? "written" : err.c_str(),
+	        (unsigned)lowlat_plan_.size(), held);
 	return err;
 }
 
@@ -308,7 +330,7 @@ void Native::rect_restore()
 
 bool Native::any_on() const
 {
-	return dsp_on_ || rm_on_ || rect_custom_ || size_page_.active();
+	return lowlat_on_ || dsp_on_ || rm_on_ || rect_custom_ || size_page_.active();
 }
 
 void Native::revert()
@@ -332,6 +354,14 @@ void Native::revert()
 		        (unsigned)plan_.size(), held);
 		if (!err.empty())
 			dsp_on_ = true;
+	}
+	if (lowlat_on_.exchange(false)) {
+		unsigned held = 0;
+		std::string err = dsp_.paged_write(nvts_pid_, lowlat_plan_, true, &held);
+		log_msg("v800: dsp lowlat back: %s (%u words, devg-NVTS stopped %u us)",
+		        err.empty() ? "stock" : err.c_str(), (unsigned)lowlat_plan_.size(), held);
+		if (!err.empty())
+			lowlat_on_ = true;
 	}
 	std::string err = size_page_.revert();
 	if (!err.empty())

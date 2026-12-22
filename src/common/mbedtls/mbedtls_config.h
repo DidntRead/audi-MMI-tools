@@ -67,6 +67,7 @@
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_AES_C
 #define MBEDTLS_GCM_C
+#define MBEDTLS_GCM_LARGE_TABLE
 #define MBEDTLS_CHACHA20_C
 #define MBEDTLS_POLY1305_C
 #define MBEDTLS_CHACHAPOLY_C
@@ -87,5 +88,6 @@
 /* diagnostics: mbedtls_strerror() and the handshake trace (tls.cpp) */
 #define MBEDTLS_ERROR_C
 #define MBEDTLS_DEBUG_C
+#define MBEDTLS_SELF_TEST
 
 #endif

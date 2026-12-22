@@ -78,6 +78,8 @@ MonoCond          qcond;
 std::deque<Event> queue;
 bool              stopping;      // stop() called
 bool              kick;          // manager has work besides events
+bool              reconnect_req; // reconnect() requested
+std::string       reconnect_why;
 std::thread       manager_thread;
 bool              manager_started;
 
@@ -933,6 +935,8 @@ void manager()
 	for (;;) {
 		Event ev;
 		bool have;
+		bool do_reconnect = false;
+		std::string rec_why;
 		{
 			std::unique_lock<std::mutex> lock(qlock);
 			if (stopping)
@@ -946,6 +950,12 @@ void manager()
 				continue;
 			}
 			wait_locked(lock, cfg.tick_ms);
+			if (reconnect_req) {
+				do_reconnect = true;
+				rec_why = reconnect_why;
+				reconnect_req = false;
+				reconnect_why.clear();
+			}
 			have = !queue.empty();
 			if (have) {
 				ev = queue.front();
@@ -958,6 +968,15 @@ void manager()
 				on_insert(&ev.inst);
 			else
 				on_remove(&ev.inst);
+		}
+		if (do_reconnect && acc) {
+			DevEntry *d = acc_entry;
+			log_msg("usb: reconnect requested (%s)", rec_why.c_str());
+			link_drop(rec_why.c_str(), State::Waiting);
+			if (d != nullptr && d->used && d->is_acc) {
+				d->reopen_tries = 0;
+				d->reopen_at = due_in(kReopenDelayMs);
+			}
 		}
 		if (acc && acc->broken())
 			acc_broken();
@@ -1037,6 +1056,17 @@ void stop()
 	qcond.notify();
 	manager_thread.join();
 	manager_started = false;
+}
+
+void reconnect(const char *why)
+{
+	{
+		std::lock_guard<std::mutex> lock(qlock);
+		reconnect_req = true;
+		reconnect_why = why != nullptr ? why : "reconnect";
+		kick = true;
+	}
+	qcond.notify();
 }
 
 } // namespace aoa_host

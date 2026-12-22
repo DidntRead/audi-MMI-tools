@@ -1233,6 +1233,10 @@ int main(int argc, char **argv)
 	test_host_acks(c, k);
 	test_v16_features(c, k);
 	test_unit_cfg(c, k);
+	{
+		std::string chk = aa::chachapoly_self_check();
+		CHECK_STR(chk.c_str(), "");
+	}
 	test_bad_cert();
 	CHECK_DONE();
 }

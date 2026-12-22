@@ -467,6 +467,18 @@ void Session::on_frame(const aap::Frame &f)
 		}
 		plain_.clear();
 		if (!tls_.decrypt(f.payload, f.size, plain_)) {
+			char hx[64];
+			usize hp = 0;
+			usize show = f.size < 16 ? f.size : 16;
+			for (usize i = 0; i < show && hp + 3 < sizeof(hx); i++)
+				hp += (usize)std::snprintf(hx + hp, sizeof(hx) - hp, "%s%02x", i ? " " : "",
+				                           (unsigned)f.payload[i]);
+			hx[hp] = 0;
+			log_msg("aa: TLS decrypt fail ch=%u flags=0x%02x size=%zu total=%u rx_frames=%llu "
+			        "in_pending=%zu head=[%s]: %s",
+			        (unsigned)f.channel, (unsigned)f.flags, f.size, (unsigned)f.total,
+			        (unsigned long long)stats_.rx_frames, tls_.in_pending(), hx,
+			        tls_.error().c_str());
 			fail(tls_.error());
 			return;
 		}

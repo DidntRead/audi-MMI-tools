@@ -66,6 +66,9 @@ public:
 // false if the manager thread could not start.
 bool start(const Config &cfg, Client &client);
 void stop();    // tear down and join; bounded by quit's hard alarm
+// Drop the current accessory link (if open) and schedule an immediate reopen
+// on the manager thread so a failed session recovers without replugging.
+void reconnect(const char *why);
 
 // Queue bytes for bulk OUT (any thread, copied). false: no link, or more
 // than kOutQueueMax bytes waiting (the link is stuck).

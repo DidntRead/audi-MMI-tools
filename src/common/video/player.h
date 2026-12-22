@@ -6,6 +6,7 @@
 
 #include "types.h"
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,12 @@ public:
 	void close();
 
 	const PlayStats &stats() const { return st_; }
+	// Live playback clock from io-media TIME events (thread-safe).
+	bool has_time() const;
+	// Latest TIME position, interpolated by up to 300 ms since it arrived; -1 if none.
+	i64 play_pos_ms(unsigned now_ms) const;
+	// ms since the last TIME event that advanced position; 0 if none yet.
+	unsigned time_stall_ms(unsigned now_ms) const;
 	// The last kEventHistory events, oldest first.
 	std::vector<PlayEvent> recent_events() const;
 	// "TIME 12.3 s of 3600.0 s", "STATUS state 4 speed 1000", ...
@@ -81,6 +88,11 @@ private:
 	unsigned t_play_ = 0;
 	bool blind_ = false;
 	PlayStats st_;
+	mutable std::mutex pos_mu_;
+	bool has_time_ = false;
+	i64 last_pos_ms_ = -1;
+	unsigned last_pos_at_ms_ = 0;
+	unsigned last_pos_change_ms_ = 0;
 };
 
 #endif

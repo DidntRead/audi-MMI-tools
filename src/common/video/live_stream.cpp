@@ -69,6 +69,11 @@ std::string Stream::configure(const Config &c)
 	cu_t0_ms_ = 0;
 	cu_ = Stats::CatchUp();
 	t0_ms_ = last_push_ms_ = 0;
+	reading_ = -1;
+	held_ = 9.0;
+	play_synced_ = false;
+	play_pos_ms_ = 0;
+	play_pos_at_ms_ = 0;
 	prev_ref_frame_num_ = last_poc_lsb_ = 0;
 	st_ = Stats();
 	declared_ = 0;
@@ -265,15 +270,33 @@ unsigned Stream::fill(u64 now_ms)
 	std::lock_guard<std::mutex> lock(mu_);
 	unsigned added = 0;
 
-	if (!cfg_.fill || !skip_ok_ || !started_ || need_idr_ || finished_ || header_.empty())
+	if (!cfg_.fill || !skip_ok_ || !started_ || need_idr_ || finished_ || header_.empty() || cfg_.fps == 0)
 		return 0;
 	unsigned idle = cfg_.fill_after_ms ? cfg_.fill_after_ms : 1000 / cfg_.fps;
 	if (now_ms < last_push_ms_ + idle)
 		return 0;
 	// frames due by now on the frame clock (frame k at k / fps after the
-	// first); fill up to one short of it, never past
-	u64 due = (now_ms - t0_ms_) * cfg_.fps / 1000 + 1;
+	// first), or on io-media's live play clock when synced; fill up to one
+	// short of it, never past
+	u64 due;
+	bool capped_burst = false;
+	if (!play_synced_) {
+		if (cfg_.pre_roll_frames > 0 && frames_ >= cfg_.pre_roll_frames)
+			return 0;
+		due = (now_ms - t0_ms_) * cfg_.fps / 1000 + 1;
+		if (cfg_.pre_roll_frames > 0 && due > (u64)cfg_.pre_roll_frames + 1)
+			due = (u64)cfg_.pre_roll_frames + 1;
+	} else if (cfg_.fill_lead_ms > 0) {
+		u64 dt = now_ms > play_pos_at_ms_ ? std::min<u64>(now_ms - play_pos_at_ms_, 300u) : 0;
+		u64 target_ms = (u64)(play_pos_ms_ > 0 ? play_pos_ms_ : 0) + dt + cfg_.fill_lead_ms;
+		due = target_ms * cfg_.fps / 1000 + 1;
+		capped_burst = true;
+	} else {
+		due = (now_ms - t0_ms_) * cfg_.fps / 1000 + 1;
+	}
 	while (frames_ + 1 < due && frames_ < declared_) {
+		if (capped_burst && added >= 4)
+			break;
 		unsigned max_fn = 1u << sps_.log2_max_frame_num;
 		unsigned max_poc = 1u << sps_.log2_max_poc_lsb;
 		last_poc_lsb_ = (last_poc_lsb_ + 1) % max_poc;
@@ -346,6 +369,28 @@ void Stream::reader_at(u64 served_end)
 	if (caught_)
 		sync_ = true;
 	st_.catch_ups++;
+}
+
+void Stream::sync_play_pos(i64 pos_ms, u64 now_ms)
+{
+	std::lock_guard<std::mutex> lock(mu_);
+	if (pos_ms < 0 || cfg_.fps == 0)
+		return;
+	i64 k = (i64)((u64)pos_ms * cfg_.fps / 1000);
+	if (reading_ >= 0 && (st_.catch_ups > 0 || k >= reading_)) {
+		i64 held = (i64)(held_ + 0.5);
+		i64 sf = reading_ > held ? reading_ - held : 0;
+		pos_ms = sf * 1000 / (i64)cfg_.fps;
+	}
+	play_synced_ = true;
+	play_pos_ms_ = pos_ms;
+	play_pos_at_ms_ = now_ms;
+}
+
+void Stream::set_fill_lead_ms(unsigned ms)
+{
+	std::lock_guard<std::mutex> lock(mu_);
+	cfg_.fill_lead_ms = ms;
 }
 
 bool Stream::catching_up() const

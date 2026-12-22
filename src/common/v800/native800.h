@@ -65,6 +65,7 @@ public:
 	std::string prepare(bool lowlat = false, bool tff = false);
 	bool prepared() const { return prepared_; }
 	std::string iom_on();
+	std::string lowlat_on();
 	std::string dsp_on();
 	std::string size_in_on();
 	void hold();
@@ -91,13 +92,14 @@ private:
 	bool lowlat_ = false, tff_ = false;
 	std::vector<u8> elf_;
 	std::vector<pure::DspRecord> recs_;
+	std::vector<pure::WordPatch> lowlat_plan_;
 	std::vector<pure::WordPatch> plan_;
 	hw::Gpu gpu_;
 	hw::Dm642 dsp_;
 	hw::IomPage size_page_{pure::kIomSizeCheck};
 	int nvts_pid_ = -1, iom_pid_ = -1, rm_pid_ = -1;
 	std::vector<u32> recs_at_;               // devg-NVMiniRM's capture records
-	std::atomic<bool> dsp_on_{false}, rm_on_{false}, rect_custom_{false}, paused_{false};
+	std::atomic<bool> lowlat_on_{false}, dsp_on_{false}, rm_on_{false}, rect_custom_{false}, paused_{false};
 	unsigned rewrites_ = 0;
 };
 

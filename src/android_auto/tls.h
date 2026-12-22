@@ -50,6 +50,8 @@ public:
 	// The last mbedTLS error as text, and the negotiated suite.
 	const std::string &error() const { return error_; }
 	std::string suite() const;
+	// Unconsumed ciphertext bytes buffered waiting for a complete record.
+	usize in_pending() const;
 
 	// mbedTLS's own trace (handshake steps) at this level to log_msg: 0
 	// off, 1 errors, 2 state changes, 3+ verbose.
@@ -66,6 +68,10 @@ private:
 // Entropy for the random generator; platform-specific (tls.cpp). The unit
 // has no /dev/random.
 int entropy_source(void *data, u8 *out, usize len, usize *olen);
+
+// Run mbedtls_chachapoly_self_test() plus a deterministic multi-length
+// encrypt/decrypt/tag round-trip check. Returns "" on pass or error text.
+std::string chachapoly_self_check();
 
 } // namespace aa
 
