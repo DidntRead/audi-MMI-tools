@@ -59,6 +59,7 @@
 #include <vector>
 
 #include <csignal>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "aoa_host.h"
@@ -94,6 +95,7 @@ constexpr unsigned kSessionTickMs = 50;
 constexpr usize   kRxQueueMax = 8u << 20;   // bytes waiting for the session thread
 constexpr unsigned kNightCheckMs = 10000;   // day / night worked out this often
 constexpr unsigned kHeldAckMs = 5;          // a video ack held by the stream: checked this often
+constexpr unsigned kHmiLogMirrorMs = 30000; // /tmp/{aa-hmi,lsd_aa}.log -> SD every 30 s
 
 // Identification for the AOA handshake: what the Android Auto app expects
 // from a head unit (aasdk's AccessoryModeQueryFactory). Model
@@ -146,6 +148,49 @@ struct InputEv {
 
 ctrl::Server ctrl_srv;
 ctrl::KeyMap ctrl_keymap;
+
+std::mutex g_hmi_log_mu;
+std::string g_out_dir;
+bool g_hmi_mode = false;
+
+void mirror_one_log(const char *src_path, const std::string &dst_path, i64 &last_size, bool force)
+{
+	struct stat st;
+	if (::stat(src_path, &st) != 0)
+		return;
+	i64 cur_size = (i64)st.st_size;
+	if (!force && cur_size == last_size)
+		return;
+	FILE *in = std::fopen(src_path, "rb");
+	if (in == nullptr)
+		return;
+	FILE *out = std::fopen(dst_path.c_str(), "wb");
+	if (out == nullptr) {
+		std::fclose(in);
+		return;
+	}
+	u8 buf[4096];
+	usize n;
+	while ((n = std::fread(buf, 1, sizeof(buf), in)) > 0) {
+		if (std::fwrite(buf, 1, n, out) != n)
+			break;
+	}
+	std::fflush(out);
+	std::fclose(out);
+	std::fclose(in);
+	last_size = cur_size;
+}
+
+void mirror_hmi_logs(bool force = false)
+{
+	std::lock_guard<std::mutex> lock(g_hmi_log_mu);
+	if (!g_hmi_mode || g_out_dir.empty())
+		return;
+	static i64 last_aa_hmi = -1;
+	static i64 last_lsd_aa = -1;
+	mirror_one_log("/tmp/aa-hmi.log", g_out_dir + "/aa-hmi.log", last_aa_hmi, force);
+	mirror_one_log("/tmp/lsd_aa.log", g_out_dir + "/lsd_aa.log", last_lsd_aa, force);
+}
 
 // The car's fix in Android Auto's units; altitude only with a 3D fix,
 // bearing only while moving (ndr's heading is 0 parked).
@@ -373,6 +418,7 @@ private:
 		session_.reset();
 		ctrl_srv.set_session(false);
 		native::session_end(why);
+		mirror_hmi_logs(true);
 		update([&](Status &st) {
 			if (st.phase != aa::Phase::Failed)
 				st.phase = aa::Phase::Idle;
@@ -1055,6 +1101,7 @@ static void teardown(bool hard)
 		return;
 	}
 	ctrl_srv.stop();
+	mirror_hmi_logs(true);
 	if (the_app != nullptr)
 		the_app->stop();              // says bye-bye while the link is up
 	native::shutdown();               // the stream ends, the video path back to 720
@@ -1087,7 +1134,16 @@ int main(int argc, char *argv[])
 	g_key_mode = opt.keys;
 	const char *sd_path = argv[1];
 	const char *out_dir = var_dir(sd_path);
+	{
+		std::lock_guard<std::mutex> lock(g_hmi_log_mu);
+		g_out_dir = out_dir;
+		g_hmi_mode = opt.hmi;
+	}
 	keep(out_dir, "android_auto.log", "android_auto.prev.log");
+	if (opt.hmi) {
+		keep(out_dir, "aa-hmi.log", "aa-hmi.prev.log");
+		keep(out_dir, "lsd_aa.log", "lsd_aa.prev.log");
+	}
 	std::snprintf(path, sizeof(path), "%s/android_auto.log", out_dir);
 	if (log_open(path) != 0)
 		std::fprintf(stderr, "android_auto: cannot open %s, logging to stdout only\n", path);
@@ -1196,6 +1252,7 @@ int main(int argc, char *argv[])
 		});
 
 	unsigned last_version = ~0u, last_tail = ~0u, last_draw = 0;
+	unsigned last_hmi_mirror = log_ms();
 	int last_done = -1;
 	unsigned step_t0 = 0;
 	bool was_ctrl_connected = false;
@@ -1207,6 +1264,10 @@ int main(int argc, char *argv[])
 				native::set_visible(false);
 			}
 			was_ctrl_connected = now_connected;
+			if (log_ms() - last_hmi_mirror >= kHmiLogMirrorMs) {
+				last_hmi_mirror = log_ms();
+				mirror_hmi_logs(false);
+			}
 		}
 		// the video takes the screen (vout replaces what the layer manager
 		// shows); the status page comes back when it ends
