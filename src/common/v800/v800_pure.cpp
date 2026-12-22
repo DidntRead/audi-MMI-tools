@@ -173,6 +173,24 @@ void iom_set_words(const IomWords &w, u8 *page, u16 v)
 	}
 }
 
+bool iom_page_matches(const IomWords &w, const u8 *mem, const u8 *file, u16 alt, bool *is_alt)
+{
+	if (std::memcmp(mem, file, kPage) == 0) {
+		if (is_alt != nullptr)
+			*is_alt = false;
+		return true;
+	}
+	u8 tmp[kPage];
+	std::memcpy(tmp, file, kPage);
+	iom_set_words(w, tmp, alt);
+	if (std::memcmp(mem, tmp, kPage) == 0) {
+		if (is_alt != nullptr)
+			*is_alt = true;
+		return true;
+	}
+	return false;
+}
+
 bool rm_rec_ok(const u32 *w, u32 pitch)
 {
 	u32 h = w[kRecInH / 4];
@@ -273,13 +291,13 @@ std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRec
 		{0x808607e0u, 0x00004000u, 0xb0800028u, "lowlat cave: [!a2] mvk 0, a1"},
 		{0x808607e4u, 0x0213e05bu, 0x00000000u, "lowlat cave: nop"},
 		{0x808607e8u, 0x0211c264u, 0x008caa74u, "lowlat cave: stw current mark"},
-		{0x80813e7cu, 0x01bc22e4u, 0x00992990u, "video task low-water hook branch"},
-		{0x80813e80u, 0x00002000u, 0x00008000u, "video task low-water hook nop 5"},
+		{0x80813e80u, 0x00002000u, 0x00992590u, "video task low-water hook branch"},
+		{0x80813e84u, 0x02001828u, 0x00008000u, "video task low-water hook nop 5"},
 		{0x808139d0u, 0x020000eau, 0x0200102au, "video task request threshold (64K -> 32 B)"},
 	};
 	const Patch tff_patches[] = {
-		{0x808624bcu, 0x0280a35au, 0x0284a35au, "H264BP path 1 top_field_first 0 -> 1"},
-		{0x80862c58u, 0x0280a35au, 0x0284a35au, "H264BP path 2 top_field_first 0 -> 1"},
+		{0x80862978u, 0x0280a35au, 0x0284a35au, "H264BP path 1 top_field_first 0 -> 1"},
+		{0x80862e20u, 0x0280a35au, 0x0284a35au, "H264BP path 2 top_field_first 0 -> 1"},
 	};
 	std::vector<WordPatch> staged;
 	auto check_add = [&](const Patch &s) -> std::string {

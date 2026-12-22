@@ -1077,13 +1077,15 @@ int main(int argc, char *argv[])
 		log_msg("drive: %s (forced)", opt.cfg.left_hand_drive ? "LHD" : "RHD");
 	}
 	ctrl_srv.set_default_rht(opt.cfg.left_hand_drive);
-	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s%u%s, location %s, "
+	std::string acks_str = opt.cfg.video_fps
+	    ? ("paced to " + std::to_string(opt.cfg.video_fps) + " fps")
+	    : "at once";
+	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s, location %s, "
 	        "night %s",
 	        getpid(), opt.cfg.version_major, opt.cfg.version_minor,
 	        !opt.cfg.audio ? "off" : opt.cfg.audio_media ? "all (media and guidance dropped)"
 	                                                     : "system sounds only (the phone plays the rest)",
-	        opt.cfg.video_fps ? "paced to " : "at once", opt.cfg.video_fps,
-	        opt.cfg.video_fps ? " fps" : "", opt.cfg.location ? "the car's GPS" : "none",
+	        acks_str.c_str(), opt.cfg.location ? "the car's GPS" : "none",
 	        opt.night == Night::Auto ? "from the GPS time" : opt.night == Night::Day ? "day" : "night");
 	quit::Config qc;
 	qc.sd_path = sd_path;                     // no watchdog: runs until SD pull / signal

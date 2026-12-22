@@ -189,10 +189,11 @@ void test_unit_image()
 	CHECK_EQ(ll.size(), 21u);
 	// cave words precede hook branch
 	CHECK_EQ(ll[0].addr, 0x808607acu);
-	CHECK_EQ(ll[16].addr, 0x80813e7cu);
+	CHECK_EQ(ll[16].addr, 0x80813e80u);
+	CHECK_EQ(ll[17].addr, 0x80813e84u);
 	CHECK_EQ(ll[18].addr, 0x808139d0u);
-	CHECK_EQ(ll[19].addr, 0x808624bcu);
-	CHECK_EQ(ll[20].addr, 0x80862c58u);
+	CHECK_EQ(ll[19].addr, 0x80862978u);
+	CHECK_EQ(ll[20].addr, 0x80862e20u);
 	ll.clear();
 	err = pure::dsp_lowlat_code(elf, recs, ll, false);
 	CHECK_STR(err.c_str(), "");
@@ -301,6 +302,26 @@ void test_iom_words()
 	CHECK_EQ(p2[0x8ea], 0xd0);
 	CHECK_EQ(p2[0], 0);
 	CHECK_EQ(s.vaddr(0), 0x080d18ea);
+
+	// iom_page_matches: exact, already-800, unrelated byte change, partial word change
+	std::vector<u8> mem = p2;
+	bool alt = true;
+	CHECK(pure::iom_page_matches(s, mem.data(), p2.data(), 800, &alt));
+	CHECK(!alt);
+	pure::iom_set_words(s, mem.data(), 800);
+	CHECK(pure::iom_page_matches(s, mem.data(), p2.data(), 800, &alt));
+	CHECK(alt);
+	mem[0] = 1;
+	CHECK(!pure::iom_page_matches(s, mem.data(), p2.data(), 800, &alt));
+	mem = page;
+	std::vector<u8> wfile(pure::kPage, 0xaa);
+	pure::iom_set_words(w, wfile.data(), 720);
+	mem = wfile;
+	pure::iom_set_words(w, mem.data(), 800);
+	CHECK(pure::iom_page_matches(w, mem.data(), wfile.data(), 800, &alt));
+	CHECK(alt);
+	mem[w.offs[1]] = 0;   // partial mismatch
+	CHECK(!pure::iom_page_matches(w, mem.data(), wfile.data(), 800, &alt));
 }
 
 void test_unit_iom()
@@ -552,8 +573,8 @@ void test_dsp_lowlat()
 	std::vector<u8> rec_req;
 	put_w(rec_req, 0x020000eau);
 	std::vector<u8> rec_hook;
-	put_w(rec_hook, 0x01bc22e4u);
 	put_w(rec_hook, 0x00002000u);
+	put_w(rec_hook, 0x02001828u);
 	std::vector<u8> rec_cave;
 	const u32 cave_old[] = {
 		0x0213e05bu, 0x0211a264u, 0x020c9f83u, 0x01907b80u,
@@ -569,10 +590,10 @@ void test_dsp_lowlat()
 
 	std::vector<u8> elf = make_elf({
 		{0x808139d0u, rec_req},
-		{0x80813e7cu, rec_hook},
+		{0x80813e80u, rec_hook},
 		{0x808607acu, rec_cave},
-		{0x808624bcu, rec_tff1},
-		{0x80862c58u, rec_tff2},
+		{0x80862978u, rec_tff1},
+		{0x80862e20u, rec_tff2},
 	});
 	std::vector<pure::DspRecord> recs;
 	std::string err = pure::parse_dsp_image(elf, recs);
@@ -586,7 +607,7 @@ void test_dsp_lowlat()
 	for (usize i = 0; i < out.size(); i++) {
 		if (out[i].addr == 0x808607acu)
 			idx_cave = i;
-		if (out[i].addr == 0x80813e7cu)
+		if (out[i].addr == 0x80813e80u)
 			idx_branch = i;
 	}
 	CHECK(idx_cave < idx_branch);
@@ -599,10 +620,10 @@ void test_dsp_lowlat()
 	rec_req[0] ^= 0xff;
 	elf = make_elf({
 		{0x808139d0u, rec_req},
-		{0x80813e7cu, rec_hook},
+		{0x80813e80u, rec_hook},
 		{0x808607acu, rec_cave},
-		{0x808624bcu, rec_tff1},
-		{0x80862c58u, rec_tff2},
+		{0x80862978u, rec_tff1},
+		{0x80862e20u, rec_tff2},
 	});
 	err = pure::parse_dsp_image(elf, recs);
 	CHECK_STR(err.c_str(), "");

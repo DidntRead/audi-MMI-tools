@@ -441,12 +441,13 @@ std::string IomPage::find(int iom_pid)
 	usize contig = 0;
 	int rc = mem_offset64(m, NOFD, pure::kPage, &phys, &contig);
 	int e = errno;
-	bool same_file = std::memcmp(m, page_.data(), pure::kPage) == 0;
+	bool map_alt = false;
+	bool same_file = pure::iom_page_matches(w_, (const u8 *)m, page_.data(), 800, &map_alt);
 	munmap(m, pure::kPage);
 	log_msg("page 0x%x (%s): mem_offset64 rc=%d (%s) phys 0x%08llx contig %u; mapping %s the file",
 	        w_.page_off, w_.what, rc,
 	        rc == 0 ? "ok" : std::strerror(e), (unsigned long long)phys, (unsigned)contig,
-	        same_file ? "equals" : "DIFFERS FROM");
+	        !same_file ? "DIFFERS FROM" : map_alt ? "already 800 vs" : "equals");
 	if (rc != 0)
 		return std::string("mem_offset64: ") + std::strerror(e);
 
@@ -472,10 +473,11 @@ std::string IomPage::find(int iom_pid)
 	const u8 *p = (const u8 *)map_phys((u64)phys, pure::kPage, PROT_READ | PROT_NOCACHE);
 	if (p == nullptr)
 		return errstr("mmap_device_memory page");
-	bool same = std::memcmp(p, page_.data(), pure::kPage) == 0;
+	bool phys_alt = false;
+	bool same = pure::iom_page_matches(w_, p, page_.data(), 800, &phys_alt);
 	munmap_device_memory((void *)p, pure::kPage);
 	log_msg("page 0x%x: 0x%08llx uncached %s io-media's file page", w_.page_off, (unsigned long long)phys,
-	        same ? "equals" : "DIFFERS FROM");
+	        !same ? "DIFFERS FROM" : phys_alt ? "already 800 vs" : "equals");
 	if (!same)
 		return "the physical page differs from the file";
 	matches_.push_back((u64)phys);

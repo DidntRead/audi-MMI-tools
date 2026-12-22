@@ -519,7 +519,7 @@ int main(int argc, char *argv[])
 	// calling into it until exit.
 	buttons::Hub &hub = *new buttons::Hub;
 	hub.listen();
-	camera::start();
+	camera::start(false);   // slog only: don't hold /dev/ipc/ch4 while child apps run
 
 	std::vector<std::string> found = find_apps(sd + "/" + runner::kAppsDir);
 	std::vector<runner::AppConf> conf = runner::parse_conf(read_file(sd + "/apps.conf"));

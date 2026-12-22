@@ -109,6 +109,10 @@ void iom_words(const IomWords &w, const u8 *page, u16 out[3]);
 bool iom_words_are(const IomWords &w, const u8 *page, u16 want);
 // Set all n to v.
 void iom_set_words(const IomWords &w, u8 *page, u16 v);
+// True if mem equals file byte-for-byte, or equals file with w's words set to alt.
+// When is_alt is non-null, sets it to true iff the alt match was used.
+bool iom_page_matches(const IomWords &w, const u8 *mem, const u8 *file, u16 alt,
+                      bool *is_alt = nullptr);
 
 // ---- devg-NVMiniRM's capture records (docs/hw-vid-research.md 3.4) ----
 //
@@ -157,13 +161,15 @@ std::string dsp800_code(const std::vector<u8> &elf, const std::vector<DspRecord>
 
 // Low-latency DSP patches for H.264 BP (verified against 3G+ P1001 NvDspCodecs.elf):
 //   1. Video task data-request threshold (0x808139d0): 64 KB -> 32 B
-//   2. Video task DATA_AVAILABLE low-water hook (0x80813e7c..0x80813e80) ->
+//   2. Video task DATA_AVAILABLE low-water hook (0x80813e80..0x80813e84,
+//      single 32-byte L1P / 128-byte L2 cache line) ->
 //      dead NvMixer_Video.c assert cave (0x808607ac..0x808607e8):
 //      for H264BP (codec[33] == 0x1000) on a packet boundary (codec[72] == 0),
 //      set current low-water mark (codec[50]) to 0; mid-packet and other codecs
 //      keep configured low-water mark (codec[48]).
-//   3. Optionally (tff=true): H264BP top_field_first 0 -> 1 on both descriptor
-//      paths (0x808624bc, 0x80862c58) for clean progressive weave without combing.
+//   3. Optionally (tff=true): H264BP descriptor desc.u16[6] (top_field_first)
+//      0 -> 1 on both descriptor paths (0x80862978, 0x80862e20) for clean
+//      progressive weave without combing.
 // Cave words are appended before the hook branch so paged_write() populates the
 // cave before redirecting execution (and revert reverses order).
 std::string dsp_lowlat_code(const std::vector<u8> &elf, const std::vector<DspRecord> &recs,
