@@ -94,6 +94,7 @@ unsigned eff_lead_ms = 300;                 // effective target lead ahead of io
 unsigned last_bump_ms = 0;
 
 std::atomic<bool> is_active{false}, screen_free{false}, quit{false}, want_idr{false};
+std::atomic<bool> hmi_visible{false}, hmi_capture_on{false};
 std::atomic<bool> patched{false};
 std::atomic<unsigned> rect_idx{0};
 std::thread thread;
@@ -236,7 +237,8 @@ std::string patch_on()
 	if (err.empty())
 		err = nat.lowlat_on();   // before play_switch so DM642 L1P/L2 are cold
 	if (err.empty())
-		err = play_switch("switch before 800", kSwitchMs, true);
+		err = opt.hmi_owned ? play_switch("switch before 800", kSwitchMs, false, false)
+		                    : play_switch("switch before 800", kSwitchMs, true);
 	if (err.empty())
 		err = nat.dsp_on();
 	patched = true;
@@ -287,6 +289,8 @@ void end_stream(const char *why, bool keep)
 void end_video(const char *why)
 {
 	end_stream(why, false);
+	if (opt.hmi_owned && hmi_capture_on.exchange(false) && !camera::active())
+		vout::set_capture(false, vout::Mode::Keep);
 	if (video_held) {
 		vout::hide(true);
 		video_held = false;
@@ -339,9 +343,10 @@ bool start_stream(const std::vector<u8> &sps_nal, const std::vector<u8> &pps_nal
 	o.path = kPath;
 	o.graph = graph_name("live");
 	o.video_after_ms = kStartMs;
-	o.video_on_already = video_held;
+	o.video_on_already = opt.hmi_owned ? false : video_held;
+	o.show_video = !opt.hmi_owned;
 	o.vcap_mode = vout::Mode::Weave;
-	o.may_show = [] { return screen_free.load(); };
+	o.may_show = opt.hmi_owned ? std::function<bool()>() : [] { return screen_free.load(); };
 	std::unique_ptr<HwStream> h(new HwStream());
 	err = h->start(o);
 	video_held = false;
@@ -449,6 +454,8 @@ void run()
 	else
 		set_status("the unit could not be set for 800 (see the log): 720 only");
 	end_stream("set up", false);
+	if (opt.hmi_owned && hmi_capture_on.exchange(false) && !camera::active())
+		vout::set_capture(false, vout::Mode::Keep);
 	if (video_held) {
 		vout::hide(true);
 		video_held = false;
@@ -457,7 +464,7 @@ void run()
 
 	Window w;
 	unsigned play_seen = 0, last_hold = 0, restarts = 0;
-	bool size_in_done = false, playing_logged = false;
+	bool size_in_done = false, playing_logged = false, vcap_active = false;
 	u32 resyncs_seen = 0;
 	unsigned rect_set = ~0u;
 	// The rear camera: the HMI shows it through the same capture and puts
@@ -486,8 +493,10 @@ void run()
 				making = true;
 			}
 		}
-		if (do_end)
+		if (do_end) {
+			vcap_active = false;
 			end_video(why.c_str());
+		}
 		if (do_config || do_restart) {
 			resyncs_seen = 0;
 			end_stream(do_config ? "new codec config" : "starting again", true);
@@ -500,6 +509,13 @@ void run()
 				early.clear();
 			}
 			if (ok) {
+				if (opt.hmi_owned && vcap_active) {
+					if (!camera::active())
+						vout::set_capture(false, vout::Mode::Keep);
+					nat.pause_size_in();
+					vcap_active = false;
+					hmi_capture_on = false;
+				}
 				w = Window();
 				w.t0 = log_ms();
 				{
@@ -528,24 +544,27 @@ void run()
 			rect_set = (unsigned)v800::Rect::Auto;
 		}
 		using Action = camera::Takeover::Action;
-		switch (takeover.tick(h != nullptr && h->video_on(), camera::active(), camera::clear(), log_ms())) {
-		case Action::Retake:
-			log_msg("video: the rear camera has gone: the picture comes back");
-			vout::retake(vout::Mode::Weave);
-			break;
-		case Action::ShowAgain:
-			vout::show_again();
-			break;
-		case Action::GiveBack:
-			log_msg("video: the rear camera started as the picture came back: the camera goes first");
-			vout::give_back();
-			break;
-		case Action::None:
-			break;
+		if (!opt.hmi_owned) {
+			switch (takeover.tick(h != nullptr && h->video_on(), camera::active(), camera::clear(), log_ms())) {
+			case Action::Retake:
+				log_msg("video: the rear camera has gone: the picture comes back");
+				vout::retake(vout::Mode::Weave);
+				break;
+			case Action::ShowAgain:
+				vout::show_again();
+				break;
+			case Action::GiveBack:
+				log_msg("video: the rear camera started as the picture came back: the camera goes first");
+				vout::give_back();
+				break;
+			case Action::None:
+				break;
+			}
 		}
-		if (cam_up && camera::clear() && !takeover.taken()) {
+		if (cam_up && camera::clear() && (opt.hmi_owned || !takeover.taken())) {
 			cam_up = false;
-			nat.resume_size_in();
+			if (!opt.hmi_owned || vcap_active)
+				nat.resume_size_in();
 			rect_set = ~0u;                  // ours again
 		}
 		if (h == nullptr) {
@@ -586,7 +605,10 @@ void run()
 			play_seen = log_ms();
 			log_msg("video: first IDR in, graph playing");
 		}
-		if (h->video_on() && !playing_logged) {
+		bool video_ready = opt.hmi_owned
+		    ? (h->playing() && play_seen != 0 && log_ms() - play_seen >= kStartMs)
+		    : h->video_on();
+		if (video_ready && !playing_logged) {
 			playing_logged = true;
 			set_status(std::string(patched ? "800 native" : "live") + ", rect " +
 			           v800::rect_name((v800::Rect)(rect_idx.load() % v800::kRects)));
@@ -596,19 +618,36 @@ void run()
 					video_cb(true);
 			}
 		}
+		if (opt.hmi_owned) {
+			bool want_vcap = video_ready && hmi_visible.load() && !camera::active() && !cam_up;
+			if (want_vcap && !vcap_active) {
+				vout::set_capture(true, vout::Mode::Weave);
+				vcap_active = true;
+				hmi_capture_on = true;
+				if (patched && opt.size_in && size_in_done)
+					nat.resume_size_in();
+				rect_set = ~0u;
+			} else if (!want_vcap && vcap_active) {
+				if (!camera::active())
+					vout::set_capture(false, vout::Mode::Keep);
+				nat.pause_size_in();
+				vcap_active = false;
+				hmi_capture_on = false;
+			}
+		}
 		unsigned want_rect = rect_idx.load() % v800::kRects;
-		if (h->playing() && patched && !cam_up && want_rect != rect_set) {
+		if (h->playing() && patched && !cam_up && (!opt.hmi_owned || vcap_active) && want_rect != rect_set) {
 			rect_set = want_rect;
 			nat.set_rect(&h->player(), (v800::Rect)want_rect);
 			set_status(std::string("800 native, rect ") + v800::rect_name((v800::Rect)want_rect));
 		}
-		if (patched && opt.size_in && !size_in_done && !cam_up && play_seen != 0 &&
-		    log_ms() - play_seen >= kSizeInAfterMs) {
+		if (patched && opt.size_in && !size_in_done && !cam_up && (!opt.hmi_owned || vcap_active) &&
+		    play_seen != 0 && log_ms() - play_seen >= kSizeInAfterMs) {
 			size_in_done = true;
 			nat.size_in_on();
 			last_hold = log_ms();
 		}
-		if (size_in_done && log_ms() - last_hold >= kHoldEveryMs) {
+		if (size_in_done && !cam_up && (!opt.hmi_owned || vcap_active) && log_ms() - last_hold >= kHoldEveryMs) {
 			last_hold = log_ms();
 			nat.hold();
 		}
@@ -842,6 +881,18 @@ bool active()
 void screen_released(bool released)
 {
 	screen_free = released;
+}
+
+void set_visible(bool visible)
+{
+	bool prev = hmi_visible.exchange(visible);
+	if (prev != visible)
+		log_msg("video: HMI visibility -> %s", visible ? "shown" : "hidden");
+}
+
+bool visible()
+{
+	return hmi_visible.load();
 }
 
 void next_rect()

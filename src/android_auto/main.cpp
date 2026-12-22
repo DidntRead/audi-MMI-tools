@@ -132,6 +132,7 @@ struct Options {
 	KeyMode keys = KeyMode::Aa;
 	bool keys_log = false;
 	DriveSide drive = DriveSide::Auto;
+	bool hmi = false;
 	u16 ctrl_port = ctrl::kDefaultPort;
 };
 
@@ -895,6 +896,10 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.video.delay1 = a[7] != '0';
 		else if (std::strncmp(a, "touch=", 6) == 0)
 			o.cfg.touch_screen = a[6] != '0';
+		else if (std::strncmp(a, "hmi=", 4) == 0) {
+			o.hmi = a[4] != '0';
+			o.video.hmi_owned = o.hmi;
+		}
 		else if (std::strncmp(a, "ctrl=", 5) == 0 && std::atoi(a + 5) >= 0 && std::atoi(a + 5) <= 65535)
 			o.ctrl_port = (u16)std::atoi(a + 5);
 		else if (std::strcmp(a, "keys=aa") == 0)
@@ -992,6 +997,8 @@ static void on_ctrl_cmd(const ctrl::Cmd &c)
 		return;
 	switch (c.type) {
 	case ctrl::CmdType::Shown: {
+		log_msg("ctrl: SHOWN %d", (int)c.a);
+		native::set_visible(c.a != 0);
 		InputEv iv;
 		iv.kind = InputEv::Kind::Focus;
 		iv.down = c.a != 0;
@@ -1071,9 +1078,9 @@ int main(int argc, char *argv[])
 
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
-		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1] [touch=0|1] [keys=aa|rect|off] [keys_log=0|1] "
-		             "[drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [lead_ms=N] [fps=N] "
-		             "[gps=0|1] [night=auto|day|night]\n", argv[0]);
+		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1] [touch=0|1] [hmi=0|1] [keys=aa|rect|off] "
+		             "[keys_log=0|1] [drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] "
+		             "[lead_ms=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	std::signal(SIGPIPE, SIG_IGN);
@@ -1151,15 +1158,22 @@ int main(int argc, char *argv[])
 	else
 		log_msg("head unit certificate: %zu + %zu bytes", cert.size(), key.size());
 
-	// our first show would cover the rear camera
-	while (camera::active() && !quit::stopping())
-		usleep(100 * 1000);
-	screen_set_partial(1);
-	bool shown = screen_open() == 0;
-	screen_up = shown;
-	if (!shown)
-		log_msg("FAIL screen; running headless (log only)");
-	native::screen_released(!shown);
+	bool shown = false;
+	if (opt.hmi) {
+		log_msg("screen: hmi=1 (headless, HMI owns display)");
+		screen_up = false;
+		native::screen_released(true);
+	} else {
+		// our first show would cover the rear camera
+		while (camera::active() && !quit::stopping())
+			usleep(100 * 1000);
+		screen_set_partial(1);
+		shown = screen_open() == 0;
+		screen_up = shown;
+		if (!shown)
+			log_msg("FAIL screen; running headless (log only)");
+		native::screen_released(!shown);
+	}
 	camera::Takeover takeover;
 
 	update([&](Status &st) {
@@ -1184,7 +1198,16 @@ int main(int argc, char *argv[])
 	unsigned last_version = ~0u, last_tail = ~0u, last_draw = 0;
 	int last_done = -1;
 	unsigned step_t0 = 0;
+	bool was_ctrl_connected = false;
 	while (!quit::stopping()) {
+		if (opt.hmi) {
+			bool now_connected = ctrl_srv.has_client();
+			if (was_ctrl_connected && !now_connected) {
+				log_msg("ctrl: client disconnected while hmi=1; hiding video");
+				native::set_visible(false);
+			}
+			was_ctrl_connected = now_connected;
+		}
 		// the video takes the screen (vout replaces what the layer manager
 		// shows); the status page comes back when it ends
 		if (shown && native::active() && screen_up) {

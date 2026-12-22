@@ -48,7 +48,7 @@ APPS  :=
 TESTS :=
 include src/common/common.mk $(sort $(wildcard src/*/app.mk))
 
-.PHONY: all sdk check sd addr shell clean test clips gusa-scan aa-sources aa-host \
+.PHONY: all sdk check sd addr shell clean test clips gusa-scan aa-sources aa-host aa-hmi \
         apk apk-test apk-install aoa-host aoa-host-test
 .DEFAULT_GOAL := all
 all: $(addprefix build/,$(APPS))
@@ -91,6 +91,7 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	cp -p sd/apps.conf sd/run.sh $(SD_FILES) build/sd/
 	$(if $(SD_CLIPS),mkdir -p build/sd/clips && cp -p $(addprefix build/clips/,$(SD_CLIPS)) build/sd/clips/)
 	mkdir -p build/sd/aa && cp -p $(AA_CERT)/headunit.crt $(AA_CERT)/headunit.key build/sd/aa/
+	$(if $(wildcard build/aa_hmi.jar),cp -p build/aa_hmi.jar sd/aa_hmi_test.sh build/sd/aa/)
 	$(RUN) python3 -I /toolkit-builder/encoder.py encode /toolkit-core/copie_scr_plain.sh build/sd/copie_scr.sh
 	@echo "SD card layout ready in build/sd/: tools/sync_sd.sh <card mount point>"
 	@echo "  apps: $(SD_MENU)"
@@ -168,6 +169,9 @@ aoa-host-test:
 
 shell:
 	docker run --rm -it -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src $(IMAGE) bash
+
+aa-hmi:
+	bash tools/build_aa_hmi.sh
 
 clean:
 	rm -rf build

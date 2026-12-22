@@ -8,9 +8,10 @@ with the unit's video path set for 800 in RAM
 Before the video, and after it, the MMI shows a status page.
 
 - **Run:** `android_auto <sd_path> [audio=0|1|all] [video=800|off]
-  [rect=full|inset|auto|whole] [sizein=0|1] [lowlat=0|1] [tff=0|1]
-  [touch=0|1] [keys=aa|rect|off] [drive=auto|lhd|rhd] [tls=chacha|all]
-  [ctrl=0|PORT] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]` — runs until the
+  [rect=full|inset|auto|whole] [sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1]
+  [touch=0|1] [hmi=0|1] [keys=aa|rect|off] [keys_log=0|1] [drive=auto|lhd|rhd]
+  [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [lead_ms=N] [fps=N] [gps=0|1]
+  [night=auto|day|night]` — runs until the
   SD card is pulled or SIGTERM/INT/HUP.
   - `audio=`: by default only Android Auto's system sounds are offered, so
     the phone plays music and navigation itself (its speaker, or Bluetooth
@@ -31,6 +32,11 @@ Before the video, and after it, the MMI shows a status page.
     deinterlacing; `0` leaves it untouched.
   - `touch=`: `0` (default) omits the touchscreen from `InputSourceService`
     so Android Auto uses rotary focus-ring mode; `1` advertises a touchscreen.
+  - `hmi=`: `1` runs `android_auto` headless for Phase 2 HMI integration
+    (`aa_hmi.jar` owns the screen/displayables; `android_auto` skips
+    displayable 40 and toggles VCAP 0 capture only when the HMI sends
+    `SHOWN 1` and the rear camera is clear). `0` (default) is standalone
+    Phase 1 mode.
   - `keys=`: `aa` (default) routes `buttons::Hub` knob/panel keys to Android
     Auto (bottom-left softkey cycles `rect=`); `rect` restores
     knob-cycles-rect; `off` disables the button listener.
@@ -53,7 +59,8 @@ Before the video, and after it, the MMI shows a status page.
 - **Build:**
 
   ```sh
-  make sd                        # app + aa/headunit.crt, .key on the card (runner menu)
+  make sd                        # app + aa/headunit.crt, .key (+ aa_hmi.jar if built)
+  make aa-hmi                    # build zero-flash P1001 Java overlay build/aa_hmi.jar
   make test                      # session against a fake phone + protobuf check
   make aa-host                   # desk test: the PC is the head unit (saves + plays the video)
   make aa-host AA_HOST_ARGS="--play --location 50.0614,19.9366"   # + a fixed head unit position
@@ -126,6 +133,33 @@ Before the video, and after it, the MMI shows a status page.
   (the unit has no `/dev/random`; `mbedtls_entropy_func` fails with
   `-0x003c`). [utctime-offset.patch](../common/mbedtls/utctime-offset.patch)
   accepts the certificate's `-0700` dates.
+
+## Phase 2: Zero-Flash Native HMI & Cluster (DIS) Integration
+
+`make aa-hmi` builds `build/aa_hmi.jar` (Java 1.1/1.2 bytecode version `45.3`
+for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
+`lsd.jxe` and verified by `tools/verify_aa_hmi.py`).
+
+- **Zero-flash deployment:** Stock P1001 `/lsd/lsd.sh` checks
+  `/lsd/DSITracer.jar` and puts it ahead of `/lsd/lsd.jxe` on
+  `-Xbootclasspath`. During testing, `sd/aa_hmi_test.sh <sd>` launches `j9`
+  with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
+  rebooting restores stock HMI.
+- **Controls (when an AA session is up):**
+  - Short `NAV` / `MEDIA` enters/focuses Android Auto (800 ms long press falls
+    through to stock MMI `NAV` / `MEDIA`).
+  - Short steering-wheel `PTT` triggers Google Assistant (`kKeyMic`); long
+    press `PTT` (`23`) passes through to stock Audi SDS.
+  - `PREV` / `NEXT` forward to AA while on the AA screen.
+  - Main knob turn/press, joystick, `BACK`, and the 4 softkeys forward to AA
+    while on the AA screen; `RADIO`/`TEL`/`CAR`/`SET` exit back to stock MMI.
+  - When `aa_hmi.jar` is connected on `127.0.0.1:37001`, `ch8` hardware
+    button forwarding in `android_auto` automatically yields to avoid
+    double-firing.
+- **Instrument cluster (DIS) turn-by-turn:** `NAVSTATUS`, `NAVTURN` (RGI
+  bytes), `NAVDIST`, `NAVDEST`, and `NAVROAD` drive P1001's
+  `ClusterService` (both DDP2 models and KOMO), yielding whenever stock MMI
+  route guidance is active.
 
 ## Results
 

@@ -1,0 +1,595 @@
+package de.audi.tghu.fwhmi;
+
+import de.audi.atip.base.Framework;
+import de.audi.atip.hmi.event.KeyEvent;
+import de.audi.tghu.navi.app.cluster.ClusterService;
+import de.audi.tghu.navi.app.command.DSIResponseContainer;
+import java.io.BufferedReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.Socket;
+
+/**
+ * TCP control client connecting P1001 HMI to android_auto on 127.0.0.1:37001.
+ * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
+ */
+public final class AndroidAutoLink {
+    public static final int EV_SHOW = 1090;
+    public static final int EV_HIDE = 1091;
+    public static final int EV_END = 1092;
+    public static final int SCREEN_ID = 213;
+
+    private static final String HOST = "127.0.0.1";
+    private static final int PORT = 37001;
+    private static final long RECONNECT_MS = 2000L;
+    private static final long LONG_PRESS_MS = 800L;
+    private static final String LOG_PATH = "/tmp/aa-hmi.log";
+
+    private static final Object LOCK = new Object();
+    private static boolean started;
+    private static Socket socket;
+    private static OutputStream out;
+    private static boolean sessionUp;
+    private static boolean videoUp;
+    private static boolean inScreen;
+    private static int activeHardkey = 5; // KBD_FCC_NAV default
+    private static boolean navActive;
+
+    // Long-press state (guarded by HOLD_LOCK)
+    private static final Object HOLD_LOCK = new Object();
+    private static int heldKey;
+    private static int holdGen;
+    private static boolean holdFired;
+
+    private AndroidAutoLink() {
+    }
+
+    public static void start() {
+        synchronized (LOCK) {
+            if (started) {
+                return;
+            }
+            started = true;
+        }
+        try {
+            Thread t = new Thread(new Runnable() {
+                public void run() {
+                    runLoop();
+                }
+            }, "AndroidAutoLink");
+            t.setDaemon(true);
+            t.start();
+            log("started");
+        } catch (Throwable t) {
+            log("start failed: " + t);
+        }
+    }
+
+    public static boolean isSessionUp() {
+        synchronized (LOCK) {
+            return sessionUp;
+        }
+    }
+
+    public static boolean isVideoUp() {
+        synchronized (LOCK) {
+            return videoUp;
+        }
+    }
+
+    public static boolean isInScreen() {
+        synchronized (LOCK) {
+            return inScreen;
+        }
+    }
+
+    public static int getActiveHardkey() {
+        synchronized (LOCK) {
+            return activeHardkey;
+        }
+    }
+
+    public static void onEntered(boolean entered) {
+        synchronized (LOCK) {
+            inScreen = entered;
+        }
+        log("inScreen=" + entered);
+    }
+
+    public static void log(String msg) {
+        FileWriter fw = null;
+        try {
+            fw = new FileWriter(LOG_PATH, true);
+            fw.write(String.valueOf(System.currentTimeMillis()));
+            fw.write(' ');
+            fw.write(msg);
+            fw.write('\n');
+            fw.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            if (fw != null) {
+                try {
+                    fw.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void runLoop() {
+        while (true) {
+            Socket s = null;
+            try {
+                s = new Socket(HOST, PORT);
+                try {
+                    s.setTcpNoDelay(true);
+                } catch (Throwable ignored) {
+                }
+                OutputStream os = s.getOutputStream();
+                BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+                synchronized (LOCK) {
+                    socket = s;
+                    out = os;
+                }
+                log("connected to " + HOST + ":" + PORT);
+                String line;
+                while ((line = br.readLine()) != null) {
+                    handleLine(line);
+                }
+                log("disconnected (EOF)");
+            } catch (Throwable t) {
+                // android_auto not running yet or connection dropped; retry quietly
+            } finally {
+                closeSocket(s);
+                onDisconnect();
+            }
+            try {
+                Thread.sleep(RECONNECT_MS);
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    private static void closeSocket(Socket s) {
+        synchronized (LOCK) {
+            if (socket == s) {
+                socket = null;
+                out = null;
+            }
+        }
+        if (s != null) {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void onDisconnect() {
+        boolean wasInScreen;
+        boolean wasNavActive;
+        synchronized (LOCK) {
+            sessionUp = false;
+            videoUp = false;
+            wasInScreen = inScreen;
+            wasNavActive = navActive;
+            navActive = false;
+        }
+        if (wasNavActive) {
+            postNavStatus(0);
+        }
+        if (wasInScreen) {
+            postSMEvent(EV_END);
+        }
+        postVideoChanged(false);
+    }
+
+    public static void send(String line) {
+        OutputStream os;
+        Socket s;
+        synchronized (LOCK) {
+            os = out;
+            s = socket;
+        }
+        if (os == null || line == null) {
+            return;
+        }
+        try {
+            byte[] data = (line + "\n").getBytes("UTF-8");
+            synchronized (LOCK) {
+                if (out != os) {
+                    return;
+                }
+                os.write(data);
+                os.flush();
+            }
+        } catch (IOException e) {
+            closeSocket(s);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void sendShown(boolean shown) {
+        send(shown ? "SHOWN 1" : "SHOWN 0");
+    }
+
+    public static void sendKeyPress(int code) {
+        send("K P " + code + " 0 0");
+    }
+
+    public static void sendKeyRelease(int code) {
+        send("K R " + code + " 0 0");
+    }
+
+    public static void sendRotary(int dir, int steps) {
+        send("K T 0 " + dir + " " + steps);
+    }
+
+    public static void sendJoystick(int dir) {
+        send("K M 0 " + dir + " 0");
+    }
+
+    private static void handleLine(String raw) {
+        try {
+            int start = 0;
+            int len = raw.length();
+            while (start < len && raw.charAt(start) == ' ') {
+                start++;
+            }
+            if (start >= len) {
+                return;
+            }
+            String line = start == 0 ? raw : raw.substring(start);
+
+            if (line.equals("SESSION 1")) {
+                synchronized (LOCK) {
+                    sessionUp = true;
+                }
+                log("SESSION 1");
+            } else if (line.equals("SESSION 0")) {
+                boolean wasInScreen;
+                boolean wasNavActive;
+                synchronized (LOCK) {
+                    sessionUp = false;
+                    videoUp = false;
+                    wasInScreen = inScreen;
+                    wasNavActive = navActive;
+                    navActive = false;
+                }
+                log("SESSION 0");
+                if (wasNavActive) {
+                    postNavStatus(0);
+                }
+                postVideoChanged(false);
+                if (wasInScreen) {
+                    postSMEvent(EV_END);
+                }
+            } else if (line.equals("VIDEO 1")) {
+                synchronized (LOCK) {
+                    videoUp = true;
+                }
+                log("VIDEO 1");
+                postVideoChanged(true);
+            } else if (line.equals("VIDEO 0")) {
+                synchronized (LOCK) {
+                    videoUp = false;
+                }
+                log("VIDEO 0");
+                postVideoChanged(false);
+            } else if (line.equals("SHOW")) {
+                boolean enter;
+                synchronized (LOCK) {
+                    enter = sessionUp && !inScreen;
+                }
+                if (enter) {
+                    postSMEvent(EV_SHOW);
+                }
+            } else if (line.equals("HIDE")) {
+                boolean leave;
+                synchronized (LOCK) {
+                    leave = inScreen;
+                }
+                if (leave) {
+                    postSMEvent(EV_HIDE);
+                }
+            } else if (line.startsWith("NAVSTATUS ")) {
+                int st = parseIntSafe(line.substring(10).trim(), 0);
+                boolean active = (st == 1 || st == 2);
+                synchronized (LOCK) {
+                    navActive = active;
+                }
+                postNavStatus(st);
+            } else if (line.startsWith("NAVTURN ")) {
+                handleNavTurn(line.substring(8));
+            } else if (line.startsWith("NAVDIST ")) {
+                final int distM = parseIntSafe(line.substring(8).trim(), -1);
+                invokeLaterSafe(new Runnable() {
+                    public void run() {
+                        try {
+                            if (isExternalNavAllowed()) {
+                                ClusterService.getInstance().updateExternalManeuverDistance(distM);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } else if (line.startsWith("NAVDEST ")) {
+                String rest = line.substring(8).trim();
+                int sp = rest.indexOf(' ');
+                if (sp > 0) {
+                    final int destM = parseIntSafe(rest.substring(0, sp).trim(), 0);
+                    final int destS = parseIntSafe(rest.substring(sp + 1).trim(), 0);
+                    invokeLaterSafe(new Runnable() {
+                        public void run() {
+                            try {
+                                if (isExternalNavAllowed()) {
+                                    ClusterService.getInstance().updateExternalTravel(destM, destS);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                }
+            } else if (line.startsWith("NAVROAD ")) {
+                final String road = line.substring(8);
+                invokeLaterSafe(new Runnable() {
+                    public void run() {
+                        try {
+                            if (isExternalNavAllowed()) {
+                                ClusterService.getInstance().updateCurrentStreet(road);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+            // AAM STATE / AAM META accepted and ignored until Phase 3 media UI
+        } catch (Throwable t) {
+            log("handleLine error: " + t);
+        }
+    }
+
+    private static void handleNavTurn(String rest) {
+        int sp = rest.indexOf(' ');
+        String csv = sp >= 0 ? rest.substring(0, sp) : rest;
+        final String road = sp >= 0 ? rest.substring(sp + 1) : "";
+        final short[] rgi = parseRgiCsv(csv);
+        if (rgi == null || rgi.length == 0) {
+            return;
+        }
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    if (isExternalNavAllowed()) {
+                        ClusterService cs = ClusterService.getInstance();
+                        cs.updateRGIString(rgi);
+                        cs.updateTurnToStreet(road);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static short[] parseRgiCsv(String csv) {
+        if (csv == null || csv.length() == 0) {
+            return null;
+        }
+        int count = 1;
+        for (int i = 0; i < csv.length(); i++) {
+            if (csv.charAt(i) == ',') {
+                count++;
+            }
+        }
+        short[] out = new short[count];
+        int idx = 0;
+        int start = 0;
+        int len = csv.length();
+        while (start <= len && idx < count) {
+            int comma = csv.indexOf(',', start);
+            String tok = comma >= 0 ? csv.substring(start, comma) : csv.substring(start);
+            int val = parseIntSafe(tok.trim(), 0);
+            if (val < 0) {
+                val = 0;
+            } else if (val > 255) {
+                val = 255;
+            }
+            out[idx++] = (short) val;
+            if (comma < 0) {
+                break;
+            }
+            start = comma + 1;
+        }
+        return out;
+    }
+
+    private static boolean isExternalNavAllowed() {
+        boolean active;
+        synchronized (LOCK) {
+            active = navActive;
+        }
+        if (!active) {
+            return false;
+        }
+        return !DSIResponseContainer.getInstance().isRgActive();
+    }
+
+    private static void postNavStatus(final int status) {
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    boolean active = (status == 1 || status == 2);
+                    if (active) {
+                        if (!DSIResponseContainer.getInstance().isRgActive()) {
+                            ClusterService.getInstance().setExternalGuidance(true);
+                        }
+                    } else {
+                        ClusterService.getInstance().setExternalGuidance(false);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static void postVideoChanged(final boolean on) {
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    AndroidAutoScreen.onVideoChanged(on);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static void postSMEvent(final int eventId) {
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    Framework.getHMIService().fireSMEvent(0, eventId);
+                } catch (Throwable t) {
+                    log("fireSMEvent(" + eventId + ") failed: " + t);
+                }
+            }
+        });
+    }
+
+    private static void invokeLaterSafe(Runnable r) {
+        try {
+            EventQueue.invokeLater(r);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int parseIntSafe(String s, int fallback) {
+        try {
+            return Integer.parseInt(s);
+        } catch (Throwable t) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Key interception called from KeyEventDistributor.keyPressed.
+     * Returns true when Android Auto consumes the event.
+     */
+    public static boolean handleKeyPressed(final KeyEvent ev, final KeyEventDistributor dist) {
+        try {
+            if (!isSessionUp()) {
+                return false;
+            }
+            int code = ev.getKeyCode();
+            // Short PTT (18) triggers Google Assistant; long PTT (23) falls through to stock SDS
+            if (code == 18) {
+                sendKeyPress(18);
+                sendKeyRelease(18);
+                return true;
+            }
+            // NAV (5) and MEDIA (2): short press enters/focuses AA, 800 ms long press falls through to stock
+            if (code == 5 || code == 2) {
+                final int gen;
+                synchronized (HOLD_LOCK) {
+                    heldKey = code;
+                    holdFired = false;
+                    gen = ++holdGen;
+                }
+                try {
+                    Thread timer = new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                Thread.sleep(LONG_PRESS_MS);
+                            } catch (InterruptedException e) {
+                                return;
+                            }
+                            boolean fire;
+                            synchronized (HOLD_LOCK) {
+                                fire = (heldKey == ev.getKeyCode() && holdGen == gen && !holdFired);
+                                if (fire) {
+                                    holdFired = true;
+                                }
+                            }
+                            if (fire) {
+                                invokeLaterSafe(new Runnable() {
+                                    public void run() {
+                                        try {
+                                            dist.dispatchRawKeyPressed(ev);
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }, "AAKeyHold");
+                    timer.setDaemon(true);
+                    timer.start();
+                } catch (Throwable ignored) {
+                }
+                return true;
+            }
+            // PREV (13) / NEXT (14): only while inside the AA screen
+            if (isInScreen() && (code == 13 || code == 14)) {
+                sendKeyPress(code);
+                return true;
+            }
+        } catch (Throwable t) {
+            log("handleKeyPressed error: " + t);
+        }
+        return false;
+    }
+
+    /**
+     * Key interception called from KeyEventDistributor.keyReleased.
+     * Returns true when Android Auto consumes the event.
+     */
+    public static boolean handleKeyReleased(KeyEvent ev, KeyEventDistributor dist) {
+        try {
+            int code = ev.getKeyCode();
+            boolean wasHeld = false;
+            boolean alreadyFired = false;
+            synchronized (HOLD_LOCK) {
+                if (heldKey == code && code != 0) {
+                    wasHeld = true;
+                    alreadyFired = holdFired;
+                    heldKey = 0;
+                    holdGen++;
+                }
+            }
+            if (wasHeld) {
+                if (!alreadyFired && isSessionUp()) {
+                    if (!isInScreen()) {
+                        synchronized (LOCK) {
+                            activeHardkey = code;
+                        }
+                        try {
+                            Framework.getHMIService().removeAllPopins(0);
+                        } catch (Throwable ignored) {
+                        }
+                        postSMEvent(EV_SHOW);
+                    } else {
+                        sendKeyPress(code);
+                        sendKeyRelease(code);
+                    }
+                    return true;
+                }
+                // Long press already dispatched stock keyPressed; allow release through
+                return false;
+            }
+            if (!isSessionUp()) {
+                return false;
+            }
+            if (code == 18) {
+                return true;
+            }
+            if (isInScreen() && (code == 13 || code == 14)) {
+                sendKeyRelease(code);
+                return true;
+            }
+        } catch (Throwable t) {
+            log("handleKeyReleased error: " + t);
+        }
+        return false;
+    }
+}

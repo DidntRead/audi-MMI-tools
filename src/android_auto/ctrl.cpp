@@ -184,7 +184,9 @@ int send_flags()
 
 KeyMap::KeyMap()
 {
+	keys[1] = aa::kKeyRadio;
 	keys[2] = aa::kKeyMedia;
+	keys[4] = aa::kKeyTel;
 	keys[5] = aa::kKeyNav;
 	keys[9] = aa::kKeyHome;
 	keys[11] = aa::kKeyMic;

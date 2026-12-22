@@ -1,0 +1,149 @@
+package de.audi.tghu.fwhmi;
+
+import de.audi.atip.hmi.HMIService;
+import de.audi.atip.hmi.event.JoystickEvent;
+import de.audi.atip.hmi.event.KeyEvent;
+import de.audi.atip.hmi.event.WheelButtonEvent;
+import de.audi.tghu.hmi.view.DisplayControllerWidget;
+import de.audi.tghu.hmi.view.ScreenWidget;
+import fi.hybrid.a2dg.SolidPaint;
+import java.util.ArrayList;
+
+/**
+ * Full-screen video host screen for Android Auto on P1001.
+ * Switches between CONTEXT_DVD_VIDEO_ONLY (48) and CONTEXT_HMI_DVD_VIDEO (2)
+ * when popins appear/disappear so popins render cleanly over live video.
+ * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
+ */
+public class AndroidAutoScreen extends ScreenWidget {
+    private static AndroidAutoScreen activeInstance;
+    private boolean videoReady;
+    private boolean popinsUp;
+    private final DisplayControllerWidget dc;
+
+    public AndroidAutoScreen(int screenId) {
+        super(screenId);
+        this.setPaints(new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(0)}});
+        this.dc = new DisplayControllerWidget() {
+            public int getModelContextID() {
+                return getDesiredContextID();
+            }
+        };
+        this.setDisplayController(this.dc);
+    }
+
+    int getDesiredContextID() {
+        return (this.videoReady && !this.popinsUp)
+                ? HMIService.CONTEXT_DVD_VIDEO_ONLY
+                : HMIService.CONTEXT_HMI_DVD_VIDEO;
+    }
+
+    private static boolean hasPopins() {
+        try {
+            FwHMI hmi = FwHMI.getHMIServiceImpl();
+            if (hmi != null) {
+                ArrayList list = hmi.getPopins(0);
+                return list != null && list.size() > 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public void connected(boolean reinit, int[] partialPopups) {
+        this.videoReady = AndroidAutoLink.isVideoUp();
+        this.popinsUp = hasPopins();
+        super.connected(reinit, partialPopups);
+        activeInstance = this;
+        try {
+            this.dc.switchToModelContext();
+        } catch (Throwable ignored) {
+        }
+        AndroidAutoLink.sendShown(true);
+    }
+
+    public void disconnecting() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        AndroidAutoLink.sendShown(false);
+        super.disconnecting();
+    }
+
+    public static void onVideoChanged(boolean on) {
+        AndroidAutoScreen s = activeInstance;
+        if (s != null) {
+            s.videoReady = on;
+            s.updateContext();
+        }
+    }
+
+    public static void onPopinsChanged(int terminalId, boolean anyPopins) {
+        AndroidAutoScreen s = activeInstance;
+        if (terminalId == 0 && s != null) {
+            s.popinsUp = anyPopins;
+            s.updateContext();
+        }
+    }
+
+    private void updateContext() {
+        try {
+            this.dc.switchToModelContext();
+            this.doCheckedRepaint();
+        } catch (Throwable t) {
+            AndroidAutoLink.log("AndroidAutoScreen.updateContext failed: " + t);
+        }
+    }
+
+    public void keyTurned(WheelButtonEvent ev) {
+        try {
+            if (ev != null && ev.getKeyCode() == 17) {
+                AndroidAutoLink.sendRotary(ev.getDirection(), ev.getClickCount());
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.keyTurned(ev);
+    }
+
+    public void keyPressed(KeyEvent ev) {
+        try {
+            if (ev != null && isForwardKey(ev.getKeyCode())) {
+                AndroidAutoLink.sendKeyPress(ev.getKeyCode());
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.keyPressed(ev);
+    }
+
+    public void keyReleased(KeyEvent ev) {
+        try {
+            if (ev != null && isForwardKey(ev.getKeyCode())) {
+                AndroidAutoLink.sendKeyRelease(ev.getKeyCode());
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.keyReleased(ev);
+    }
+
+    public void keyMoved(JoystickEvent ev) {
+        try {
+            if (ev != null) {
+                AndroidAutoLink.sendJoystick(ev.getDirection());
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.keyMoved(ev);
+    }
+
+    private static boolean isForwardKey(int code) {
+        return code == 17 || code == 15 || code == 9 || code == 10 || code == 11 || code == 12;
+    }
+}

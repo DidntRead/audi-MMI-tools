@@ -203,4 +203,19 @@ void close_all()
 	vc_fd = -1;
 }
 
+int set_capture(bool on, Mode mode)
+{
+	if (camera::active()) {
+		log_msg("  videoctrl VP %d: set_capture(%s) skipped, the camera is up", kVp, on ? "on" : "off");
+		return 0;
+	}
+	if (on) {
+		int rc_mode = mode != Mode::Keep ? set_mode(mode) : 0;
+		int rc = capture(true);
+		return rc ? rc : rc_mode;
+	}
+	set_mode(Mode::Keep);
+	return capture(false);
+}
+
 } // namespace vout

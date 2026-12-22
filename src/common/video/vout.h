@@ -40,6 +40,9 @@ void show_again();
 void give_back();
 // Close /dev/videoctrl (end of the run).
 void close_all();
+// HMI-owned mode: toggle VP 1 capture and source without calling layer-manager
+// (lm_*) functions. Always a no-op while camera::active() is true.
+int set_capture(bool on, Mode mode = Mode::Keep);
 
 } // namespace vout
 

@@ -64,11 +64,16 @@ void test_parse()
 void test_keymap_and_format()
 {
 	ctrl::KeyMap km;
-	CHECK_EQ(km.lookup(17), aa::kKeyEnter);
-	CHECK_EQ(km.lookup(15), aa::kKeyBack);
-	CHECK_EQ(km.lookup(9), aa::kKeyHome);
-	CHECK_EQ(km.lookup(5), aa::kKeyNav);
+	CHECK_EQ(km.lookup(1), aa::kKeyRadio);
 	CHECK_EQ(km.lookup(2), aa::kKeyMedia);
+	CHECK_EQ(km.lookup(4), aa::kKeyTel);
+	CHECK_EQ(km.lookup(5), aa::kKeyNav);
+	CHECK_EQ(km.lookup(9), aa::kKeyHome);
+	CHECK_EQ(km.lookup(13), aa::kKeyPrev);
+	CHECK_EQ(km.lookup(14), aa::kKeyNext);
+	CHECK_EQ(km.lookup(15), aa::kKeyBack);
+	CHECK_EQ(km.lookup(17), aa::kKeyEnter);
+	CHECK_EQ(km.lookup(18), aa::kKeyMic);
 	CHECK_EQ(km.lookup(99), 0u);
 	CHECK_EQ(km.joy_key(1), aa::kKeyUp);
 	CHECK_EQ(km.joy_key(3), aa::kKeyRight);

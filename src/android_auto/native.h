@@ -39,6 +39,7 @@ struct Options {
 	bool delay1 = true;                 // H264BP DPB display delay 5->1 (delay1=1)
 	u32 frame_kb = 160;                 // every frame padded to this; bigger ones dropped
 	unsigned lead_ms = 300;             // target lead ahead of io-media's play clock (ms)
+	bool hmi_owned = false;             // hmi=1: HMI owns displayables, toggle VCAP capture only
 	std::string sd_path;                // clips/ (the 25 fps switch video)
 };
 
@@ -59,6 +60,8 @@ void session_end(const char *why);
 
 bool active();
 void screen_released(bool released);
+void set_visible(bool visible);
+bool visible();
 void next_rect();
 // For the status page: "800x480 live, rect whole" etc.
 std::string state();
