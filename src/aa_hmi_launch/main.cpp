@@ -1,9 +1,12 @@
 // aa_hmi - zero-flash Phase 2 runner entry for MMI 3G+ P1001.
 // Stages the IBM J9 2.3 runtime (because MU9411 ifs-root marks
-// /mnt/ifs-root/j9/bin/j9 auto-unlink on first exec), aa/aa_hmi.jar, and
-// apps/android_auto into /tmp, generates /tmp/lsd_aa.sh from stock /lsd/lsd.sh,
-// restarts j9 at stock priority 9 in its own detached process group, verifies
-// the new j9 PID is alive, then execv()s /tmp/android_auto <sd> hmi=1.
+// /mnt/ifs-root/j9/bin/j9 auto-unlink on first exec) and apps/android_auto
+// into /tmp, generates /tmp/lsd_aa.sh from stock /lsd/lsd.sh pointing
+// DSITRACER directly at <sd>/aa/aa_hmi.jar (not /tmp — /tmp is /dev/shmem on
+// QNX and opening a bootclasspath JAR there breaks ldqnx.so bare-soname
+// dlopen lookups for libj9zlib23.so and libFF-T2K.so.2), restarts j9 at stock
+// priority 9 in its own detached process group, verifies the new j9 PID is
+// alive, then execv()s /tmp/android_auto <sd> hmi=1.
 #include "types.h"
 
 #include <cerrno>
@@ -23,13 +26,13 @@
 
 extern "C" {
 #include "lmgr.h"
+#include "lmstate.h"
 }
 
 extern char **environ;
 
 namespace {
 
-constexpr const char *kTmpJar = "/tmp/aa_hmi.jar";
 constexpr const char *kTmpBin = "/tmp/android_auto";
 constexpr const char *kTmpJ9 = "/tmp/j9";
 constexpr const char *kTmpJ9Vm = "/tmp/libj9vm23.so";
@@ -38,7 +41,6 @@ constexpr const char *kTmpLsdFallback = "/tmp/lsd_stock_aa.sh";
 constexpr const char *kTmpLsdLog = "/tmp/lsd_aa.log";
 constexpr const char *kTmpJ9Pid = "/tmp/j9_aa.pid";
 constexpr const char *kStockMarker = "DSITRACER=/lsd/DSITracer.jar";
-constexpr const char *kPatchedMarker = "DSITRACER=/tmp/aa_hmi.jar";
 constexpr const char *kLdLibPrefix = "export LD_LIBRARY_PATH=";
 constexpr const char *kTimeLoggerLine = "$TIMELOGGER \"Before J9 start\"";
 constexpr const char *kJ9Cmd = "j9 $VMOPTIONS";
@@ -48,6 +50,8 @@ constexpr const char *kDsiDbgPath = "/dev/dsi/dbg";
 constexpr i32 kStockJ9Prio = 9;
 constexpr i32 kDsiCloseTimeoutMs = 5000;
 constexpr i32 kDsiPollStepMs = 50;
+constexpr i32 kHmiShowTimeoutMs = 45000;
+constexpr i32 kHmiShowPollStepMs = 250;
 constexpr i32 kHmiMainCid = 16; // IDisplayManager.displayableMapping[0]
 constexpr i32 kHmiRseCid = 36;  // IDisplayManager.displayableMapping[15]
 
@@ -183,6 +187,9 @@ bool env_key_matches(const char *entry, const char *key)
 std::vector<std::string> build_lsd_env()
 {
 	static const char *const kOverrideKeys[] = {
+		"DSI_MODE",
+		"DSI_PARAMFILE",
+		"DSI_RESPONSEFILTER",
 		"MALLOC_ARENA_SIZE",
 		"MALLOC_ARENA_CACHE_MAXSZ",
 		"MALLOC_ARENA_CACHE_MAXBLK",
@@ -204,13 +211,16 @@ std::vector<std::string> build_lsd_env()
 				env.emplace_back(environ[i]);
 		}
 	}
+	env.emplace_back("DSI_MODE=m");
+	env.emplace_back("DSI_PARAMFILE=/HBpersistence/channels.bin");
+	env.emplace_back("DSI_RESPONSEFILTER=1");
 	env.emplace_back("MALLOC_ARENA_SIZE=32768");
 	env.emplace_back("MALLOC_ARENA_CACHE_MAXSZ=32768");
 	env.emplace_back("MALLOC_ARENA_CACHE_MAXBLK=32");
 	if (access("/usr/lib/libmc.so", R_OK) == 0)
 		env.emplace_back("LD_PRELOAD=/usr/lib/libmc.so");
-	env.emplace_back("PATH=/tmp:/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin");
-	env.emplace_back("LD_LIBRARY_PATH=/tmp:.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/mnt/ifs-root/j9/bin:/j9/bin:/lsd");
+	env.emplace_back("PATH=/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin:/tmp");
+	env.emplace_back("LD_LIBRARY_PATH=.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/j9/bin:/mnt/ifs-root/j9/bin:/lsd:/tmp");
 	return env;
 }
 
@@ -311,7 +321,7 @@ bool stage_j9_runtime(const std::string &sd)
 	return true;
 }
 
-bool build_lsd_script(const char *out_path, bool use_aa_jar, bool write_pid)
+bool build_lsd_script(const char *out_path, const std::string *aa_jar_path, bool write_pid)
 {
 	std::string script;
 	const char *used = "/lsd/lsd.sh";
@@ -322,17 +332,25 @@ bool build_lsd_script(const char *out_path, bool use_aa_jar, bool write_pid)
 			return false;
 		}
 	}
-	if (use_aa_jar) {
+	if (aa_jar_path != nullptr && !aa_jar_path->empty()) {
 		usize pos = script.find(kStockMarker);
 		if (pos == std::string::npos) {
 			std::fprintf(stderr, "FAIL: %s does not contain %s\n", used, kStockMarker);
 			return false;
 		}
-		script.replace(pos, std::strlen(kStockMarker), kPatchedMarker);
+		std::string patched = std::string("DSITRACER=\"") + *aa_jar_path + "\"";
+		script.replace(pos, std::strlen(kStockMarker), patched);
 	}
+	// Append :/tmp as a fallback after stock /j9/bin and /lsd so stock libs win
+	// while still supporting firmwares that unlink J9 .so files from ifs-root.
 	usize ld_pos = script.find(kLdLibPrefix);
-	if (ld_pos != std::string::npos)
-		script.replace(ld_pos, std::strlen(kLdLibPrefix), "export LD_LIBRARY_PATH=/tmp:");
+	if (ld_pos != std::string::npos) {
+		usize eol = script.find('\n', ld_pos);
+		usize insert_at = (eol == std::string::npos) ? script.size() : eol;
+		if (insert_at > ld_pos && script[insert_at - 1] == '\r')
+			insert_at--;
+		script.insert(insert_at, ":/tmp");
+	}
 	replace_all(script, kTimeLoggerLine, "[ -x \"$TIMELOGGER\" ] && $TIMELOGGER \"Before J9 start\"");
 	replace_all(script, kJ9Cmd, kTmpJ9Cmd);
 
@@ -418,6 +436,63 @@ void unregister_hmi_displayables()
 	lm_close();
 }
 
+// After unregister_hmi_displayables() detaches Layer 0, MMI3GApplication still
+// considers display 0 to be in context 0 (cid=16), so restarted j9's
+// DSIDisplayManagement.switchContext(0) becomes a no-op and cid=16 remains
+// "Not visible". Wait for restarted j9 to re-register cid=16, then re-attach
+// it to Display 0 Layer 0 unless something else (e.g. rear camera) already is.
+void wait_and_show_hmi_displayable(i32 j9_pid)
+{
+	int rc = lm_open();
+	if (rc != 0) {
+		std::fprintf(stderr, "WARN: lm_open failed before show: %s (%d)\n", std::strerror(rc), rc);
+		return;
+	}
+	bool registered = false;
+	i32 elapsed = 0;
+	for (; elapsed <= kHmiShowTimeoutMs; elapsed += kHmiShowPollStepMs) {
+		if (j9_pid > 0 && kill((pid_t)j9_pid, 0) != 0) {
+			std::fprintf(stderr, "WARN: /tmp/j9 (pid=%d) exited while waiting for cid=%d\n",
+			             j9_pid, kHmiMainCid);
+			lm_close();
+			return;
+		}
+		struct lm_vfb vfb;
+		if (lm_get_vfb(kHmiMainCid, &vfb) == 0) {
+			registered = true;
+			break;
+		}
+		if (elapsed >= kHmiShowTimeoutMs)
+			break;
+		usleep((useconds_t)(kHmiShowPollStepMs * 1000));
+	}
+	if (!registered) {
+		std::fprintf(stderr, "WARN: cid=%d not registered within %d ms\n", kHmiMainCid, kHmiShowTimeoutMs);
+		lm_close();
+		return;
+	}
+
+	// Give libhybrid / ShowFirstScreen a moment to finish its first swap.
+	usleep(500 * 1000);
+
+	static char state[65536];
+	usize len = 0;
+	int fg = -1;
+	if (lm_read_state(state, sizeof(state), &len, nullptr) == 0 && len > 0)
+		fg = lm_state_layer_cid(state, 0);
+
+	if (fg >= 0) {
+		std::printf("aa_hmi: layermanager layer 0 already attached to cid=%d after %d ms\n",
+		            fg, elapsed);
+	} else {
+		int cid = kHmiMainCid;
+		int show_rc = lm_show_displayables(0, &cid, 1);
+		std::printf("aa_hmi: layermanager show cid=%d after %d ms (rc=%d)\n",
+		            kHmiMainCid, elapsed, show_rc);
+	}
+	lm_close();
+}
+
 bool check_j9_alive(i32 &out_pid)
 {
 	out_pid = -1;
@@ -463,9 +538,13 @@ i32 main(i32 argc, char *argv[])
 	std::string jar_src = sd + "/aa/aa_hmi.jar";
 	std::string bin_src = sd + "/apps/android_auto";
 
-	std::printf("aa_hmi: copying %s -> %s\n", jar_src.c_str(), kTmpJar);
-	if (!copy_file(jar_src, kTmpJar, 0644))
+	// Load aa_hmi.jar directly from the SD card (a real FAT32 filesystem) rather
+	// than copying into /tmp (/dev/shmem), because opening a bootclasspath JAR on
+	// /dev/shmem breaks QNX ldqnx.so bare-soname dlopen lookups inside J9.
+	if (access(jar_src.c_str(), R_OK) != 0) {
+		std::fprintf(stderr, "FAIL: %s not readable: %s\n", jar_src.c_str(), std::strerror(errno));
 		return 1;
+	}
 	std::printf("aa_hmi: copying %s -> %s\n", bin_src.c_str(), kTmpBin);
 	if (!copy_file(bin_src, kTmpBin, 0755))
 		return 1;
@@ -476,7 +555,7 @@ i32 main(i32 argc, char *argv[])
 		             sd.c_str());
 		return 1;
 	}
-	if (!build_lsd_script(kTmpLsd, true, true))
+	if (!build_lsd_script(kTmpLsd, &jar_src, true))
 		return 1;
 
 	unlink(kTmpJ9Pid);
@@ -485,7 +564,7 @@ i32 main(i32 argc, char *argv[])
 	// Stop existing j9 and launch patched /tmp/lsd_aa.sh from /lsd in a
 	// detached process group at stock priority 9 so runner stopping android_auto
 	// leaves j9 alone.
-	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, kTmpJar);
+	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, jar_src.c_str());
 	std::fflush(stdout);
 	run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true, false, nullptr);
 	wait_dsi_channel_closed();
@@ -505,14 +584,20 @@ i32 main(i32 argc, char *argv[])
 		std::fprintf(stderr, "aa_hmi: attempting fallback restart of stock HMI via /tmp/j9...\n");
 		wait_dsi_channel_closed();
 		unregister_hmi_displayables();
-		if (build_lsd_script(kTmpLsdFallback, false, true)) {
+		if (build_lsd_script(kTmpLsdFallback, nullptr, true)) {
 			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env);
 			usleep(1500 * 1000);
 			mirror_lsd_log_to_sd(sd);
+			i32 fb_pid = -1;
+			if (check_j9_alive(fb_pid))
+				wait_and_show_hmi_displayable(fb_pid);
 		}
 		return 1;
 	}
 	std::printf("aa_hmi: /tmp/j9 running (pid=%d)\n", j9_pid);
+	std::fflush(stdout);
+	wait_and_show_hmi_displayable(j9_pid);
+	mirror_lsd_log_to_sd(sd);
 
 	std::string var_dir = sd + "/var";
 	if (chdir(var_dir.c_str()) != 0)

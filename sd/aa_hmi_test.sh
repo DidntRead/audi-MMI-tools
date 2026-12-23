@@ -11,7 +11,6 @@ SD="${1:-/mnt/sdcard10t11}"
 JAR_SRC="$SD/aa/aa_hmi.jar"
 BIN_SRC="$SD/apps/android_auto"
 J9_SRC="$SD/aa/j9"
-JAR_TMP=/tmp/aa_hmi.jar
 BIN_TMP=/tmp/android_auto
 J9_TMP=/tmp/j9
 LSD_TMP=/tmp/lsd_aa.sh
@@ -27,9 +26,7 @@ if [ ! -f "$BIN_SRC" ]; then
     exit 1
 fi
 
-echo "1) Staging aa_hmi.jar, android_auto, and J9 runtime to /tmp..."
-cp "$JAR_SRC" "$JAR_TMP" || exit 1
-chmod 644 "$JAR_TMP"
+echo "1) Staging android_auto and J9 runtime to /tmp (loading aa_hmi.jar directly from SD)..."
 cp "$BIN_SRC" "$BIN_TMP" || exit 1
 chmod 755 "$BIN_TMP"
 
@@ -57,9 +54,9 @@ slay -f android_auto 2>/dev/null || true
 "$BIN_TMP" "$SD" hmi=1 &
 sleep 1
 
-echo "3) Restarting /tmp/j9 using stock /lsd/lsd.sh flags with DSITRACER=$JAR_TMP..."
-sed -e "s|DSITRACER=/lsd/DSITracer.jar|DSITRACER=$JAR_TMP|" \
-    -e "s|export LD_LIBRARY_PATH=|export LD_LIBRARY_PATH=/tmp:|" \
+echo "3) Restarting /tmp/j9 using stock /lsd/lsd.sh flags with DSITRACER=$JAR_SRC..."
+sed -e "s|DSITRACER=/lsd/DSITracer.jar|DSITRACER=\"$JAR_SRC\"|" \
+    -e 's|\(export LD_LIBRARY_PATH=.*\)|\1:/tmp|' \
     -e 's|\$TIMELOGGER "Before J9 start"|[ -x "$TIMELOGGER" ] \&\& $TIMELOGGER "Before J9 start"|' \
     -e "s|j9 \$VMOPTIONS|$J9_TMP \$VMOPTIONS|g" \
     -e "/\/tmp\/j9 \$VMOPTIONS.*&/a\\
@@ -69,12 +66,15 @@ chmod 755 "$LSD_TMP"
 rm -f "$J9_PID"
 slay -f j9 2>/dev/null || true
 sleep 1
+export DSI_MODE=m
+export DSI_PARAMFILE=/HBpersistence/channels.bin
+export DSI_RESPONSEFILTER=1
 export MALLOC_ARENA_SIZE=32768
 export MALLOC_ARENA_CACHE_MAXSZ=32768
 export MALLOC_ARENA_CACHE_MAXBLK=32
 [ -r /usr/lib/libmc.so ] && export LD_PRELOAD=/usr/lib/libmc.so
-export PATH=/tmp:/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin
-export LD_LIBRARY_PATH=/tmp:.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/mnt/ifs-root/j9/bin:/j9/bin:/lsd
+export PATH=/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin:/tmp
+export LD_LIBRARY_PATH=.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/j9/bin:/mnt/ifs-root/j9/bin:/lsd:/tmp
 cd /lsd && ksh "$LSD_TMP" > "$LSD_LOG" 2>&1
 sleep 2
 [ -f "$LSD_LOG" ] && cp "$LSD_LOG" "$SD/var/lsd_aa.log" 2>/dev/null || true
@@ -87,6 +87,6 @@ else
 fi
 echo "Reboot (or: slay -f j9; sed 's|j9 \$VMOPTIONS|/tmp/j9 \$VMOPTIONS|g' /lsd/lsd.sh | ksh) to return to stock HMI."
 echo "Optional persistent install (NOT run automatically):"
-echo "  mount -uw /lsd && cp $JAR_TMP /lsd/DSITracer.jar && mount -ur /lsd"
+echo "  mount -uw /lsd && cp $JAR_SRC /lsd/DSITracer.jar && mount -ur /lsd"
 echo "Uninstall:"
 echo "  mount -uw /lsd && rm /lsd/DSITracer.jar && mount -ur /lsd"
