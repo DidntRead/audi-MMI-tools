@@ -145,6 +145,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `-Xbootclasspath`. During testing, `sd/aa_hmi_test.sh <sd>` launches `j9`
   with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
   rebooting restores stock HMI.
+- **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
+  opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
+  screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to
+  `EV_MENU` (1093), which `AndroidAutoSystemSMM` sends to the AA screen.
+  Without a session that screen shows "Connect a phone by USB to start"
+  (BACK leaves); a phone that connects meanwhile replaces the text with its
+  video. `FwHMI.getText` shows text 7126 ("Audi connect" [inferred]: the
+  tile's tooltip) as "Android Auto". The tile's icon is unchanged.
+  Built, not yet confirmed on the car.
 - **Controls (when an AA session is up):**
   - Outside the AA screen every key is handled by the stock HMI.
   - On the AA screen every hardkey goes to Android Auto: press and release

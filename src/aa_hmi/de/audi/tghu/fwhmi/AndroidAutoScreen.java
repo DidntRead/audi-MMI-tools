@@ -5,7 +5,9 @@ import de.audi.atip.hmi.event.JoystickEvent;
 import de.audi.atip.hmi.event.KeyEvent;
 import de.audi.atip.hmi.event.WheelButtonEvent;
 import de.audi.tghu.hmi.view.DisplayControllerWidget;
+import de.audi.tghu.hmi.view.LabelWidget;
 import de.audi.tghu.hmi.view.ScreenWidget;
+import de.audi.tghu.system.hmi.d4.FontFactory;
 import fi.hybrid.a2dg.SolidPaint;
 import java.util.ArrayList;
 
@@ -13,6 +15,8 @@ import java.util.ArrayList;
  * Full-screen video host screen for Android Auto on P1001.
  * Switches between CONTEXT_DVD_VIDEO_ONLY (48) and CONTEXT_HMI_DVD_VIDEO (2)
  * when popins appear/disappear so popins render cleanly over live video.
+ * Without a session (entered from the Main Menu tile) it shows a
+ * "connect a phone" text instead, and BACK leaves.
  * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
  */
 public class AndroidAutoScreen extends ScreenWidget {
@@ -20,10 +24,32 @@ public class AndroidAutoScreen extends ScreenWidget {
     private boolean videoReady;
     private boolean popinsUp;
     private final DisplayControllerWidget dc;
+    private LabelWidget title;
+    private LabelWidget hint;
 
     public AndroidAutoScreen(int screenId) {
         super(screenId);
         this.setPaints(new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(0)}});
+        try {
+            SolidPaint[][] white = new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(-1)}};
+            this.title = new LabelWidget(0, 150, 800, 40);
+            this.title.setAlignment(2, 5);
+            this.title.setFonts(FontFactory.getFonts(1, 0));
+            this.title.setPaints(white);
+            this.title.setText("Android Auto");
+            this.hint = new LabelWidget(0, 210, 800, 40);
+            this.hint.setAlignment(2, 5);
+            this.hint.setFonts(FontFactory.getFonts(0, 0));
+            this.hint.setPaints(new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(-7829368)}});
+            this.hint.setText("Connect a phone by USB to start");
+            this.add(this.title);
+            this.add(this.hint);
+            this.showPlaceholder(!AndroidAutoLink.isSessionUp());
+        } catch (Throwable t) {
+            this.title = null;
+            this.hint = null;
+            AndroidAutoLink.log("AndroidAutoScreen placeholder failed: " + t);
+        }
         this.dc = new DisplayControllerWidget() {
             public int getModelContextID() {
                 return getDesiredContextID();
@@ -59,9 +85,19 @@ public class AndroidAutoScreen extends ScreenWidget {
         return false;
     }
 
+    private void showPlaceholder(boolean on) {
+        if (this.title != null) {
+            this.title.setVisible(on);
+        }
+        if (this.hint != null) {
+            this.hint.setVisible(on);
+        }
+    }
+
     public void connected(boolean reinit, int[] partialPopups) {
         this.videoReady = AndroidAutoLink.isVideoUp();
         this.popinsUp = hasPopins();
+        this.showPlaceholder(!AndroidAutoLink.isSessionUp());
         super.connected(reinit, partialPopups);
         activeInstance = this;
         AndroidAutoLink.sendShown(true);
@@ -83,6 +119,14 @@ public class AndroidAutoScreen extends ScreenWidget {
         }
     }
 
+    public static void onSessionChanged(boolean up) {
+        AndroidAutoScreen s = activeInstance;
+        if (s != null) {
+            s.showPlaceholder(!up);
+            s.updateContext();
+        }
+    }
+
     public static void onPopinsChanged(int terminalId, boolean anyPopins) {
         AndroidAutoScreen s = activeInstance;
         if (terminalId == 0 && s != null) {
@@ -94,7 +138,7 @@ public class AndroidAutoScreen extends ScreenWidget {
     private void updateContext() {
         try {
             this.dc.switchToModelContext();
-            if (getDesiredContextID() != HMIService.CONTEXT_DVD_VIDEO_ONLY) {
+            if (getDesiredContextID() != HMIService.CONTEXT_DVD_VIDEO_ONLY || !AndroidAutoLink.isSessionUp()) {
                 this.doCheckedRepaint();
             }
         } catch (Throwable t) {
@@ -104,7 +148,7 @@ public class AndroidAutoScreen extends ScreenWidget {
 
     public void keyTurned(WheelButtonEvent ev) {
         try {
-            if (ev != null && ev.getKeyCode() == 17) {
+            if (ev != null && ev.getKeyCode() == 17 && AndroidAutoLink.isSessionUp()) {
                 AndroidAutoLink.sendRotary(ev.getDirection(), ev.getClickCount());
                 ev.consume();
                 return;
@@ -116,7 +160,14 @@ public class AndroidAutoScreen extends ScreenWidget {
 
     public void keyPressed(KeyEvent ev) {
         try {
-            if (ev != null && isForwardKey(ev.getKeyCode())) {
+            if (ev != null && !AndroidAutoLink.isSessionUp()) {
+                // placeholder: BACK leaves, everything else stays stock
+                if (ev.getKeyCode() == 15) {
+                    AndroidAutoLink.requestHide();
+                    ev.consume();
+                    return;
+                }
+            } else if (ev != null && isForwardKey(ev.getKeyCode())) {
                 AndroidAutoLink.sendKeyPress(ev.getKeyCode());
                 ev.consume();
                 return;
@@ -128,7 +179,12 @@ public class AndroidAutoScreen extends ScreenWidget {
 
     public void keyReleased(KeyEvent ev) {
         try {
-            if (ev != null && isForwardKey(ev.getKeyCode())) {
+            if (ev != null && !AndroidAutoLink.isSessionUp()) {
+                if (ev.getKeyCode() == 15) {
+                    ev.consume();
+                    return;
+                }
+            } else if (ev != null && isForwardKey(ev.getKeyCode())) {
                 AndroidAutoLink.sendKeyRelease(ev.getKeyCode());
                 ev.consume();
                 return;
@@ -140,7 +196,7 @@ public class AndroidAutoScreen extends ScreenWidget {
 
     public void keyMoved(JoystickEvent ev) {
         try {
-            if (ev != null) {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
                 AndroidAutoLink.sendJoystick(ev.getDirection());
                 ev.consume();
                 return;

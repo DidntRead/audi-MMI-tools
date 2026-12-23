@@ -98,6 +98,12 @@ public class AndroidAutoSystemSMM extends SystemSMM {
                 this.stateTriggerEventList[OPERATING_SUPERSTATE], AndroidAutoLink.EV_SHOW);
         this.stateOutTransList[OPERATING_SUPERSTATE] = appendInt(
                 this.stateOutTransList[OPERATING_SUPERSTATE], trShow);
+        // The Main Menu's former Audi connect tile (EV_MENU) enters too, with or
+        // without a session: AndroidAutoScreen shows a "connect a phone" text then
+        this.stateTriggerEventList[OPERATING_SUPERSTATE] = appendInt(
+                this.stateTriggerEventList[OPERATING_SUPERSTATE], AndroidAutoLink.EV_MENU);
+        this.stateOutTransList[OPERATING_SUPERSTATE] = appendInt(
+                this.stateOutTransList[OPERATING_SUPERSTATE], trShow);
 
         AndroidAutoLink.log("SM wired: composite=" + this.stComposite
                 + " screen=" + this.stScreen + " trShow=" + trShow);

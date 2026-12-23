@@ -19,6 +19,10 @@ public final class AndroidAutoLink {
     public static final int EV_SHOW = 1090;
     public static final int EV_HIDE = 1091;
     public static final int EV_END = 1092;
+    /** Fired by the Main Menu's former Audi connect tile (AndroidAutoMenuPatch). */
+    public static final int EV_MENU = 1093;
+    /** The "Audi connect" text id (Main Menu tooltip), shown as "Android Auto". */
+    public static final int TEXT_AUDI_CONNECT = 7126;
     public static final int SCREEN_ID = 213;
 
     private static final String HOST = "127.0.0.1";
@@ -175,9 +179,10 @@ public final class AndroidAutoLink {
         boolean wasInScreen;
         boolean wasNavActive;
         synchronized (LOCK) {
+            // keep the "connect a phone" placeholder open when no session was up
+            wasInScreen = inScreen && sessionUp;
             sessionUp = false;
             videoUp = false;
-            wasInScreen = inScreen;
             wasNavActive = navActive;
             navActive = false;
         }
@@ -188,6 +193,7 @@ public final class AndroidAutoLink {
             postSMEvent(EV_END);
         }
         postVideoChanged(false);
+        postSessionChanged(false);
     }
 
     public static void send(String line) {
@@ -248,21 +254,29 @@ public final class AndroidAutoLink {
             String line = start == 0 ? raw : raw.substring(start);
 
             if (line.equals("SESSION 1")) {
+                boolean shown;
                 synchronized (LOCK) {
                     sessionUp = true;
+                    shown = inScreen;
                 }
                 log("SESSION 1");
+                if (shown) {
+                    // entered the placeholder before the phone connected
+                    sendShown(true);
+                }
+                postSessionChanged(true);
             } else if (line.equals("SESSION 0")) {
                 boolean wasInScreen;
                 boolean wasNavActive;
                 synchronized (LOCK) {
+                    wasInScreen = inScreen && sessionUp;
                     sessionUp = false;
                     videoUp = false;
-                    wasInScreen = inScreen;
                     wasNavActive = navActive;
                     navActive = false;
                 }
                 log("SESSION 0");
+                postSessionChanged(false);
                 if (wasNavActive) {
                     postNavStatus(0);
                 }
@@ -447,6 +461,22 @@ public final class AndroidAutoLink {
                 }
             }
         });
+    }
+
+    private static void postSessionChanged(final boolean up) {
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    AndroidAutoScreen.onSessionChanged(up);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** Leaves the Android Auto screen (back to the history state). */
+    public static void requestHide() {
+        postSMEvent(EV_HIDE);
     }
 
     private static void postSMEvent(final int eventId) {

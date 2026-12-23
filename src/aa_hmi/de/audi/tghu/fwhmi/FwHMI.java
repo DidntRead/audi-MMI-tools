@@ -3,6 +3,7 @@
  */
 package de.audi.tghu.fwhmi;
 
+import de.audi.tghu.hmi.view.AndroidAutoMenuPatch;
 import de.audi.atip.activator.AbstractFrameworkActivator;
 import de.audi.atip.base.Framework;
 import de.audi.atip.error.ErrorManager;
@@ -625,6 +626,14 @@ I18NTarget {
             long l2 = System.currentTimeMillis();
             screen = hMIBundle.getScreen(n2, n3);
             x.log(10000000, 2033966, System.currentTimeMillis() - l2);
+            if (n2 == AndroidAutoMenuPatch.MAIN_MENU_SCREEN && screen != null) {
+                try {
+                    int patched = AndroidAutoMenuPatch.patch(screen, AndroidAutoLink.EV_MENU);
+                    AndroidAutoLink.log("main menu: " + patched + " Audi connect tile(s) -> Android Auto");
+                } catch (Throwable t) {
+                    AndroidAutoLink.log("main menu patch failed: " + t);
+                }
+            }
             if (screen != null && screenCache != null) {
                 logHMIServiceMain.log(10000000, 2032110, (Object)screen);
                 screen.setTerminal(hMITerminal);
@@ -2056,6 +2065,9 @@ I18NTarget {
     public String getText(int n2) {
         String string;
         HMIBundle hMIBundle;
+        if (n2 == AndroidAutoLink.TEXT_AUDI_CONNECT) {
+            return "Android Auto";
+        }
         logHMIServiceMain.log(10000000, 2032291, (long)n2, (long)(n2 / 10000));
         if (LogManager.logDebug) {
             System.out.println("LOG: getText, ID = " + n2);
