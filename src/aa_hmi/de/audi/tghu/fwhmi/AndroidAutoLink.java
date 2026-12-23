@@ -544,11 +544,11 @@ public final class AndroidAutoLink {
      *
      * On the AA screen every key goes to Android Auto, except a long MENU
      * press (LONG_PRESS_MS), which opens the native HMI's menu. Outside it,
-     * short NAV / MEDIA enter AA and short PTT starts the assistant.
+     * every key is left to the stock HMI.
      */
     public static boolean handleKeyPressed(final KeyEvent ev, final KeyEventDistributor dist) {
         try {
-            if (!isSessionUp()) {
+            if (!isSessionUp() || !isInScreen()) {
                 return false;
             }
             int code = ev.getKeyCode();
@@ -558,21 +558,14 @@ public final class AndroidAutoLink {
                 sendKeyRelease(KEY_PTT);
                 return true;
             }
-            if (isInScreen()) {
-                // MENU: short press goes to AA on release, long press to the native menu
-                if (code == KEY_MENU) {
-                    startHold(ev, dist);
-                    return true;
-                }
-                removePopins();
-                sendKeyPress(code);
-                return true;
-            }
-            // NAV (5) and MEDIA (2): short press enters AA, long press falls through to stock
-            if (code == 5 || code == 2) {
+            // MENU: short press goes to AA on release, long press to the native menu
+            if (code == KEY_MENU) {
                 startHold(ev, dist);
                 return true;
             }
+            removePopins();
+            sendKeyPress(code);
+            return true;
         } catch (Throwable t) {
             log("handleKeyPressed error: " + t);
         }
@@ -598,32 +591,22 @@ public final class AndroidAutoLink {
             }
             if (wasHeld) {
                 if (!alreadyFired && isSessionUp()) {
-                    if (!isInScreen() && code != KEY_MENU) {
-                        synchronized (LOCK) {
-                            activeHardkey = code;
-                        }
-                        removePopins();
-                        postSMEvent(EV_SHOW);
-                    } else {
-                        removePopins();
-                        sendKeyPress(code);
-                        sendKeyRelease(code);
-                    }
+                    removePopins();
+                    sendKeyPress(code);
+                    sendKeyRelease(code);
                     return true;
                 }
                 // Long press already dispatched stock keyPressed; allow release through
                 return false;
             }
-            if (!isSessionUp()) {
+            if (!isSessionUp() || !isInScreen()) {
                 return false;
             }
             if (code == KEY_PTT) {
                 return true;
             }
-            if (isInScreen()) {
-                sendKeyRelease(code);
-                return true;
-            }
+            sendKeyRelease(code);
+            return true;
         } catch (Throwable t) {
             log("handleKeyReleased error: " + t);
         }

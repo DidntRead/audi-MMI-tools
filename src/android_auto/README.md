@@ -146,13 +146,11 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
   rebooting restores stock HMI.
 - **Controls (when an AA session is up):**
-  - Outside the AA screen: short `NAV` / `MEDIA` enters Android Auto (800 ms
-    long press falls through to stock MMI `NAV` / `MEDIA`). Short
-    steering-wheel `PTT` triggers Google Assistant (`kKeyMic`); long press
-    `PTT` (`23`) passes through to stock Audi SDS.
+  - Outside the AA screen every key is handled by the stock HMI.
   - On the AA screen every hardkey goes to Android Auto: press and release
-    are forwarded as they happen, and any popin is closed. Keys with no AA
-    keycode in `ctrl::KeyMap` (e.g. `CAR`, long `PTT`) are swallowed.
+    are forwarded as they happen, and any popin is closed. Short
+    steering-wheel `PTT` triggers Google Assistant (`kKeyMic`). Keys with no
+    AA keycode in `ctrl::KeyMap` (e.g. `CAR`, long `PTT`) are swallowed.
   - The one exception is `MENU` (HMI keycode 8, `KBD_FCC_SET`): a short press
     sends AA `HOME` on release, a press held 800 ms opens the native MMI menu.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
