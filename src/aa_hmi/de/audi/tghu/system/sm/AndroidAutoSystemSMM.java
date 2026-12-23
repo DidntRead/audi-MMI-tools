@@ -6,16 +6,23 @@ import de.audi.tghu.fwhmi.AndroidAutoLink;
 /**
  * Extends P1001's stock SystemSMM programmatically without decompiling/rebuilding
  * SystemSMM.java. Appends two states (composite + screen) under superstate 214
- * and three transitions (show, enter, exit to history superstate 66).
+ * and three transitions (show on operating superstate 65, enter, exit to history
+ * superstate 66). Attaching EV_SHOW to superstate 65 matches stock hardkey
+ * transitions (NAV/MEDIA/RADIO/TEL/CAR/INFO) so Android Auto can be entered from
+ * the Main Menu carousel (state 137) as well as any active app under state 214.
  * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
  */
 public class AndroidAutoSystemSMM extends SystemSMM {
+    private static final int OPERATING_SUPERSTATE = 65;
     private static final int PARENT_SUPERSTATE = 214;
     private static final int HISTORY_RETURN_STATE = 66;
 
-    private int stComposite = -1;
-    private int stScreen = -1;
-    private int firstAddedTrans = Integer.MAX_VALUE;
+    // IMPORTANT: Do NOT add inline initializers (= -1 / = Integer.MAX_VALUE) here!
+    // AbstractSMM.<init> invokes init() during super(...); inline initializers
+    // would execute AFTER super(...) returns and clobber the values set in init().
+    private int stComposite;
+    private int stScreen;
+    private int firstAddedTrans;
 
     public AndroidAutoSystemSMM(int terminalId, String name) {
         super(terminalId, name);
@@ -86,11 +93,11 @@ public class AndroidAutoSystemSMM extends SystemSMM {
         this.stateTriggerEventList[this.stScreen] = new int[0];
         this.stateOutTransList[this.stScreen] = new int[0];
 
-        // Add EV_SHOW trigger on superstate 214 -> trShow
-        this.stateTriggerEventList[PARENT_SUPERSTATE] = appendInt(
-                this.stateTriggerEventList[PARENT_SUPERSTATE], AndroidAutoLink.EV_SHOW);
-        this.stateOutTransList[PARENT_SUPERSTATE] = appendInt(
-                this.stateOutTransList[PARENT_SUPERSTATE], trShow);
+        // Add EV_SHOW trigger on operating superstate 65 -> trShow (covers Main Menu + all apps)
+        this.stateTriggerEventList[OPERATING_SUPERSTATE] = appendInt(
+                this.stateTriggerEventList[OPERATING_SUPERSTATE], AndroidAutoLink.EV_SHOW);
+        this.stateOutTransList[OPERATING_SUPERSTATE] = appendInt(
+                this.stateOutTransList[OPERATING_SUPERSTATE], trShow);
 
         AndroidAutoLink.log("SM wired: composite=" + this.stComposite
                 + " screen=" + this.stScreen + " trShow=" + trShow);

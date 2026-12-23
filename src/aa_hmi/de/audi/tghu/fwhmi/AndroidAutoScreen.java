@@ -28,6 +28,15 @@ public class AndroidAutoScreen extends ScreenWidget {
             public int getModelContextID() {
                 return getDesiredContextID();
             }
+
+            public void activeContext(int contextId, int terminalId) {
+                super.activeContext(contextId, terminalId);
+                if (activeInstance == AndroidAutoScreen.this
+                        && (contextId == HMIService.CONTEXT_DVD_VIDEO_ONLY
+                            || contextId == HMIService.CONTEXT_HMI_DVD_VIDEO)) {
+                    AndroidAutoLink.sendShown(true);
+                }
+            }
         };
         this.setDisplayController(this.dc);
     }
@@ -55,10 +64,6 @@ public class AndroidAutoScreen extends ScreenWidget {
         this.popinsUp = hasPopins();
         super.connected(reinit, partialPopups);
         activeInstance = this;
-        try {
-            this.dc.switchToModelContext();
-        } catch (Throwable ignored) {
-        }
         AndroidAutoLink.sendShown(true);
     }
 
@@ -89,7 +94,9 @@ public class AndroidAutoScreen extends ScreenWidget {
     private void updateContext() {
         try {
             this.dc.switchToModelContext();
-            this.doCheckedRepaint();
+            if (getDesiredContextID() != HMIService.CONTEXT_DVD_VIDEO_ONLY) {
+                this.doCheckedRepaint();
+            }
         } catch (Throwable t) {
             AndroidAutoLink.log("AndroidAutoScreen.updateContext failed: " + t);
         }

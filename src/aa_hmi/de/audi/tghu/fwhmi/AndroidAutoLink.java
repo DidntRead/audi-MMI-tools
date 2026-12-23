@@ -121,6 +121,7 @@ public final class AndroidAutoLink {
     private static void runLoop() {
         while (true) {
             Socket s = null;
+            boolean connected = false;
             try {
                 s = new Socket(HOST, PORT);
                 try {
@@ -133,6 +134,7 @@ public final class AndroidAutoLink {
                     socket = s;
                     out = os;
                 }
+                connected = true;
                 log("connected to " + HOST + ":" + PORT);
                 String line;
                 while ((line = br.readLine()) != null) {
@@ -143,7 +145,9 @@ public final class AndroidAutoLink {
                 // android_auto not running yet or connection dropped; retry quietly
             } finally {
                 closeSocket(s);
-                onDisconnect();
+                if (connected) {
+                    onDisconnect();
+                }
             }
             try {
                 Thread.sleep(RECONNECT_MS);
@@ -459,8 +463,13 @@ public final class AndroidAutoLink {
 
     private static void invokeLaterSafe(Runnable r) {
         try {
+            // Never trigger EventQueue.getInstance() before FwHMI initializes TghuEventQueue2.
+            if (EventQueue.instance == null) {
+                return;
+            }
             EventQueue.invokeLater(r);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            log("invokeLater failed: " + t);
         }
     }
 

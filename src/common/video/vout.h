@@ -40,8 +40,13 @@ void show_again();
 void give_back();
 // Close /dev/videoctrl (end of the run).
 void close_all();
-// HMI-owned mode: toggle VP 1 capture and source without calling layer-manager
-// (lm_*) functions. Always a no-op while camera::active() is true.
+// HMI-owned mode: register/release the DVD video displayable (cid 25, flags
+// 0x101) so LayermanagerV2 can visualize CONTEXT_DVD_VIDEO_ONLY /
+// CONTEXT_HMI_DVD_VIDEO without MMI3GMedia having played a DVD first.
+int ensure_hmi_displayable();
+void release_hmi_displayable();
+// HMI-owned mode: toggle VP 1 capture and source without calling
+// lm_show_displayables(). Always a no-op while camera::active() is true.
 int set_capture(bool on, Mode mode = Mode::Keep);
 
 } // namespace vout

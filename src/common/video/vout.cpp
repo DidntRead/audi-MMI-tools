@@ -25,6 +25,7 @@ namespace vout {
 namespace {
 
 constexpr int kCid = 41;
+constexpr int kDvdCid = 25;             // IDisplayManager.INDEX_DISPLAYABLE_DVD_VIDEO (0x19)
 constexpr int kWidth = 800, kHeight = 480;
 constexpr int kFlags = 0x101;           // LMGR_VIDEO | VCAP 0
 constexpr int kVp = 1, kSource = 1;
@@ -37,6 +38,7 @@ constexpr unsigned kSetMode = 0x8008050cu;   // value 0 BOB, 1 WEAVE, 2 ODD ONLY
 
 int vc_fd = -1;
 bool lm_is_open = false;
+bool hmi_cid_owned = false;
 Mode mode_now = Mode::Keep;             // what this process last asked for
 
 int vc_set(unsigned dcmd, int value)
@@ -203,6 +205,51 @@ void close_all()
 	vc_fd = -1;
 }
 
+int ensure_hmi_displayable()
+{
+	if (hmi_cid_owned)
+		return 0;
+	if (!lm_is_open) {
+		int rc = lm_open();
+		if (rc != 0) {
+			log_msg("  lm_open (hmi cid %d): %s", kDvdCid, std::strerror(rc));
+			return rc;
+		}
+		lm_is_open = true;
+	}
+	int ok = 0;
+	int rc = lm_register_displayable(kDvdCid, kWidth, kHeight, kFlags, &ok);
+	if (rc == 0 && ok) {
+		hmi_cid_owned = true;
+		log_msg("  register HMI video displayable %d, flags 0x%03x: rc=%d, result=%d",
+		        kDvdCid, kFlags, rc, ok);
+		return 0;
+	}
+	if (rc == EINVAL || (rc == 0 && !ok)) {
+		log_msg("  HMI video displayable %d already registered (rc=%d, result=%d)",
+		        kDvdCid, rc, ok);
+		return 0;
+	}
+	log_msg("  FAIL register HMI video displayable %d: rc=%d (%s), result=%d",
+	        kDvdCid, rc, std::strerror(rc), ok);
+	return rc ? rc : -1;
+}
+
+void release_hmi_displayable()
+{
+	if (!hmi_cid_owned)
+		return;
+	if (!lm_is_open && lm_open() != 0) {
+		hmi_cid_owned = false;
+		return;
+	}
+	log_msg("  unregister HMI video displayable %d: rc=%d",
+	        kDvdCid, lm_unregister_displayable(kDvdCid));
+	hmi_cid_owned = false;
+	lm_close();
+	lm_is_open = false;
+}
+
 int set_capture(bool on, Mode mode)
 {
 	if (camera::active()) {
@@ -210,6 +257,9 @@ int set_capture(bool on, Mode mode)
 		return 0;
 	}
 	if (on) {
+		ensure_hmi_displayable();
+		// MMI3GApplication forces VP1 to BOB on DVD context switch; always re-apply mode.
+		mode_now = Mode::Keep;
 		int rc_mode = mode != Mode::Keep ? set_mode(mode) : 0;
 		int rc = capture(true);
 		return rc ? rc : rc_mode;

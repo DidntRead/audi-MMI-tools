@@ -95,6 +95,7 @@ unsigned last_bump_ms = 0;
 
 std::atomic<bool> is_active{false}, screen_free{false}, quit{false}, want_idr{false};
 std::atomic<bool> hmi_visible{false}, hmi_capture_on{false};
+std::atomic<unsigned> hmi_shown_seq{0};
 std::atomic<bool> patched{false};
 std::atomic<unsigned> rect_idx{0};
 std::thread thread;
@@ -445,6 +446,12 @@ void log_window(HwStream &h, Window &w)
 
 void run()
 {
+	// Register DVD video displayable (cid 25) upfront in HMI mode so
+	// LayermanagerV2 can attach it as soon as AndroidAutoScreen switches to
+	// CONTEXT_DVD_VIDEO_ONLY / CONTEXT_HMI_DVD_VIDEO.
+	if (opt.hmi_owned)
+		vout::ensure_hmi_displayable();
+
 	// The unit set for 800 before any phone comes: the phone's first IDR
 	// follows its codec config at once, and the next one only ~a minute
 	// later, so there is no time for the switch video then.
@@ -463,7 +470,7 @@ void run()
 	is_active = false;
 
 	Window w;
-	unsigned play_seen = 0, last_hold = 0, restarts = 0;
+	unsigned play_seen = 0, last_hold = 0, restarts = 0, shown_seq_seen = 0;
 	bool size_in_done = false, playing_logged = false, vcap_active = false;
 	u32 resyncs_seen = 0;
 	unsigned rect_set = ~0u;
@@ -620,10 +627,12 @@ void run()
 		}
 		if (opt.hmi_owned) {
 			bool want_vcap = video_ready && hmi_visible.load() && !camera::active() && !cam_up;
-			if (want_vcap && !vcap_active) {
+			unsigned cur_shown_seq = hmi_shown_seq.load();
+			if (want_vcap && (!vcap_active || cur_shown_seq != shown_seq_seen)) {
 				vout::set_capture(true, vout::Mode::Weave);
 				vcap_active = true;
 				hmi_capture_on = true;
+				shown_seq_seen = cur_shown_seq;
 				if (patched && opt.size_in && size_in_done)
 					nat.resume_size_in();
 				rect_set = ~0u;
@@ -671,6 +680,8 @@ void run()
 	}
 	end_video("the app is stopping");
 	patch_off();
+	if (opt.hmi_owned)
+		vout::release_hmi_displayable();
 }
 
 std::vector<u8> nal_of(const u8 *p, usize n, u8 type)
@@ -888,6 +899,8 @@ void screen_released(bool released)
 void set_visible(bool visible)
 {
 	bool prev = hmi_visible.exchange(visible);
+	if (visible)
+		hmi_shown_seq.fetch_add(1);
 	if (prev != visible)
 		log_msg("video: HMI visibility -> %s", visible ? "shown" : "hidden");
 }
