@@ -365,6 +365,15 @@ public:
 	{
 		ctrl_srv.push_media_meta(mm);
 	}
+	bool video_focus_req(u32 mode, u32 reason) override
+	{
+		if (mode == 2 && ctrl_srv.has_client()) {
+			log_msg("ctrl: phone requested native video focus (reason %u) -> HIDE", (unsigned)reason);
+			ctrl_srv.send_line("HIDE");
+			return true;
+		}
+		return false;
+	}
 	void post_input(const InputEv &ev)
 	{
 		{

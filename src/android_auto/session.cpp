@@ -788,12 +788,15 @@ void Session::on_media(u8 ch, u16 id, const u8 *p, usize n)
 			w.u(2, (u64)media_session_[ch]);
 		send_msg(ch, aap::kEncrypted, kMicResponse, w.buf);
 		return;
-	case kVideoFocusRequest:
+	case kVideoFocusRequest: {
 		pb::get_u(p, n, 2, v);
 		pb::get_u(p, n, 3, idx);
-		log_msg("aa: VIDEO_FOCUS_REQUEST mode %u reason %u -> projected", (unsigned)v, (unsigned)idx);
-		send_video_focus();
+		bool native = (v == 2) && host_.video_focus_req((u32)v, (u32)idx);
+		log_msg("aa: VIDEO_FOCUS_REQUEST mode %u reason %u -> %s", (unsigned)v, (unsigned)idx,
+		        native ? "native" : "projected");
+		send_video_focus(native ? 2 : 1, false);
 		return;
+	}
 	}
 	log_unknown(ch, id, n);
 }

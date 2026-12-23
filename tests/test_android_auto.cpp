@@ -235,6 +235,17 @@ public:
 	aa::MediaStatus last_media_status;
 	aa::MediaMeta last_media_meta;
 	int media_status_count = 0, media_meta_count = 0;
+	bool allow_native_focus = false;
+	u32 last_vf_mode = 0, last_vf_reason = 0;
+	int vf_req_count = 0;
+
+	bool video_focus_req(u32 mode, u32 reason) override
+	{
+		vf_req_count++;
+		last_vf_mode = mode;
+		last_vf_reason = reason;
+		return allow_native_focus;
+	}
 
 	// --pb: protobuf-encoded phone messages in, the HU's messages out
 	std::string pbdir;
@@ -1073,6 +1084,30 @@ void test_v16_features(const std::string &crt, const std::string &key)
 	CHECK_EQ(phone.last_media_meta.duration_s, 210);
 	CHECK_STR(phone.last_media_meta.song.c_str(), "Track");
 	CHECK_STR(phone.last_media_meta.artist.c_str(), "Band");
+
+	// VIDEO_FOCUS_REQUEST mode=2 (VIDEO_FOCUS_NATIVE, reason=2 LAUNCH_NATIVE):
+	// stays projected unless host grants native focus (e.g. HMI client wired).
+	pb::Writer open_v, setup_v, vf_nat;
+	open_v.si(1, -1).i(2, aa::kChVideo);
+	setup_v.u(1, 3);
+	vf_nat.u(2, 2).u(3, 2);
+	phone.msg(aa::kChVideo, aap::kEncrypted | aap::kControl, 0x0007, open_v.buf);
+	phone.msg(aa::kChVideo, aap::kEncrypted, 0x8000, setup_v.buf);
+	phone.flush();
+	phone.focus_modes.clear();
+	phone.allow_native_focus = false;
+	phone.msg(aa::kChVideo, aap::kEncrypted, 0x8007, vf_nat.buf);
+	phone.flush();
+	CHECK_EQ(phone.vf_req_count, 1);
+	CHECK_EQ(phone.last_vf_mode, 2u);
+	CHECK_EQ(phone.last_vf_reason, 2u);
+	CHECK(phone.focus_modes == std::vector<int>({10}));
+	phone.allow_native_focus = true;
+	phone.msg(aa::kChVideo, aap::kEncrypted, 0x8007, vf_nat.buf);
+	phone.flush();
+	CHECK_EQ(phone.vf_req_count, 2);
+	CHECK(phone.focus_modes == std::vector<int>({10, 20}));
+	CHECK(!phone.focus);
 }
 
 void test_bad_cert()

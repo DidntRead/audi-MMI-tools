@@ -178,6 +178,9 @@ public:
 	virtual void media_meta(const MediaMeta &) {}
 	// Phone's audio focus request (control msg 18).
 	virtual void audio_focus_req(u32 /*type*/) {}
+	// Phone's video focus request (video ch msg 0x8007). Return true to grant
+	// VIDEO_FOCUS_NATIVE (mode 2) and switch back to the car's native UI.
+	virtual bool video_focus_req(u32 /*mode*/, u32 /*reason*/) { return false; }
 	// Milliseconds, monotonic (pings, handshake time).
 	virtual unsigned now_ms() = 0;
 };
