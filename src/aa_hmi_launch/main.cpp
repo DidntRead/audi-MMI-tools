@@ -21,6 +21,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+extern "C" {
+#include "lmgr.h"
+}
+
 extern char **environ;
 
 namespace {
@@ -40,7 +44,12 @@ constexpr const char *kTimeLoggerLine = "$TIMELOGGER \"Before J9 start\"";
 constexpr const char *kJ9Cmd = "j9 $VMOPTIONS";
 constexpr const char *kTmpJ9Cmd = "/tmp/j9 $VMOPTIONS";
 constexpr const char *kIfsJ9Dir = "/mnt/ifs-root/j9/bin";
+constexpr const char *kDsiDbgPath = "/dev/dsi/dbg";
 constexpr i32 kStockJ9Prio = 9;
+constexpr i32 kDsiCloseTimeoutMs = 5000;
+constexpr i32 kDsiPollStepMs = 50;
+constexpr i32 kHmiMainCid = 16; // IDisplayManager.displayableMapping[0]
+constexpr i32 kHmiRseCid = 36;  // IDisplayManager.displayableMapping[15]
 
 struct J9File {
 	const char *name;
@@ -352,6 +361,63 @@ bool build_lsd_script(const char *out_path, bool use_aa_jar, bool write_pid)
 	return true;
 }
 
+bool dsi_dbg_has_zero_open(const std::string &text)
+{
+	usize pos = 0;
+	while ((pos = text.find("open=0", pos)) != std::string::npos) {
+		bool before_ok = (pos == 0 || text[pos - 1] == '\n' || text[pos - 1] == '\r');
+		usize end = pos + 6;
+		bool after_ok = (end == text.size() || text[end] == ',' ||
+		                 text[end] == '\n' || text[end] == '\r' || text[end] == ' ');
+		if (before_ok && after_ok)
+			return true;
+		pos = end;
+	}
+	return false;
+}
+
+// Poll /dev/dsi/dbg until CDSIMsgChannelThread has finished tearing down the
+// previous j9's open fds (open=0) and reset its message queue, avoiding EBUSY
+// on /dev/dsi/data under load. Falls back to a 1s sleep if /dev/dsi/dbg is absent.
+void wait_dsi_channel_closed()
+{
+	std::string text;
+	if (!read_all(kDsiDbgPath, text)) {
+		usleep(1000 * 1000);
+		return;
+	}
+	for (i32 elapsed = 0; elapsed <= kDsiCloseTimeoutMs; elapsed += kDsiPollStepMs) {
+		if (dsi_dbg_has_zero_open(text)) {
+			std::printf("aa_hmi: %s open=0 after %d ms\n", kDsiDbgPath, elapsed);
+			return;
+		}
+		if (elapsed >= kDsiCloseTimeoutMs)
+			break;
+		usleep((useconds_t)(kDsiPollStepMs * 1000));
+		if (!read_all(kDsiDbgPath, text))
+			return;
+	}
+	std::fprintf(stderr, "WARN: %s did not reach open=0 within %d ms\n", kDsiDbgPath, kDsiCloseTimeoutMs);
+}
+
+// layermanagerV2 does not install an io_funcs.close_ocb handler, so displayables
+// registered by a killed j9 remain registered forever and cause the restarted
+// j9's libhybrid.so to fail with "Window surface creation failed".
+void unregister_hmi_displayables()
+{
+	int rc = lm_open();
+	if (rc != 0) {
+		std::fprintf(stderr, "WARN: lm_open failed: %s (%d)\n", std::strerror(rc), rc);
+		return;
+	}
+	int rc_main = lm_unregister_displayable(kHmiMainCid);
+	std::printf("aa_hmi: layermanager unregister cid=%d (rc=%d)\n", kHmiMainCid, rc_main);
+	int rc_rse = lm_unregister_displayable(kHmiRseCid);
+	if (rc_rse == 0)
+		std::printf("aa_hmi: layermanager unregister cid=%d (rc=0)\n", kHmiRseCid);
+	lm_close();
+}
+
 bool check_j9_alive(i32 &out_pid)
 {
 	out_pid = -1;
@@ -422,7 +488,8 @@ i32 main(i32 argc, char *argv[])
 	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, kTmpJar);
 	std::fflush(stdout);
 	run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true, false, nullptr);
-	usleep(1000 * 1000);
+	wait_dsi_channel_closed();
+	unregister_hmi_displayables();
 
 	if (chdir("/lsd") != 0)
 		std::fprintf(stderr, "WARN: chdir /lsd: %s\n", std::strerror(errno));
@@ -436,6 +503,8 @@ i32 main(i32 argc, char *argv[])
 		std::fprintf(stderr, "FAIL: /tmp/j9 did not start cleanly (rc=%d, pid=%d)\n", rc, j9_pid);
 		dump_file_to_stderr(kTmpLsdLog);
 		std::fprintf(stderr, "aa_hmi: attempting fallback restart of stock HMI via /tmp/j9...\n");
+		wait_dsi_channel_closed();
+		unregister_hmi_displayables();
 		if (build_lsd_script(kTmpLsdFallback, false, true)) {
 			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env);
 			usleep(1500 * 1000);
