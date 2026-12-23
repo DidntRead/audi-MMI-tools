@@ -636,7 +636,9 @@ void run()
 			}
 		}
 		unsigned want_rect = rect_idx.load() % v800::kRects;
-		if (h->playing() && patched && !cam_up && (!opt.hmi_owned || vcap_active) && want_rect != rect_set) {
+		if (h->playing() && video_ready &&
+		    (h->player().has_time() || (play_seen != 0 && log_ms() - play_seen >= kStartMs)) &&
+		    patched && !cam_up && (!opt.hmi_owned || vcap_active) && want_rect != rect_set) {
 			rect_set = want_rect;
 			nat.set_rect(&h->player(), (v800::Rect)want_rect);
 			set_status(std::string("800 native, rect ") + v800::rect_name((v800::Rect)want_rect));
