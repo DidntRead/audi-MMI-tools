@@ -481,9 +481,70 @@ public final class AndroidAutoLink {
         }
     }
 
+    /** KBD_FCC_SET: the MENU hardkey on MMI 3G+ (KEY_EXCHANGE unset). */
+    private static final int KEY_MENU = 8;
+    private static final int KEY_PTT = 18;
+
+    /**
+     * Starts the long-press timer for a held key. When it fires before the
+     * release, the stock press is dispatched (falls through to the native HMI).
+     */
+    private static void startHold(final KeyEvent ev, final KeyEventDistributor dist) {
+        final int code = ev.getKeyCode();
+        final int gen;
+        synchronized (HOLD_LOCK) {
+            heldKey = code;
+            holdFired = false;
+            gen = ++holdGen;
+        }
+        try {
+            Thread timer = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        Thread.sleep(LONG_PRESS_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    boolean fire;
+                    synchronized (HOLD_LOCK) {
+                        fire = (heldKey == code && holdGen == gen && !holdFired);
+                        if (fire) {
+                            holdFired = true;
+                        }
+                    }
+                    if (fire) {
+                        log("long press " + code + " -> native HMI");
+                        invokeLaterSafe(new Runnable() {
+                            public void run() {
+                                try {
+                                    dist.dispatchRawKeyPressed(ev);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                    }
+                }
+            }, "AAKeyHold");
+            timer.setDaemon(true);
+            timer.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void removePopins() {
+        try {
+            Framework.getHMIService().removeAllPopins(0);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * Key interception called from KeyEventDistributor.keyPressed.
      * Returns true when Android Auto consumes the event.
+     *
+     * On the AA screen every key goes to Android Auto, except a long MENU
+     * press (LONG_PRESS_MS), which opens the native HMI's menu. Outside it,
+     * short NAV / MEDIA enter AA and short PTT starts the assistant.
      */
     public static boolean handleKeyPressed(final KeyEvent ev, final KeyEventDistributor dist) {
         try {
@@ -491,56 +552,25 @@ public final class AndroidAutoLink {
                 return false;
             }
             int code = ev.getKeyCode();
-            // Short PTT (18) triggers Google Assistant; long PTT (23) falls through to stock SDS
-            if (code == 18) {
-                sendKeyPress(18);
-                sendKeyRelease(18);
+            // Short PTT (18) triggers Google Assistant on press
+            if (code == KEY_PTT) {
+                sendKeyPress(KEY_PTT);
+                sendKeyRelease(KEY_PTT);
                 return true;
             }
-            // NAV (5) and MEDIA (2): short press enters/focuses AA, 800 ms long press falls through to stock
-            if (code == 5 || code == 2) {
-                final int gen;
-                synchronized (HOLD_LOCK) {
-                    heldKey = code;
-                    holdFired = false;
-                    gen = ++holdGen;
+            if (isInScreen()) {
+                // MENU: short press goes to AA on release, long press to the native menu
+                if (code == KEY_MENU) {
+                    startHold(ev, dist);
+                    return true;
                 }
-                try {
-                    Thread timer = new Thread(new Runnable() {
-                        public void run() {
-                            try {
-                                Thread.sleep(LONG_PRESS_MS);
-                            } catch (InterruptedException e) {
-                                return;
-                            }
-                            boolean fire;
-                            synchronized (HOLD_LOCK) {
-                                fire = (heldKey == ev.getKeyCode() && holdGen == gen && !holdFired);
-                                if (fire) {
-                                    holdFired = true;
-                                }
-                            }
-                            if (fire) {
-                                invokeLaterSafe(new Runnable() {
-                                    public void run() {
-                                        try {
-                                            dist.dispatchRawKeyPressed(ev);
-                                        } catch (Throwable ignored) {
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                    }, "AAKeyHold");
-                    timer.setDaemon(true);
-                    timer.start();
-                } catch (Throwable ignored) {
-                }
-                return true;
-            }
-            // PREV (13) / NEXT (14): only while inside the AA screen
-            if (isInScreen() && (code == 13 || code == 14)) {
+                removePopins();
                 sendKeyPress(code);
+                return true;
+            }
+            // NAV (5) and MEDIA (2): short press enters AA, long press falls through to stock
+            if (code == 5 || code == 2) {
+                startHold(ev, dist);
                 return true;
             }
         } catch (Throwable t) {
@@ -568,16 +598,14 @@ public final class AndroidAutoLink {
             }
             if (wasHeld) {
                 if (!alreadyFired && isSessionUp()) {
-                    if (!isInScreen()) {
+                    if (!isInScreen() && code != KEY_MENU) {
                         synchronized (LOCK) {
                             activeHardkey = code;
                         }
-                        try {
-                            Framework.getHMIService().removeAllPopins(0);
-                        } catch (Throwable ignored) {
-                        }
+                        removePopins();
                         postSMEvent(EV_SHOW);
                     } else {
+                        removePopins();
                         sendKeyPress(code);
                         sendKeyRelease(code);
                     }
@@ -589,10 +617,10 @@ public final class AndroidAutoLink {
             if (!isSessionUp()) {
                 return false;
             }
-            if (code == 18) {
+            if (code == KEY_PTT) {
                 return true;
             }
-            if (isInScreen() && (code == 13 || code == 14)) {
+            if (isInScreen()) {
                 sendKeyRelease(code);
                 return true;
             }

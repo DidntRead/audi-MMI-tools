@@ -188,6 +188,7 @@ KeyMap::KeyMap()
 	keys[2] = aa::kKeyMedia;
 	keys[4] = aa::kKeyTel;
 	keys[5] = aa::kKeyNav;
+	keys[8] = aa::kKeyHome;     // MENU (short press; long press stays in the HMI)
 	keys[9] = aa::kKeyHome;
 	keys[11] = aa::kKeyMic;
 	keys[13] = aa::kKeyPrev;

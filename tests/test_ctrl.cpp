@@ -68,6 +68,7 @@ void test_keymap_and_format()
 	CHECK_EQ(km.lookup(2), aa::kKeyMedia);
 	CHECK_EQ(km.lookup(4), aa::kKeyTel);
 	CHECK_EQ(km.lookup(5), aa::kKeyNav);
+	CHECK_EQ(km.lookup(8), aa::kKeyHome);
 	CHECK_EQ(km.lookup(9), aa::kKeyHome);
 	CHECK_EQ(km.lookup(13), aa::kKeyPrev);
 	CHECK_EQ(km.lookup(14), aa::kKeyNext);
