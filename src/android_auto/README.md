@@ -151,8 +151,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `EV_MENU` (1093), which `AndroidAutoSystemSMM` sends to the AA screen.
   Without a session that screen shows "Connect a phone by USB to start"
   (BACK leaves); a phone that connects meanwhile replaces the text with its
-  video. `FwHMI.getText` shows text 7126 ("Audi connect" [inferred]: the
-  tile's tooltip) as "Android Auto". The tile's icon is unchanged.
+  video. The screen's conditions grey the tile out while Audi connect is
+  unavailable [confirmed: the tile showed greyed out]; the patch swaps the
+  tile in those condition lists for a proxy that passes visibility through
+  and keeps it enabled. The wizard reads tile labels from
+  `AbstractScreenFactory.getText`, so an overlay of that class (and
+  `FwHMI.getText`) shows the system module's text 7126 ("Audi connect"
+  [inferred]: the tile's label) as "Android Auto". The tile's icon is
+  unchanged: its PNGs (`images/HMISystemD4/9088..9090.png`) are on the
+  unit's `/lsd`, not in the firmware tree here.
   Built, not yet confirmed on the car.
 - **Controls (when an AA session is up):**
   - Outside the AA screen every key is handled by the stock HMI.
