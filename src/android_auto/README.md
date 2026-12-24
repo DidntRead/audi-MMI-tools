@@ -181,8 +181,9 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   never saw it: the HMI stayed on the AA screen with the phone's video
   stopped and every key still going to AA, which looked like a freeze
   [confirmed: android_auto logged the HIDE, aa-hmi.log never did, its reader
-  thread logged the later EOF]. Fixed (`HIDE\n`), not yet confirmed on the
-  car. A SIGQUIT to this j9 (`sd/run.sh` on a card reinsert after aa_hmi)
+  thread logged the later EOF]. With `HIDE\n` the phone's exit returns to
+  the native screen, and the tile opens AA again [confirmed: aa-hmi.log
+  `HIDE (inScreen=true)`, `inScreen=false`, re-entry, twice]. A SIGQUIT to this j9 (`sd/run.sh` on a card reinsert after aa_hmi)
   wrote no javacore to `/tmp` or `/lsd`.
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
@@ -199,7 +200,9 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   [inferred]: the tile's label) as "Android Auto". The tile's icon is
   unchanged: its PNGs (`images/HMISystemD4/9088..9090.png`) are on the
   unit's `/lsd`, not in the firmware tree here.
-  Built, not yet confirmed on the car.
+  The tile is enabled and opens AA [confirmed: aa-hmi.log `main menu: 2
+  Audi connect tile(s)`, then `inScreen=true` from the tile]. The label and
+  the no-session placeholder are not yet confirmed on the car.
 - **Controls (when an AA session is up):**
   - Outside the AA screen every key is handled by the stock HMI.
   - On the AA screen every hardkey goes to Android Auto: press and release
@@ -211,7 +214,8 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     fires event 107, and state 214 takes 107 to the Main Menu (state 175)]:
     a short press sends AA `HOME` on release, a press held 800 ms opens the
     native MMI menu. Keycode 8 (`KBD_FCC_SET`, `SM_EVENT_SETUP` 111) is the
-    older SETUP key, handled the same. The other keys on the AA screen log as
+    older SETUP key, handled the same. Short and long MENU work [confirmed].
+    The other keys on the AA screen log as
     17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/12 soft
     keys [confirmed: `key N` lines, one press each]; the overlay logs each
     key pressed there.
