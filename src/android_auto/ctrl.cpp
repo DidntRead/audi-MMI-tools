@@ -198,7 +198,7 @@ KeyMap::KeyMap()
 	keys[17] = aa::kKeyEnter;
 	keys[18] = aa::kKeyMic;
 	keys[21] = aa::kKeyMic;
-	keys[59] = aa::kKeyHome;    // MENU (short press; long press stays in the HMI)
+	keys[34] = aa::kKeyHome;    // MENU (short press; long press stays in the HMI)
 }
 
 u32 KeyMap::joy_key(i32 dir) const

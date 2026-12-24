@@ -206,14 +206,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     are forwarded as they happen, and any popin is closed. Short
     steering-wheel `PTT` triggers Google Assistant (`kKeyMic`). Keys with no
     AA keycode in `ctrl::KeyMap` (e.g. `CAR`, long `PTT`) are swallowed.
-  - The one exception is `MENU`, HMI keycode 59 [inferred: stock
-    `ApplicationManagerGUI` binds 59 to button 16, which fires `HK_MENU`
-    1215, and state 214 takes 1215 to the Main Menu (state 175)]: a short
-    press sends AA `HOME` on release, a press held 800 ms opens the native
-    MMI menu. Keycode 8 (`KBD_FCC_SET`, `SM_EVENT_SETUP` 111) is the older
-    SETUP key, handled the same; taking 8 for MENU left the real key
-    forwarded with no AA keycode, so it did nothing [confirmed]. The overlay
-    logs each key pressed on the AA screen (`key N` in `aa-hmi.log`).
+  - The one exception is `MENU`, HMI keycode 34 [confirmed: `key 34` in
+    `aa-hmi.log`; stock `ApplicationManagerGUI` binds 34 to button 14, which
+    fires event 107, and state 214 takes 107 to the Main Menu (state 175)]:
+    a short press sends AA `HOME` on release, a press held 800 ms opens the
+    native MMI menu. Keycode 8 (`KBD_FCC_SET`, `SM_EVENT_SETUP` 111) is the
+    older SETUP key, handled the same. The other keys on the AA screen log as
+    17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/12 soft
+    keys [confirmed: `key N` lines, one press each]; the overlay logs each
+    key pressed there.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
     volume knob's turn stays with the MMI.
   - Android Auto's own exit ("Return to Audi", `VIDEO_FOCUS_NATIVE`) sends

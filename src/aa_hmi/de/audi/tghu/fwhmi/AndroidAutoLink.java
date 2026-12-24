@@ -515,11 +515,12 @@ public final class AndroidAutoLink {
     }
 
     /**
-     * MENU: HMI keycode 59 (ApplicationManagerGUI binds it to button 16, which
-     * fires HK_MENU 1215 -> the Main Menu). 8 is the older SETUP key
-     * (KBD_FCC_SET, SM_EVENT_SETUP 111); handled the same in case a panel has it.
+     * MENU: HMI keycode 34 (logged on the car; ApplicationManagerGUI binds it
+     * to button 14, which fires event 107 -> state 214 -> the Main Menu).
+     * 8 is the older SETUP key (KBD_FCC_SET, SM_EVENT_SETUP 111); handled the
+     * same in case a panel has it.
      */
-    private static final int KEY_MENU = 59;
+    private static final int KEY_MENU = 34;
     private static final int KEY_SETUP = 8;
     private static final int KEY_PTT = 18;
 
