@@ -129,9 +129,9 @@ build contexts so the firmware tree is never sent to Docker:
   unit's own tools (`efs-system` binaries inflated with
   `tools/qnx_inflator.c`; `tools/f3swalk.py` extracts whole efs images).
 
-The Makefile expects to sit two levels below the toolkit root (`REPO :=
-../..`), because `make sd` uses the toolkit's `builder/encoder.py` and
-`core/` (autorun launcher).
+`make sd` needs nothing else from the toolkit: the autorun launcher
+(`sd/copie_scr_plain.sh`) and its encoder (`tools/copie_scr.py`) are in
+this repo.
 
 | Target | Does |
 |---|---|
@@ -240,9 +240,14 @@ planning. A FAIL on the car is then the car, not the code.
 
 ## 5. Running on the car
 
-**Autorun chain** (from the toolkit): `proc_scriptlauncher` finds
-`copie_scr.sh` on the card (XOR-encoded by `builder/encoder.py`) → it runs
-`core/copie_scr_plain.sh` → `cd $SDPATH; exec ksh ./run.sh $SDPATH`.
+**Autorun chain**: `proc_scriptlauncher` finds `/copie_scr.sh` on an
+inserted card, XORs each byte with the low byte of a 32-bit keystream
+(seed `0x1be3ac`, first value dropped), writes `/HBpersistence/copie_scr.sh`
+and runs it as `ksh <decoded> <card mount path>` [inferred: decompiled
+`proc_scriptlauncher`; `tools/copie_scr.py` reproduces a third-party card's
+working `copie_scr.sh` byte for byte]. `make sd` encodes
+`sd/copie_scr_plain.sh` with `tools/copie_scr.py`; it runs `mount -u`
+(card read-write), then `cd $SDPATH; exec ksh ./run.sh $SDPATH`.
 
 **`sd/run.sh`** (ksh) copies `bin/*` (the runner and the unit tools the
 apps use) to `/tmp/mmi_apps/` and starts the runner from there (FAT32 has

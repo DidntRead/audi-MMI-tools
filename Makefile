@@ -16,7 +16,6 @@
 #   make aa-host         desk test: this PC is the Android Auto head unit
 #   make shell           shell in the SDK container
 
-REPO  := $(abspath $(CURDIR)/../..)
 OQ    := $(CURDIR)/third_party/openqnx/trunk
 FW    := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/ifs-root/51
 FWEFS := $(CURDIR)/third_party/HN+R_EU_AU_P1001/extracted/MU9411/efs-system/51
@@ -29,7 +28,7 @@ FWLIBS := $(FW)/proc/boot/libc.so.2 \
           $(FWEFS)/lib/libusbdi.so.2
 
 DOCKER    = docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src
-RUN      := $(DOCKER) -v $(REPO)/builder:/toolkit-builder:ro -v $(REPO)/core:/toolkit-core:ro $(IMAGE)
+RUN      := $(DOCKER) $(IMAGE)
 MEDIA_RUN = $(DOCKER) mmi-media
 
 # fetch,<url>,<sha256>,<dir>,<tar flag>: a pinned tarball unpacked into third_party/
@@ -93,7 +92,7 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	$(if $(SD_CLIPS),mkdir -p build/sd/clips && cp -p $(addprefix build/clips/,$(SD_CLIPS)) build/sd/clips/)
 	mkdir -p build/sd/aa && cp -p $(AA_CERT)/headunit.crt $(AA_CERT)/headunit.key build/sd/aa/
 	$(if $(wildcard build/aa_hmi.jar),cp -p build/aa_hmi.jar sd/aa_hmi_test.sh build/sd/aa/)
-	$(RUN) python3 -I /toolkit-builder/encoder.py encode /toolkit-core/copie_scr_plain.sh build/sd/copie_scr.sh
+	$(RUN) python3 -I tools/copie_scr.py sd/copie_scr_plain.sh build/sd/copie_scr.sh
 	@echo "SD card layout ready in build/sd/: tools/sync_sd.sh <card mount point>"
 	@echo "  apps: $(SD_MENU)"
 	@echo "  clips: $(or $(SD_CLIPS),none)"

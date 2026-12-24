@@ -1,5 +1,5 @@
 #!/bin/ksh
-# run.sh - executed by copie_scr.sh (core/copie_scr_plain.sh) on SD insert:
+# run.sh - executed by copie_scr.sh (sd/copie_scr_plain.sh) on SD insert:
 #     cd $SDPATH; exec ksh ./run.sh $SDPATH
 #
 # Copies bin/ (the runner and the unit tools the apps use) to /tmp/mmi_apps
