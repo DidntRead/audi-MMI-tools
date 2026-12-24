@@ -751,7 +751,16 @@ i32 main(i32 argc, char *argv[])
 	// 9 so the runner stopping android_auto leaves j9 alone.
 	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kJ9Prio, jar_src.c_str());
 	std::fflush(stdout);
-	i32 slay_rc = run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true,
+	// The stock HMI's sockets and open files, before the restart: after it
+	// the unit stays at 100 % CPU (io-pkt-v4-hc, EncodeStream); sd/run.sh
+	// saves the same as aa_state_net.txt on the next card insert
+	std::string net_cmd = "{ echo '--- netstat -an'; netstat -an; "
+	                      "echo '--- pidin -p EncodeStream fds'; pidin -p EncodeStream fds; "
+	                      "echo '--- pidin -p io-pkt-v4-hc fds'; pidin -p io-pkt-v4-hc fds; } > '" +
+	                      sd + "/var/net_stock.txt' 2>&1";
+	i32 net_rc = run_detached_cmd({"/bin/ksh", "-c", net_cmd}, kTmpLsdLog, true, nullptr, kLsdScriptTimeoutMs);
+	std::printf("aa_hmi: stock network state -> var/net_stock.txt (rc=%d)\n", net_rc);
+	i32 slay_rc = run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, false,
 	                               nullptr, kLsdScriptTimeoutMs);
 	std::printf("aa_hmi: slay j9 done (rc=%d)\n", slay_rc);
 	mirror_lsd_log_to_sd(sd);

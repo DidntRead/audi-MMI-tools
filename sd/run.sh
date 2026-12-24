@@ -27,6 +27,13 @@ cd "${VAR}" || exit 1
         echo "aa_hmi left /tmp/lsd_aa.sh: saving the HMI state to aa_state_*"
         pidin > "${VAR}/aa_state_pidin.txt" 2>&1
         sloginfo > "${VAR}/aa_state_slog.txt" 2>&1
+        # the 100 % CPU after the restart (io-pkt-v4-hc, EncodeStream):
+        # sockets and open files, to compare with aa_hmi's net_stock.txt
+        {
+            echo "--- netstat -an"; netstat -an
+            echo "--- pidin -p EncodeStream fds"; pidin -p EncodeStream fds
+            echo "--- pidin -p io-pkt-v4-hc fds"; pidin -p io-pkt-v4-hc fds
+        } > "${VAR}/aa_state_net.txt" 2>&1
         # a frozen HMI: SIGQUIT makes J9 write a javacore (every Java
         # thread's stack) to IBM_JAVACOREDIR=/tmp; the unit is rebooted after
         # such a run anyway
