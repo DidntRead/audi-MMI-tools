@@ -145,17 +145,23 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `-Xbootclasspath`. During testing, `sd/aa_hmi_test.sh <sd>` launches `j9`
   with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
   rebooting restores stock HMI.
-- **Restarting j9 at priority 9:** a process spawned at RR 9 also loads at
-  RR 9, and `spawn()` returns only after the load. With NavCore busy (threads
-  at 10r–12r READY) the load never runs on the single core: the launcher sat
-  REPLY-blocked on procnto next to `(Loading) 9r READY`, and the HMI stayed
-  dead [confirmed: pidin of a card reinsert after such a run]. It worked
-  whenever the unit was idle. So the launcher runs the generated lsd script
-  at its own priority, the script only records j9's argv and environment
-  (`/tmp/j9_aa.args`, `/tmp/j9_aa.env`), and the launcher spawns `/tmp/j9`
-  with `SPAWN_HOLD` (stopped before its first instruction), moves its only
-  thread to RR 9 with `SchedSet` and sends `SIGCONT`. Built, not yet
-  confirmed on the car.
+- **Restarting j9:** srv-starter starts `/lsd/lsd.sh` at `<Prio>9</Prio>`
+  [confirmed: `etc/mmi3g-srv-starter.cfg` of K0942; all 100 entries are in
+  partition `System`]. A process spawned at RR 9 also loads at RR 9, and
+  `spawn()` returns only after the load. Once the stock HMI is killed,
+  NavCore, ndr and MMI3GNavigation (stock prio 10) stay READY and the unit
+  sits at 100 % CPU (5–8 % before) [confirmed: slog `CPU:` lines, pidin].
+  Nothing at 9 runs then: the lsd script hung in `(Loading) 9r READY`, and a
+  j9 spawned held and moved to 9 stayed one thread at `9r READY` with no
+  cid 16 after 45 s [confirmed: pidin of card reinserts after both runs].
+  At boot the same script finishes in ~2 s at 9.
+  So the launcher runs the generated lsd script at its own priority; the
+  script only records j9's argv and its exported variables
+  (`/tmp/j9_aa.args`, `/tmp/j9_aa.env`; the unit has no `env`). The
+  launcher spawns `/tmp/j9` with `SPAWN_HOLD` (stopped before its first
+  instruction), sets its thread to RR 11 (above the prio-10 processes),
+  continues it, and once cid 16 is registered moves every j9 thread still
+  at 11 to the stock 9. Built, not yet confirmed on the car.
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to

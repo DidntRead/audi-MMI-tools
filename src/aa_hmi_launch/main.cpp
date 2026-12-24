@@ -9,6 +9,7 @@
 // alive, then execv()s /tmp/android_auto <sd> hmi=1.
 #include "types.h"
 
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -54,7 +55,12 @@ constexpr const char *kJ9Cmd = "j9 $VMOPTIONS";
 constexpr const char *kTmpJ9Cmd = "/tmp/j9 $VMOPTIONS";
 constexpr const char *kIfsJ9Dir = "/mnt/ifs-root/j9/bin";
 constexpr const char *kDsiDbgPath = "/dev/dsi/dbg";
-constexpr i32 kStockJ9Prio = 9;
+constexpr i32 kStockJ9Prio = 9;  // srv-starter's <Prio> for /lsd/lsd.sh
+// j9's priority until the HMI is up: with the stock HMI gone, NavCore, ndr and
+// MMI3GNavigation (stock prio 10) stay READY and take the whole CPU, so a j9
+// at 9 never runs. Above them until cid 16 registers, then back to 9.
+constexpr i32 kJ9BootPrio = 11;
+constexpr i32 kMaxJ9Tid = 512;
 constexpr i32 kDsiCloseTimeoutMs = 5000;
 constexpr i32 kDsiPollStepMs = 50;
 constexpr i32 kHmiShowTimeoutMs = 45000;
@@ -404,8 +410,28 @@ bool build_lsd_script(const char *out_path, const std::string *aa_jar_path)
 		script.replace(search, std::strlen(kTmpJ9), kJ9RecordFn);
 		search += std::strlen(kJ9RecordFn);
 	}
+	// The unit has no env(1): record the variables the script exports, by name
+	// (start_j9 lays them over build_lsd_env(), which the script started from)
+	std::string env_lines;
+	for (usize pos = 0; pos < script.size();) {
+		usize eol = script.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = script.size();
+		usize b = pos;
+		while (b < eol && (script[b] == ' ' || script[b] == '\t'))
+			b++;
+		if (script.compare(b, 7, "export ") == 0) {
+			usize n0 = b + 7, n1 = n0;
+			while (n1 < eol && (std::isalnum((unsigned char)script[n1]) || script[n1] == '_'))
+				n1++;
+			std::string name = script.substr(n0, n1 - n0);
+			if (!name.empty() && env_lines.find("\"" + name + "=") == std::string::npos)
+				env_lines += "  print -r -- \"" + name + "=$" + name + "\"\n";
+		}
+		pos = eol + 1;
+	}
 	std::string fn = std::string("\n") + kJ9RecordFn + "() {\n"
-	                 "  env > " + kTmpJ9Env + "\n"
+	                 "  {\n" + env_lines + "  } > " + kTmpJ9Env + "\n"
 	                 "  for a in \"$@\"; do print -r -- \"$a\"; done > " + kTmpJ9Args + "\n"
 	                 "}\n";
 	usize first_eol = script.find('\n');
@@ -486,12 +512,12 @@ void unregister_hmi_displayables()
 // DSIDisplayManagement.switchContext(0) becomes a no-op and cid=16 remains
 // "Not visible". Wait for restarted j9 to re-register cid=16, then re-attach
 // it to Display 0 Layer 0 unless something else (e.g. rear camera) already is.
-void wait_and_show_hmi_displayable(i32 j9_pid)
+bool wait_and_show_hmi_displayable(i32 j9_pid)
 {
 	int rc = lm_open();
 	if (rc != 0) {
 		std::fprintf(stderr, "WARN: lm_open failed before show: %s (%d)\n", std::strerror(rc), rc);
-		return;
+		return false;
 	}
 	bool registered = false;
 	i32 elapsed = 0;
@@ -500,7 +526,7 @@ void wait_and_show_hmi_displayable(i32 j9_pid)
 			std::fprintf(stderr, "WARN: /tmp/j9 (pid=%d) exited while waiting for cid=%d\n",
 			             j9_pid, kHmiMainCid);
 			lm_close();
-			return;
+			return false;
 		}
 		struct lm_vfb vfb;
 		if (lm_get_vfb(kHmiMainCid, &vfb) == 0) {
@@ -514,7 +540,7 @@ void wait_and_show_hmi_displayable(i32 j9_pid)
 	if (!registered) {
 		std::fprintf(stderr, "WARN: cid=%d not registered within %d ms\n", kHmiMainCid, kHmiShowTimeoutMs);
 		lm_close();
-		return;
+		return false;
 	}
 
 	// Give libhybrid / ShowFirstScreen a moment to finish its first swap.
@@ -536,6 +562,7 @@ void wait_and_show_hmi_displayable(i32 j9_pid)
 		            kHmiMainCid, elapsed, show_rc);
 	}
 	lm_close();
+	return true;
 }
 
 bool read_lines(const char *path, std::vector<std::string> &out)
@@ -557,20 +584,36 @@ bool read_lines(const char *path, std::vector<std::string> &out)
 	return true;
 }
 
-// Start /tmp/j9 with the argv / environment the lsd script recorded, at the
-// stock j9 priority (RR 9) without starving its load: spawn it held
+// Start /tmp/j9 with the argv the lsd script recorded and base_env plus the
+// variables it exported, without starving its load: spawn it held
 // (SPAWN_HOLD: stopped before its first instruction) at our own priority, so
-// the load runs at 64r, then move its only thread to RR 9 and continue it.
+// the load runs at 64r, then move its only thread to RR kJ9BootPrio and
+// continue it (lower_j9_to_stock_prio() drops it to 9 once the HMI is up).
 // Writes kTmpJ9Pid. Returns the pid, or -1.
-i32 start_j9_at_stock_prio()
+i32 start_j9(const std::vector<std::string> &base_env)
 {
-	std::vector<std::string> args, env;
+	std::vector<std::string> args, exported;
 	if (!read_lines(kTmpJ9Args, args) || args.empty()) {
 		std::fprintf(stderr, "FAIL: %s missing or empty (the lsd script did not reach j9)\n", kTmpJ9Args);
 		return -1;
 	}
-	if (!read_lines(kTmpJ9Env, env))
-		std::fprintf(stderr, "WARN: %s missing, j9 gets the launcher's environment\n", kTmpJ9Env);
+	if (!read_lines(kTmpJ9Env, exported))
+		std::fprintf(stderr, "WARN: %s missing, j9 gets the script's starting environment\n", kTmpJ9Env);
+	std::vector<std::string> env = base_env;
+	for (const std::string &e : exported) {
+		usize eq = e.find('=');
+		if (eq == std::string::npos || eq == 0)
+			continue;
+		bool replaced = false;
+		for (std::string &b : env)
+			if (b.compare(0, eq + 1, e, 0, eq + 1) == 0) {
+				b = e;
+				replaced = true;
+				break;
+			}
+		if (!replaced)
+			env.push_back(e);
+	}
 
 	i32 out = open(kTmpLsdLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
 	i32 in = open("/dev/null", O_RDONLY);
@@ -596,9 +639,10 @@ i32 start_j9_at_stock_prio()
 			envp.push_back(const_cast<char *>(e.c_str()));
 	envp.push_back(nullptr);
 
-	std::printf("aa_hmi: spawning %s held (%u args)\n", kTmpJ9, (unsigned)args.size());
+	std::printf("aa_hmi: spawning %s held (%u args, %u env, %u exported)\n", kTmpJ9,
+	            (unsigned)args.size(), (unsigned)env.size(), (unsigned)exported.size());
 	unsigned t0 = log_ms();
-	pid_t pid = spawn(kTmpJ9, 3, fd_map, &inh, argv.data(), env.empty() ? environ : envp.data());
+	pid_t pid = spawn(kTmpJ9, 3, fd_map, &inh, argv.data(), envp.data());
 	i32 err = errno;
 	if (out >= 0)
 		close(out);
@@ -610,18 +654,42 @@ i32 start_j9_at_stock_prio()
 	}
 	struct sched_param sp;
 	std::memset(&sp, 0, sizeof(sp));
-	sp.sched_priority = kStockJ9Prio;
+	sp.sched_priority = kJ9BootPrio;
 	i32 sched_rc = SchedSet(pid, 1, SCHED_RR, &sp);
 	i32 sched_err = errno;
 	i32 cont_rc = kill(pid, SIGCONT);
 	std::printf("aa_hmi: j9 pid %d loaded in %u ms, prio %d: %s, continued: %s\n", (int)pid,
-	            (unsigned)(log_ms() - t0), kStockJ9Prio,
+	            (unsigned)(log_ms() - t0), kJ9BootPrio,
 	            sched_rc == -1 ? std::strerror(sched_err) : "ok",
 	            cont_rc == 0 ? "ok" : std::strerror(errno));
 	char buf[16];
 	std::snprintf(buf, sizeof(buf), "%d\n", (int)pid);
 	(void)write_all(kTmpJ9Pid, buf, 0644);
 	return (i32)pid;
+}
+
+// Move every j9 thread still at kJ9BootPrio (inherited from the first
+// thread) to the stock RR 9; threads j9 gave another priority keep it.
+void lower_j9_to_stock_prio(i32 pid)
+{
+	i32 seen = 0, lowered = 0, failed = 0;
+	for (i32 tid = 1; tid <= kMaxJ9Tid; tid++) {
+		struct sched_param sp;
+		std::memset(&sp, 0, sizeof(sp));
+		i32 policy = SchedGet(pid, tid, &sp);
+		if (policy == -1)
+			continue;   // ESRCH: no such thread (tids are sparse)
+		seen++;
+		if (sp.sched_priority != kJ9BootPrio)
+			continue;
+		sp.sched_priority = kStockJ9Prio;
+		if (SchedSet(pid, tid, policy, &sp) == -1)
+			failed++;
+		else
+			lowered++;
+	}
+	std::printf("aa_hmi: j9 pid %d: %d threads, %d moved %d -> %d, %d failed\n", (int)pid, seen,
+	            lowered, kJ9BootPrio, kStockJ9Prio, failed);
 }
 
 bool check_j9_alive(i32 &out_pid)
@@ -701,7 +769,8 @@ i32 main(i32 argc, char *argv[])
 	// Stop existing j9, run the patched /tmp/lsd_aa.sh from /lsd for j9's
 	// command line, and start j9 in a detached process group at stock priority
 	// 9 so the runner stopping android_auto leaves j9 alone.
-	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, jar_src.c_str());
+	std::printf("aa_hmi: restarting /tmp/j9 (prio %d, %d until the HMI is up) with %s\n", kStockJ9Prio,
+	            kJ9BootPrio, jar_src.c_str());
 	std::fflush(stdout);
 	i32 slay_rc = run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true,
 	                               nullptr, kLsdScriptTimeoutMs);
@@ -721,7 +790,7 @@ i32 main(i32 argc, char *argv[])
 	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, &lsd_env, kLsdScriptTimeoutMs);
 	std::printf("aa_hmi: %s returned rc=%d\n", kTmpLsd, rc);
 	if (rc == 0)
-		(void)start_j9_at_stock_prio();
+		(void)start_j9(lsd_env);
 	usleep(1500 * 1000);
 	mirror_lsd_log_to_sd(sd);
 
@@ -745,18 +814,21 @@ i32 main(i32 argc, char *argv[])
 			unlink(kTmpJ9Env);
 			if (run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, &lsd_env,
 			                     kLsdScriptTimeoutMs) == 0)
-				(void)start_j9_at_stock_prio();
+				(void)start_j9(lsd_env);
 			usleep(1500 * 1000);
 			mirror_lsd_log_to_sd(sd);
 			i32 fb_pid = -1;
-			if (check_j9_alive(fb_pid))
-				wait_and_show_hmi_displayable(fb_pid);
+			if (check_j9_alive(fb_pid) && wait_and_show_hmi_displayable(fb_pid))
+				lower_j9_to_stock_prio(fb_pid);
 		}
 		return 1;
 	}
 	std::printf("aa_hmi: /tmp/j9 running (pid=%d)\n", j9_pid);
 	std::fflush(stdout);
-	wait_and_show_hmi_displayable(j9_pid);
+	if (wait_and_show_hmi_displayable(j9_pid))
+		lower_j9_to_stock_prio(j9_pid);
+	else
+		std::printf("aa_hmi: HMI not up, j9 stays at prio %d\n", kJ9BootPrio);
 	mirror_lsd_log_to_sd(sd);
 
 	std::string var_dir = sd + "/var";
