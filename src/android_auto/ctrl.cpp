@@ -469,6 +469,8 @@ void Server::replay_state(int fd)
 		write_raw(fd, "SESSION 1\n", 10);
 	if (video_up_)
 		write_raw(fd, "VIDEO 1\n", 8);
+	if (!progress_.empty())
+		write_raw(fd, progress_.data(), progress_.size());
 	for (int i = 0; i < NavCache::kSlots; i++) {
 		std::string l = nav_cache_.get(i);
 		if (!l.empty())
@@ -538,6 +540,26 @@ void Server::push_nav(const aa::NavEvent &ev)
 		emit(3, fmt_nav_dest(ev.dest_m, ev.dest_s));
 	if (ev.has & aa::kNavRoad)
 		emit(4, fmt_nav_road(ev.cur_road));
+}
+
+std::string fmt_progress(int done, int total, bool failed, const std::string &text)
+{
+	char b[48];
+	std::snprintf(b, sizeof(b), "PROGRESS %d %d %d ", done, total, failed ? 1 : 0);
+	std::string l(b);
+	for (char ch : text)
+		l.push_back(ch == '\n' || ch == '\r' ? ' ' : ch);
+	l.push_back('\n');
+	return l;
+}
+
+void Server::push_progress(int done, int total, bool failed, const std::string &text)
+{
+	std::string l = fmt_progress(done, total, failed, text);
+	std::lock_guard<std::mutex> lock(mu_);
+	progress_ = l;
+	if (client_fd_ >= 0)
+		write_raw(client_fd_, l.data(), l.size());
 }
 
 void Server::push_media_status(const aa::MediaStatus &ms)

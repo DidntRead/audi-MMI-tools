@@ -41,6 +41,10 @@ public final class AndroidAutoLink {
     private static boolean inScreen;
     private static int activeHardkey = 5; // KBD_FCC_NAV default
     private static boolean navActive;
+    private static int progressDone;
+    private static int progressTotal;
+    private static boolean progressFailed;
+    private static String progressText = "";
 
     // Long-press state (guarded by HOLD_LOCK)
     private static final Object HOLD_LOCK = new Object();
@@ -314,6 +318,8 @@ public final class AndroidAutoLink {
                 if (leave) {
                     postSMEvent(EV_HIDE);
                 }
+            } else if (line.startsWith("PROGRESS ")) {
+                handleProgress(line.substring(9));
             } else if (line.startsWith("NAVSTATUS ")) {
                 int st = parseIntSafe(line.substring(10).trim(), 0);
                 boolean active = (st == 1 || st == 2);
@@ -368,6 +374,48 @@ public final class AndroidAutoLink {
             // AAM STATE / AAM META accepted and ignored until Phase 3 media UI
         } catch (Throwable t) {
             log("handleLine error: " + t);
+        }
+    }
+
+    /** "<done> <total> <failed 0|1> <text>" from android_auto's connection steps. */
+    private static void handleProgress(String rest) {
+        int a = rest.indexOf(' ');
+        int b = a < 0 ? -1 : rest.indexOf(' ', a + 1);
+        int c = b < 0 ? -1 : rest.indexOf(' ', b + 1);
+        if (c < 0) {
+            return;
+        }
+        final int done = parseIntSafe(rest.substring(0, a), 0);
+        final int total = parseIntSafe(rest.substring(a + 1, b), 0);
+        final boolean failed = parseIntSafe(rest.substring(b + 1, c), 0) != 0;
+        final String text = rest.substring(c + 1);
+        synchronized (LOCK) {
+            progressDone = done;
+            progressTotal = total;
+            progressFailed = failed;
+            progressText = text;
+        }
+        log("PROGRESS " + done + "/" + total + (failed ? " failed " : " ") + text);
+        invokeLaterSafe(new Runnable() {
+            public void run() {
+                try {
+                    AndroidAutoScreen.onProgress(done, total, failed, text);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** The last connection progress: {done, total, failed 0|1}; text via getProgressText. */
+    public static int[] getProgress() {
+        synchronized (LOCK) {
+            return new int[]{progressDone, progressTotal, progressFailed ? 1 : 0};
+        }
+    }
+
+    public static String getProgressText() {
+        synchronized (LOCK) {
+            return progressText;
         }
     }
 

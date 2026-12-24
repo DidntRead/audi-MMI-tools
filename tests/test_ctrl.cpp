@@ -76,6 +76,10 @@ void test_keymap_and_format()
 	CHECK_EQ(km.lookup(17), aa::kKeyEnter);
 	CHECK_EQ(km.lookup(18), aa::kKeyMic);
 	CHECK_EQ(km.lookup(34), aa::kKeyHome);
+	std::string p1 = ctrl::fmt_progress(3, 7, false, "TLS handshake");
+	std::string p2 = ctrl::fmt_progress(1, 7, true, "a\nb");
+	CHECK_STR(p1.c_str(), "PROGRESS 3 7 0 TLS handshake\n");
+	CHECK_STR(p2.c_str(), "PROGRESS 1 7 1 a b\n");
 	CHECK_EQ(km.lookup(59), 0u);
 	CHECK_EQ(km.lookup(64), 0u);
 	CHECK_EQ(km.lookup(99), 0u);

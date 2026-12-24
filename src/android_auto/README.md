@@ -189,9 +189,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to
   `EV_MENU` (1093), which `AndroidAutoSystemSMM` sends to the AA screen.
-  Without a session that screen shows "Connect a phone by USB to start"
-  (BACK leaves); a phone that connects meanwhile replaces the text with its
-  video. The screen's conditions grey the tile out while Audi connect is
+  Until the phone's video arrives that screen shows a connect-a-phone page:
+  "Connect a phone by USB to start" (BACK leaves while no session is up),
+  then the connection steps as digits 1–7 (done green, current amber,
+  pending grey, failed red) with "Step N of 7: <step>" under them.
+  `android_auto` sends them as `PROGRESS <done> <total> <failed> <text>`
+  on the control socket whenever its step model (`done_steps`, the same as
+  its own status screen) changes, and replays the last one when the overlay
+  connects. The video replaces the page once it arrives. Built, not yet
+  confirmed on the car. The screen's conditions grey the tile out while Audi connect is
   unavailable [confirmed: the tile showed greyed out]; the patch swaps the
   tile in those condition lists for a proxy that passes visibility through
   and keeps it enabled. The wizard reads tile labels from
