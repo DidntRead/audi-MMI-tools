@@ -204,7 +204,8 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   path. The overlay's FwHMI serves those three ids from `aa_icons/<id>.png`
   in the jar instead (own artwork: a phone casting to a screen,
   `tools/icons/aa_tile.py`, rendered by `make aa-icons`), and falls back to
-  the stock image when that fails. Built, not yet confirmed on the car.
+  the stock image when that fails [confirmed: all three states on the
+  unit, `docs/img/aa-main-menu.png` shows the highlight].
   The tile is enabled and opens AA [confirmed: aa-hmi.log `main menu: 2
   Audi connect tile(s)`, then `inScreen=true` from the tile], and without a
   phone it shows the "Connect a phone" page [confirmed].
