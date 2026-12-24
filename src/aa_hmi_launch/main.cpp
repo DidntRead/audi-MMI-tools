@@ -672,6 +672,191 @@ i32 start_j9(const std::vector<std::string> &base_env)
 	return (i32)pid;
 }
 
+// --- EncodeStream ---------------------------------------------------------
+//
+// EncodeStream (the voice encoder's native side, POI names by voice) is a
+// client of the HMI's voice encoder server on 127.0.0.1:4444 (j9's
+// erl/voiceencoder/SocketConnectorThread). Killing the stock j9 leaves its
+// socket in CLOSE_WAIT; it never reconnects to the new j9 and, with
+// io-pkt-v4-hc, keeps the unit at 100 % CPU (src/android_auto/README.md).
+// So once the new j9 listens on 4444 it is restarted with its own
+// arguments, at its stock priority.
+
+constexpr const char *kEncodeStreamName = "EncodeStream";
+constexpr const char *kTmpEncInfo = "/tmp/encodestream_aa.txt";
+constexpr i32 kEncodeStreamPrio = 10;          // stock: 10r (pidin)
+constexpr i32 kEncPortWaitMs = 10000;
+constexpr i32 kEncPollStepMs = 250;
+// The stock command line (pidin arg, P1001), if pidin gives none
+const char *const kEncodeStreamDefault[] = {
+	"/bin/EncodeStream", "-inputfile", "/dev/shmem/sss/audiostream.pcm",
+	"-outputfile", "/dev/shmem/sss/poi_name.amr", "-parallelencode",
+};
+
+// Runs a shell command with its output in kTmpEncInfo; the output, or "".
+std::string shell_output(const std::string &cmd)
+{
+	unlink(kTmpEncInfo);
+	(void)run_detached_cmd({"/bin/ksh", "-c", cmd + " > " + kTmpEncInfo + " 2>&1"}, kTmpLsdLog, false,
+	                       nullptr, 5000);
+	std::string text;
+	(void)read_all(kTmpEncInfo, text);
+	return text;
+}
+
+std::vector<std::string> split_ws(const std::string &line)
+{
+	std::vector<std::string> out;
+	usize i = 0;
+	while (i < line.size()) {
+		while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r'))
+			i++;
+		usize j = i;
+		while (j < line.size() && line[j] != ' ' && line[j] != '\t' && line[j] != '\r')
+			j++;
+		if (j > i)
+			out.push_back(line.substr(i, j - i));
+		i = j;
+	}
+	return out;
+}
+
+// EncodeStream's pid and arguments from `pidin -p EncodeStream arg`
+// ("<pid> /bin/EncodeStream -inputfile ..."); false when it is not running.
+bool encode_stream_info(i32 &pid, std::vector<std::string> &args)
+{
+	std::string text = shell_output(std::string("pidin -p ") + kEncodeStreamName + " arg");
+	usize pos = 0;
+	while (pos < text.size()) {
+		usize eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		std::vector<std::string> t = split_ws(text.substr(pos, eol - pos));
+		pos = eol + 1;
+		if (t.size() >= 2 && std::atoi(t[0].c_str()) > 0 &&
+		    t[1].size() >= std::strlen(kEncodeStreamName) &&
+		    t[1].compare(t[1].size() - std::strlen(kEncodeStreamName), std::string::npos,
+		                 kEncodeStreamName) == 0) {
+			pid = std::atoi(t[0].c_str());
+			args.assign(t.begin() + 1, t.end());
+			return true;
+		}
+	}
+	return false;
+}
+
+bool encoder_port_listening()
+{
+	std::string text = shell_output("netstat -an");
+	usize pos = 0;
+	while (pos < text.size()) {
+		usize eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		std::string line = text.substr(pos, eol - pos);
+		pos = eol + 1;
+		std::vector<std::string> t = split_ws(line);
+		// "tcp 0 0 *.4444 *.* LISTEN"
+		if (t.size() >= 6 && t[3] == "*.4444" && t[5] == "LISTEN")
+			return true;
+	}
+	return false;
+}
+
+// Spawns argv detached at our priority, held, then moves it to RR prio and
+// continues it (as start_j9: a load at a low priority can starve).
+i32 spawn_at_prio(const std::vector<std::string> &args, i32 prio)
+{
+	i32 out = open(kTmpLsdLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	i32 in = open("/dev/null", O_RDONLY);
+	i32 fd_map[3] = {
+		in >= 0 ? in : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+	};
+	struct inheritance inh;
+	std::memset(&inh, 0, sizeof(inh));
+	inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGMASK | SPAWN_HOLD;
+	inh.pgroup = SPAWN_NEWPGROUP;
+	sigemptyset(&inh.sigmask);
+	std::vector<char *> argv;
+	for (const std::string &a : args)
+		argv.push_back(const_cast<char *>(a.c_str()));
+	argv.push_back(nullptr);
+	pid_t pid = spawn(argv[0], 3, fd_map, &inh, argv.data(), environ);
+	i32 err = errno;
+	if (out >= 0)
+		close(out);
+	if (in >= 0)
+		close(in);
+	if (pid < 0) {
+		std::fprintf(stderr, "WARN: spawn %s: %s\n", argv[0], std::strerror(err));
+		return -1;
+	}
+	struct sched_param sp;
+	std::memset(&sp, 0, sizeof(sp));
+	sp.sched_priority = prio;
+	if (SchedSet(pid, 1, SCHED_RR, &sp) == -1)
+		std::fprintf(stderr, "WARN: %s prio %d: %s\n", argv[0], prio, std::strerror(errno));
+	kill(pid, SIGCONT);
+	return (i32)pid;
+}
+
+bool pid_alive(i32 pid)
+{
+	char proc_path[32];
+	std::snprintf(proc_path, sizeof(proc_path), "/proc/%d", pid);
+	return pid > 0 && kill((pid_t)pid, 0) == 0 && access(proc_path, F_OK) == 0;
+}
+
+void restart_encode_stream()
+{
+	i32 pid = -1;
+	std::vector<std::string> args;
+	if (!encode_stream_info(pid, args)) {
+		std::printf("aa_hmi: EncodeStream not running, nothing to restart\n");
+		return;
+	}
+	unsigned t0 = log_ms();
+	bool listening = false;
+	for (i32 waited = 0; waited <= kEncPortWaitMs; waited += kEncPollStepMs) {
+		if ((listening = encoder_port_listening()))
+			break;
+		usleep((useconds_t)(kEncPollStepMs * 1000));
+	}
+	if (!listening) {
+		std::printf("aa_hmi: voice encoder port 4444 not listening after %u ms: EncodeStream left alone\n",
+		            (unsigned)(log_ms() - t0));
+		return;
+	}
+	if (args.empty() || args[0].empty() || args[0][0] != '/')
+		args.assign(kEncodeStreamDefault,
+		            kEncodeStreamDefault + sizeof(kEncodeStreamDefault) / sizeof(kEncodeStreamDefault[0]));
+	std::printf("aa_hmi: port 4444 listening after %u ms; restarting EncodeStream pid %d (%u args)\n",
+	            (unsigned)(log_ms() - t0), (int)pid, (unsigned)args.size());
+	kill((pid_t)pid, SIGTERM);
+	for (i32 i = 0; i < 10 && pid_alive(pid); i++)
+		usleep(100 * 1000);
+	if (pid_alive(pid)) {
+		kill((pid_t)pid, SIGKILL);
+		usleep(200 * 1000);
+	}
+	if (pid_alive(pid)) {
+		std::fprintf(stderr, "WARN: EncodeStream pid %d did not stop\n", (int)pid);
+		return;
+	}
+	// its parent may start a new one by itself: never run two
+	usleep(2000 * 1000);
+	i32 again = -1;
+	std::vector<std::string> again_args;
+	if (encode_stream_info(again, again_args) && again != pid) {
+		std::printf("aa_hmi: EncodeStream came back by itself as pid %d\n", (int)again);
+		return;
+	}
+	i32 np = spawn_at_prio(args, kEncodeStreamPrio);
+	std::printf("aa_hmi: EncodeStream restarted as pid %d (prio %d)\n", (int)np, kEncodeStreamPrio);
+}
+
 bool check_j9_alive(i32 &out_pid)
 {
 	out_pid = -1;
@@ -814,7 +999,8 @@ i32 main(i32 argc, char *argv[])
 	}
 	std::printf("aa_hmi: /tmp/j9 running (pid=%d)\n", j9_pid);
 	std::fflush(stdout);
-	(void)wait_and_show_hmi_displayable(j9_pid);
+	if (wait_and_show_hmi_displayable(j9_pid))
+		restart_encode_stream();
 	mirror_lsd_log_to_sd(sd);
 
 	std::string var_dir = sd + "/var";

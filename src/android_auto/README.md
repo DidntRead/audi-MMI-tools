@@ -182,7 +182,14 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   (the killed j9 closed its side) while 4444 listens again, so EncodeStream
   never reconnects [confirmed: `netstat -an` and `pidin fds` before and
   after]. That it spins on the closed socket is [inferred: the CPU split].
-  How EncodeStream is started (not in srv-starter's config) is open.
+  Its stock command line is `/bin/EncodeStream -inputfile
+  /dev/shmem/sss/audiostream.pcm -outputfile /dev/shmem/sss/poi_name.amr
+  -parallelencode` at 10r [confirmed: `pidin arg`]; what starts it (not
+  srv-starter) is open. So once the new HMI is up and `*.4444` listens
+  again, the launcher stops EncodeStream (SIGTERM, then SIGKILL), waits
+  2 s in case its parent starts one, and otherwise starts it again with
+  its arguments at RR 10 (held spawn, as j9) (`aa_hmi_out.log`: `restarting
+  EncodeStream`, `restarted as pid N`). Built, not yet confirmed on the car.
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
@@ -274,8 +281,10 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     makes a stroke a D-pad press when its dominant axis covers 120 px
     across or 70 px down, at least 1.5× the other axis, within 1 s. Taps
     and drags do nothing. One log line per stroke (`touchpad: up (dx 4,
-    dy -132, 9 moves, 310 ms)` or `ignored`). Built, not yet confirmed on
-    the car.
+    dy -132, 9 moves, 310 ms)` or `ignored`). In MAP_PANNING mode the pad
+    sends down, moves as segments and up, and the up's own point is ~32600
+    (ignored) [confirmed: `touchpad: down (dx -22, dy 142, 4 moves, 280 ms,
+    segments, down, up)`]. Swipes work in all four directions [confirmed].
   - Android Auto's own exit ("Return to Audi", `VIDEO_FOCUS_NATIVE`) sends
     `HIDE` and returns to the native HMI.
   - When `aa_hmi.jar` is connected on `127.0.0.1:37001`, `ch8` hardware
