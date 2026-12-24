@@ -115,10 +115,23 @@ mode:
    Insertion` and starts the MTP driver.
 
 So for ~2 s after insertion the media launcher may be using EP0 on the same
-device, and a failed probe resets it. audi_stream_receiver waits **4 s**
-after insertion before its first AOA request (`HANDSHAKE_FIRST_MS`), logs
-the time since insertion on every handshake, and shows "USB device
-xxxx:xxxx found - handshake in 4 s" on the screen. A reset phone comes back
+device, and a failed probe resets it. The probe is over once it has called
+`usbd_select_config`, and the phone's `GET_CONFIGURATION` then reads
+non-zero (it reads 0 until a client selects a configuration). io-usb does
+not tell other clients: its `usbdi_client_config_change` (libusbdi
+`0x3f60`) only records the value in each client's device entry, and the
+client side passes message types other than 1 (insertion), 2 (removal) and
+3 (URB done) to `funcs->event` (`0x7c20`), which never sees a
+configuration change [inferred: libusbdi.so.2 disassembly].
+
+So `src/common/aoa_host.cpp` (android_auto, audi_stream_receiver) keeps a
+new device attached with EP0 open, polls `GET_CONFIGURATION` every 100 ms,
+and starts the first AOA request 200 ms after it reads non-zero, at most
+**4 s** after insertion (`aoa_plan.h`). It never detaches between polls: a
+detach aborts the launcher's own URBs on the device too. It logs the
+configuration's time since insertion and the time on every handshake, and
+shows "waiting for the media launcher" on the screen. Built, not yet
+confirmed on the car. A reset phone comes back
 as a new insertion and starts over. Any handshake failure other than a
 refused `GET_PROTOCOL` is retried, up to 5 times.
 
