@@ -21,6 +21,16 @@ cd "${VAR}" || exit 1
 {
     echo "=== run.sh  $(date)  SDPATH=${SDPATH}"
     uname -a
+    # aa_hmi restarted j9 earlier in this boot (/tmp survives a card
+    # reinsert): keep the HMI's state for when it did not come back
+    if [ -f /tmp/lsd_aa.sh ]; then
+        echo "aa_hmi left /tmp/lsd_aa.sh: saving the HMI state to aa_state_*"
+        pidin > "${VAR}/aa_state_pidin.txt" 2>&1
+        sloginfo > "${VAR}/aa_state_slog.txt" 2>&1
+        for f in /tmp/lsd_aa.sh /tmp/lsd_aa.log /tmp/j9_aa.pid /tmp/aa-hmi.log; do
+            [ -f "$f" ] && cp "$f" "${VAR}/aa_state_${f##*/}"
+        done
+    fi
     rm -rf "${BIN}" && mkdir -p "${BIN}"
     cp "${SDPATH}"/bin/* "${BIN}/" && chmod 755 "${BIN}"/*
     rm -f "${VAR}/summary.txt"
