@@ -171,6 +171,13 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   still at 100 % with NavCore at 10r READY [confirmed: pidin, slog]. So j9's
   first thread stays at 11 [confirmed: HMI up and usable, AA entered from
   the Main Menu tile].
+- **CPU after the restart:** the unit stays at 100 % for as long as the
+  restarted HMI runs, AA connected or not (5–8 % before the restart).
+  `hbhogs` names io-pkt-v4-hc (~64 %) and EncodeStream (~20 %), both at
+  10r, while android_auto itself is at 0 % [confirmed: slog `hbhogs` and
+  `CPU:` lines over a 25 min run]. Why the network stack spins is
+  [unverified]; a stock client retrying a connection the restarted j9 no
+  longer serves is one candidate.
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
@@ -235,8 +242,8 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     native MMI menu. Keycode 8 (`KBD_FCC_SET`, `SM_EVENT_SETUP` 111) is the
     older SETUP key, handled the same. Short and long MENU work [confirmed].
     The other keys on the AA screen log as
-    17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/12 soft
-    keys [confirmed: `key N` lines, one press each]; the overlay logs each
+    17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/11/12
+    soft keys [confirmed: `key N` lines, one press each]; the overlay logs each
     key pressed there.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
     volume knob's turn stays with the MMI.
