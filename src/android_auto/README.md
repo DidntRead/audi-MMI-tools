@@ -172,12 +172,18 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
   Gemmi (15), Communication (14) and PostStartup (13), never stops the
   domain startup timer, and 60 s later signals `DOMAIN_STATE_ERROR` for each
-  [confirmed: slog `[CDomain] requested domain (N) timed out`]. A freeze
-  of the HMI (j9's tid 11 REPLY-blocked on MMI3GApplication, no SHOWN 0
-  after android_auto's HIDE) started within a second of these errors, when
-  leaving AA through its "return to the car" entry; which of the two caused
-  it is [unverified]. `sd/run.sh` sends j9 SIGQUIT on a card reinsert after
-  aa_hmi, so the next freeze leaves a javacore (`var/aa_state_javacore*`).
+  [confirmed: slog `[CDomain] requested domain (N) timed out`]. The HMI
+  keeps working through them [confirmed: 2 min in native screens after the
+  restart].
+- **Leaving AA from the phone:** `android_auto` answers `VIDEO_FOCUS_NATIVE`
+  with `HIDE` on the control socket. It was sent without a newline
+  (`ctrl::Server::send_line` writes verbatim), so the overlay's `readLine`
+  never saw it: the HMI stayed on the AA screen with the phone's video
+  stopped and every key still going to AA, which looked like a freeze
+  [confirmed: android_auto logged the HIDE, aa-hmi.log never did, its reader
+  thread logged the later EOF]. Fixed (`HIDE\n`), not yet confirmed on the
+  car. A SIGQUIT to this j9 (`sd/run.sh` on a card reinsert after aa_hmi)
+  wrote no javacore to `/tmp` or `/lsd`.
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to

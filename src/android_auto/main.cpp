@@ -369,7 +369,7 @@ public:
 	{
 		if (mode == 2 && ctrl_srv.has_client()) {
 			log_msg("ctrl: phone requested native video focus (reason %u) -> HIDE", (unsigned)reason);
-			ctrl_srv.send_line("HIDE");
+			ctrl_srv.send_line("HIDE\n");   // send_line writes verbatim
 			return true;
 		}
 		return false;

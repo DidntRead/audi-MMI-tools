@@ -99,6 +99,8 @@ public:
 	bool has_client() const { return client_up_.load(); }
 
 	// Thread-safe state updates and outbound line send.
+	// Writes line verbatim: end a command with '\n' (aa_hmi reads lines; the
+	// " " key acks have none on purpose, aa_hmi strips leading spaces).
 	void send_line(const std::string &line);
 	void set_session(bool up);
 	void set_video(bool up);
