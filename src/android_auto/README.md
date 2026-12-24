@@ -145,6 +145,11 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `-Xbootclasspath`. During testing, `sd/aa_hmi_test.sh <sd>` launches `j9`
   with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
   rebooting restores stock HMI.
+- **J9 runtime on the card:** ifs-root marks `/mnt/ifs-root/j9/bin/*`
+  auto-unlink, so the launcher stages them from `<sd>/aa/j9/`.
+  `tools/extract_j9.py <ifs-root> build/aa_j9` extracts them from the
+  firmware, and `make sd` copies `build/aa_j9/` to `aa/j9/`. The IBM
+  binaries stay out of git.
 - **Restarting j9:** srv-starter starts `/lsd/lsd.sh` at `<Prio>9</Prio>`
   [confirmed: `etc/mmi3g-srv-starter.cfg` of K0942; all 100 entries are in
   partition `System`]. A process spawned at RR 9 also loads at RR 9, and

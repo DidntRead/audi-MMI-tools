@@ -92,6 +92,7 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	$(if $(SD_CLIPS),mkdir -p build/sd/clips && cp -p $(addprefix build/clips/,$(SD_CLIPS)) build/sd/clips/)
 	mkdir -p build/sd/aa && cp -p $(AA_CERT)/headunit.crt $(AA_CERT)/headunit.key build/sd/aa/
 	$(if $(wildcard build/aa_hmi.jar),cp -p build/aa_hmi.jar sd/aa_hmi_test.sh build/sd/aa/)
+	$(if $(wildcard build/aa_j9/j9),mkdir -p build/sd/aa/j9 && cp -p build/aa_j9/* build/sd/aa/j9/,@echo "  no J9 runtime for aa/j9/: tools/extract_j9.py <ifs-root> build/aa_j9")
 	$(RUN) python3 -I tools/copie_scr.py sd/copie_scr_plain.sh build/sd/copie_scr.sh
 	@echo "SD card layout ready in build/sd/: tools/sync_sd.sh <card mount point>"
 	@echo "  apps: $(SD_MENU)"
