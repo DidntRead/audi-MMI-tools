@@ -23,6 +23,7 @@ exercised. *unverified* = an assumption.
 make sdk                          # once: mmi-sdk Docker image (cross-GCC + QNX sysroot)
 make sd                           # build every app + lay out an SD card in build/sd/
 tools/sync_sd.sh /media/$USER/CARD  # rsync build/sd/ to the card (changes only, clears var/ after asking; --keep-logs)
+make sd-img                       # or: build/sd.img, a FAT32 card image to dd (SD_IMG_MB=512)
 # boot the MMI fully, insert into SD slot 1
 ```
 

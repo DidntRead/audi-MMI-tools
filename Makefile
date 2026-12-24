@@ -4,6 +4,7 @@
 #   make sdk             build the mmi-sdk Docker image (toolchain + QNX sysroot)
 #   make                 cross-compile all apps into build/
 #   make sd              build/sd/ for the card (copy with tools/sync_sd.sh <card>)
+#   make sd-img          build/sd.img: build/sd/ as a FAT32 card image (SD_IMG_MB=512)
 #   make test            host unit tests in the SDK container
 #   make check APP=x     ELF header and deps of build/x
 #   make addr APP=x ADDR="0x8043270 ..."   crash address -> function, file:line
@@ -48,7 +49,7 @@ APPS  :=
 TESTS :=
 include src/common/common.mk $(sort $(wildcard src/*/app.mk))
 
-.PHONY: all sdk check sd addr shell clean test clips gusa-scan aa-sources aa-host aa-hmi \
+.PHONY: all sdk check sd sd-img addr shell clean test clips gusa-scan aa-sources aa-host aa-hmi \
         apk apk-test apk-install aoa-host aoa-host-test
 .DEFAULT_GOAL := all
 all: $(addprefix build/,$(APPS))
@@ -98,6 +99,17 @@ sd: $(addprefix build/,$(APPS)) $(SD_FILES) $(if $(SD_CLIPS),build/clips/.done)
 	@echo "  clips: $(or $(SD_CLIPS),none)"
 	@echo "  unit tools: $(or $(notdir $(SD_FWTOOLS)),none)"
 	@du -sh build/sd | sed 's/\t.*/ on the card/; s/^/  /'
+
+# build/sd/ as a raw card image (one FAT32 partition, tools/mk_sd_img.sh) for
+# dd or an image writer. The card keeps only SD_IMG_MB of space: var/ fills
+# with logs and recordings, so leave room.
+SD_IMG_MB ?= 512
+build/.sd-img-image: tools/Dockerfile.sd-img
+	docker build -q -t mmi-sd-img -f tools/Dockerfile.sd-img tools
+	mkdir -p build && touch $@
+sd-img: sd build/.sd-img-image
+	$(DOCKER) mmi-sd-img bash tools/mk_sd_img.sh build/sd build/sd.img $(SD_IMG_MB)
+	@echo "  write it: sudo dd if=build/sd.img of=/dev/sdX bs=4M conv=fsync"
 
 build/.media-image: media/Dockerfile
 	docker build -t mmi-media media

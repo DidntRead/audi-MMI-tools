@@ -85,13 +85,18 @@ public class AndroidAutoScreen extends ScreenWidget {
         return false;
     }
 
-    private void showPlaceholder(boolean on) {
-        if (this.title != null) {
+    /** Returns true when the placeholder's visibility changed. */
+    private boolean showPlaceholder(boolean on) {
+        boolean changed = false;
+        if (this.title != null && this.title.isVisible() != on) {
             this.title.setVisible(on);
+            changed = true;
         }
-        if (this.hint != null) {
+        if (this.hint != null && this.hint.isVisible() != on) {
             this.hint.setVisible(on);
+            changed = true;
         }
+        return changed;
     }
 
     public void connected(boolean reinit, int[] partialPopups) {
@@ -122,8 +127,22 @@ public class AndroidAutoScreen extends ScreenWidget {
     public static void onSessionChanged(boolean up) {
         AndroidAutoScreen s = activeInstance;
         if (s != null) {
-            s.showPlaceholder(!up);
+            boolean changed = s.showPlaceholder(!up);
+            AndroidAutoLink.log("placeholder " + (up ? "off" : "on") + (changed ? "" : " (unchanged)"));
             s.updateContext();
+            if (changed) {
+                // setVisible(false) only clears the labels' drawables: without
+                // a repaint the HMI layer keeps the text over the video
+                s.repaintNow();
+            }
+        }
+    }
+
+    private void repaintNow() {
+        try {
+            this.doCheckedRepaint();
+        } catch (Throwable t) {
+            AndroidAutoLink.log("AndroidAutoScreen repaint failed: " + t);
         }
     }
 

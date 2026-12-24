@@ -1,0 +1,8 @@
+# mmi-sd-img - FAT32 card image tools for tools/mk_sd_img.sh (make sd-img):
+# sfdisk for the partition table, mkfs.fat and mtools to fill it without
+# mounting (no root, no loop device).
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends dosfstools mtools fdisk \
+ && rm -rf /var/lib/apt/lists/*

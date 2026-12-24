@@ -114,6 +114,12 @@ a FAT32 card with rsync: only what changed (`make sd` keeps file times),
 files gone from `build/sd/` are deleted, the card's `var/` is left alone.
 It refuses a path that isn't the root of a mounted FAT file system.
 
+`make sd-img` packs `build/sd/` into `build/sd.img` instead: a raw image
+with one FAT32 partition (`SD_IMG_MB`, default 512), for a fresh card
+(`sudo dd if=build/sd.img of=/dev/sdX bs=4M conv=fsync` or any image
+writer). The card then holds only that partition, and `var/` needs the
+room for logs and recordings.
+
 Boot the MMI fully and insert the card in SD slot 1: the
 [runner](src/runner/README.md)'s menu comes up, the main knob chooses an
 app and its press runs it. Any binary copied into `apps/` on the card shows
