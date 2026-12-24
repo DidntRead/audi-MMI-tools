@@ -422,7 +422,7 @@ bool build_lsd_script(const char *out_path, const std::string *aa_jar_path)
 			b++;
 		if (script.compare(b, 7, "export ") == 0) {
 			usize n0 = b + 7, n1 = n0;
-			while (n1 < eol && (std::isalnum((unsigned char)script[n1]) || script[n1] == '_'))
+			while (n1 < eol && (std::isalnum((u8)script[n1]) || script[n1] == '_'))
 				n1++;
 			std::string name = script.substr(n0, n1 - n0);
 			if (!name.empty() && env_lines.find("\"" + name + "=") == std::string::npos)
