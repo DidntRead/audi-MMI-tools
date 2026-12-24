@@ -56,6 +56,8 @@ struct Stroke {
 
 class Detector {
 public:
+	static constexpr i32 kMaxCoord = 4096;   // screen-scaled points are well below this
+
 	explicit Detector(const Config &c = Config()) : cfg_(c) {}
 
 	void down(i32 x, i32 y, u32 now_ms)
@@ -79,12 +81,13 @@ public:
 		moves_++;
 	}
 
-	// Ends the stroke at (x, y); x/y < 0: keep the last point.
+	// Ends the stroke at (x, y); a point off the screen (x/y < 0, or the
+	// ~32600 the touch pad's release reports) keeps the last point.
 	Stroke up(i32 x, i32 y, u32 now_ms)
 	{
 		if (!open_)
 			return Stroke();
-		if (x >= 0 && y >= 0) {
+		if (x >= 0 && y >= 0 && x < kMaxCoord && y < kMaxCoord) {
 			ax1_ = x;
 			ay1_ = y;
 		}

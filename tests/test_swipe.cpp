@@ -63,6 +63,12 @@ int main()
 	CHECK(s.ended && s.by_idle && s.dir == Dir::Up && s.ms == 100 && !d.open());
 	CHECK(!d.idle(5000).ended);
 
+	// the release's own point is ignored when off the screen (the pad sends
+	// ~32600 on release): a down and an up alone give no travel
+	d.down(109, 191, 0);
+	s = d.up(32743, 32908, 104);
+	CHECK(s.ended && s.dx == 0 && s.dy == 0 && s.dir == Dir::None);
+
 	// an up with no stroke open is nothing; a down restarts the stroke
 	CHECK(!d.up(500, 100, 300).ended);
 	d.down(0, 0, 0);
