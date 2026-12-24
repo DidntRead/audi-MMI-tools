@@ -998,7 +998,8 @@ bool parse_args(int argc, char *argv[], Options &o)
 static App *the_app = nullptr;                // for teardown, once started
 static KeyMode g_key_mode = KeyMode::Aa;
 static bool g_swipe_on = true;                // swipe=, set before the ctrl server starts
-static swipe::Detector g_swipe;               // ctrl thread only
+static std::mutex g_swipe_mu;                 // the ctrl thread feeds it, the main loop times it out
+static swipe::Detector g_swipe;
 
 static u32 map_hw_key(buttons::Key k)
 {
@@ -1055,6 +1056,32 @@ static void on_button(const buttons::Event &e)
 	}
 }
 
+// One log line per stroke (never per move: SD writes are slow), then the
+// D-pad press for a swipe. Called with a stroke the detector closed.
+static void swipe_done(const swipe::Stroke &s)
+{
+	if (!s.ended || the_app == nullptr)
+		return;
+	log_msg("touchpad: %s (dx %d, dy %d, %u moves, %u ms, %s, %s, %s)",
+	        s.dir == swipe::Dir::None ? "ignored" : swipe::dir_name(s.dir),
+	        (int)s.dx, (int)s.dy, (unsigned)s.moves, (unsigned)s.ms,
+	        s.by_segments ? "segments" : "points", s.had_down ? "down" : "no down",
+	        s.by_idle ? "idle end" : "up");
+	u32 kc = s.dir == swipe::Dir::Up ? aa::kKeyUp
+	       : s.dir == swipe::Dir::Down ? aa::kKeyDown
+	       : s.dir == swipe::Dir::Left ? aa::kKeyLeft
+	       : s.dir == swipe::Dir::Right ? aa::kKeyRight : 0;
+	if (kc == 0)
+		return;
+	InputEv p;
+	p.kind = InputEv::Kind::Key;
+	p.keycode = kc;
+	p.down = true;
+	the_app->post_input(p);
+	p.down = false;
+	the_app->post_input(p);
+}
+
 static void on_ctrl_cmd(const ctrl::Cmd &c)
 {
 	if (c.type == ctrl::CmdType::Quit) {
@@ -1098,32 +1125,17 @@ static void on_ctrl_cmd(const ctrl::Cmd &c)
 		if (!g_swipe_on)
 			break;
 		u32 now = log_ms();
-		if (c.code == 'D') {
-			g_swipe.down(c.a, c.b, now);
-		} else if (c.code == 'M') {
-			g_swipe.move(c.a, c.b);
-		} else if (c.code == 'U') {
-			swipe::Stroke s = g_swipe.up(c.a, c.b, now);
-			if (!s.ended)
-				break;
-			// one line per stroke (never per move: SD writes are slow)
-			log_msg("touchpad: %s (dx %d, dy %d, %u moves, %u ms)",
-			        s.dir == swipe::Dir::None ? "ignored" : swipe::dir_name(s.dir),
-			        (int)s.dx, (int)s.dy, (unsigned)s.moves, (unsigned)s.ms);
-			u32 kc = s.dir == swipe::Dir::Up ? aa::kKeyUp
-			       : s.dir == swipe::Dir::Down ? aa::kKeyDown
-			       : s.dir == swipe::Dir::Left ? aa::kKeyLeft
-			       : s.dir == swipe::Dir::Right ? aa::kKeyRight : 0;
-			if (kc != 0) {
-				InputEv p;
-				p.kind = InputEv::Kind::Key;
-				p.keycode = kc;
-				p.down = true;
-				the_app->post_input(p);
-				p.down = false;
-				the_app->post_input(p);
-			}
+		swipe::Stroke st;
+		{
+			std::lock_guard<std::mutex> lock(g_swipe_mu);
+			if (c.code == 'D')
+				g_swipe.down(c.a, c.b, now);
+			else if (c.code == 'M')
+				g_swipe.move(c.c, c.d, c.a, c.b, now);
+			else if (c.code == 'U')
+				st = g_swipe.up(c.a, c.b, now);
 		}
+		swipe_done(st);
 		break;
 	}
 	case ctrl::CmdType::Joystick: {
@@ -1361,6 +1373,15 @@ int main(int argc, char *argv[])
 			break;
 		case Action::None:
 			break;
+		}
+		if (g_swipe_on) {
+			// a stroke with no up ends after swipe.h's idle_ms
+			swipe::Stroke st;
+			{
+				std::lock_guard<std::mutex> lock(g_swipe_mu);
+				st = g_swipe.idle(log_ms());
+			}
+			swipe_done(st);
 		}
 		Status s = snapshot();
 		unsigned tv = tail_version.load();

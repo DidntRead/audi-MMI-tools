@@ -269,6 +269,8 @@ bool parse_line(const std::string &raw, Cmd &out)
 			return true;
 		}
 		if (kind == 'M' && n == 4) {
+			out.c = v[0];
+			out.d = v[1];
 			out.a = v[2];
 			out.b = v[3];
 			return true;

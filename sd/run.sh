@@ -32,6 +32,7 @@ cd "${VAR}" || exit 1
         {
             echo "--- netstat -an"; netstat -an
             echo "--- pidin -p EncodeStream fds"; pidin -p EncodeStream fds
+            echo "--- pidin -p EncodeStream arg"; pidin -p EncodeStream arg
             echo "--- pidin -p io-pkt-v4-hc fds"; pidin -p io-pkt-v4-hc fds
         } > "${VAR}/aa_state_net.txt" 2>&1
         # a frozen HMI: SIGQUIT makes J9 write a javacore (every Java

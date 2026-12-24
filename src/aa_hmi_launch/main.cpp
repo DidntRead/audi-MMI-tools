@@ -756,6 +756,7 @@ i32 main(i32 argc, char *argv[])
 	// saves the same as aa_state_net.txt on the next card insert
 	std::string net_cmd = "{ echo '--- netstat -an'; netstat -an; "
 	                      "echo '--- pidin -p EncodeStream fds'; pidin -p EncodeStream fds; "
+	                      "echo '--- pidin -p EncodeStream arg'; pidin -p EncodeStream arg; "
 	                      "echo '--- pidin -p io-pkt-v4-hc fds'; pidin -p io-pkt-v4-hc fds; } > '" +
 	                      sd + "/var/net_stock.txt' 2>&1";
 	i32 net_rc = run_detached_cmd({"/bin/ksh", "-c", net_cmd}, kTmpLsdLog, true, nullptr, kLsdScriptTimeoutMs);

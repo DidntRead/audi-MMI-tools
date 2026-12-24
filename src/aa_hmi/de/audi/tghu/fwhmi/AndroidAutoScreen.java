@@ -6,6 +6,7 @@ import de.audi.atip.hmi.event.KeyEvent;
 import de.audi.atip.hmi.event.MoveEvent;
 import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.event.WheelButtonEvent;
+import de.audi.tghu.hmi.view.AndroidAutoLabels;
 import de.audi.tghu.hmi.view.DisplayControllerWidget;
 import de.audi.tghu.hmi.view.LabelWidget;
 import de.audi.tghu.hmi.view.ScreenWidget;
@@ -35,8 +36,14 @@ public class AndroidAutoScreen extends ScreenWidget {
     private static final int COL_FAILED = 0xFFFF8070;
     private static final int COL_HINT = -7829368;
 
+    /** DSIKeyPanel.RECOGNIZERMODE_MAP_PANNING: the touch pad reports moves. */
+    private static final int RECOGNIZER_MAP_PANNING = 6;
+
     public AndroidAutoScreen(int screenId) {
         super(screenId);
+        // ScreenWidget's default is RECOGNIZERMODE_RADIO (9): the touch pad
+        // then shows the preset popup and sends keys 43-48 instead of moves
+        this.setDesiredRecognizerMode(RECOGNIZER_MAP_PANNING);
         this.setPaints(new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(0)}});
         try {
             SolidPaint[][] white = new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(-1)}};
@@ -127,16 +134,16 @@ public class AndroidAutoScreen extends ScreenWidget {
         String text = AndroidAutoLink.getProgressText();
         if (total <= 0 || done == 0 && !failed) {
             this.hint.setPaints(paint(COL_HINT));
-            this.hint.setText("Connect a phone by USB to start");
+            AndroidAutoLabels.setText(this.hint, "Connect a phone by USB to start");
         } else if (failed) {
             this.hint.setPaints(paint(COL_FAILED));
-            this.hint.setText(text + " failed - replug the phone");
+            AndroidAutoLabels.setText(this.hint, text + " failed - replug the phone");
         } else if (done >= total) {
             this.hint.setPaints(paint(COL_DONE));
-            this.hint.setText(text);
+            AndroidAutoLabels.setText(this.hint, text);
         } else {
             this.hint.setPaints(paint(COL_CURRENT));
-            this.hint.setText("Step " + (done + 1) + " of " + total + ": " + text);
+            AndroidAutoLabels.setText(this.hint, "Step " + (done + 1) + " of " + total + ": " + text);
         }
     }
 
@@ -293,6 +300,33 @@ public class AndroidAutoScreen extends ScreenWidget {
         } catch (Throwable ignored) {
         }
         super.touchScreenPositionMoved(ev);
+    }
+
+    // The touch pad (DSI keyboard 9) reports finger down / up as TouchEvent
+    // 10904 / 10905, which IRootWindowImpl delivers as touchPadPressed /
+    // touchPadReleased; its moves still come as touchScreenPositionMoved.
+    public void touchPadPressed(TouchEvent ev) {
+        try {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
+                AndroidAutoLink.sendTouch('D', ev.getX(), ev.getY(), 0, 0);
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.touchPadPressed(ev);
+    }
+
+    public void touchPadReleased(TouchEvent ev) {
+        try {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
+                AndroidAutoLink.sendTouch('U', ev.getX(), ev.getY(), 0, 0);
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.touchPadReleased(ev);
     }
 
     public void touchScreenReleased(TouchEvent ev) {

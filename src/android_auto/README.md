@@ -175,9 +175,14 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   restarted HMI runs, AA connected or not (5–8 % before the restart).
   `hbhogs` names io-pkt-v4-hc (~64 %) and EncodeStream (~20 %), both at
   10r, while android_auto itself is at 0 % [confirmed: slog `hbhogs` and
-  `CPU:` lines over a 25 min run]. Why the network stack spins is
-  [unverified]; a stock client retrying a connection the restarted j9 no
-  longer serves is one candidate.
+  `CPU:` lines over a 25 min run]. EncodeStream is the native client of
+  the HMI's voice encoder (`erl/voiceencoder/SocketConnectorThread`, a
+  server socket in j9) on `127.0.0.1:4444`: stock, the connection is
+  ESTABLISHED; after the restart EncodeStream's end sits in CLOSE_WAIT
+  (the killed j9 closed its side) while 4444 listens again, so EncodeStream
+  never reconnects [confirmed: `netstat -an` and `pidin fds` before and
+  after]. That it spins on the closed socket is [inferred: the CPU split].
+  How EncodeStream is started (not in srv-starter's config) is open.
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
@@ -204,6 +209,11 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   "Connect a phone by USB to start" (BACK leaves while no session is up),
   then one line with the current connection step: "Step N of 7: <step>"
   (amber), or "<step> failed - replug the phone" (red).
+  `LabelWidget.setText` only stores the text; it is drawn again only by
+  the protected `updateText()` (called on connect), so the steps arrived
+  but the line kept its first text [confirmed: seven `PROGRESS` lines in
+  aa-hmi.log, the screen unchanged]. `AndroidAutoLabels.setText` calls
+  both.
   `android_auto` sends them as `PROGRESS <done> <total> <failed> <text>`
   on the control socket whenever its step model (`done_steps`, the same as
   its own status screen) changes, and replays the last one when the overlay
@@ -247,6 +257,14 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     key pressed there.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
     volume knob's turn stays with the MMI.
+  - The touch pad's mode follows the current screen: `ScreenWidget` sets
+    `DSIKeyPanel.setRecognizerMode` to its desired mode, **RADIO (9) by
+    default**, which shows the preset popup and sends keys 43–48 instead of
+    positions [confirmed: `key 43`..`key 48` on the AA screen;
+    `ScreenWidget.updateRecognizerMode`]. `AndroidAutoScreen` asks for
+    MAP_PANNING (6). The pad's down / up arrive as `TouchEvent` 10904 /
+    10905 (`touchPadPressed` / `touchPadReleased`), its moves as
+    `MoveEvent` 10464 [inferred: `KbdHandlerDSI`, `IRootWindowImpl`].
   - The touch pad: `KbdHandlerDSI` posts its DSI key-panel touches and
     moves as touch-screen events (`TouchEvent` 10901/10902, `MoveEvent`
     10464, screen-scaled), which `IRootWindowImpl` and `KeyEventDistributor`

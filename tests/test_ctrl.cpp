@@ -63,6 +63,7 @@ void test_parse()
 	CHECK(c.type == ctrl::CmdType::Touch && c.code == 'D' && c.a == 120 && c.b == 240);
 	CHECK(ctrl::parse_line("T M 120 240 180 250", c));
 	CHECK(c.type == ctrl::CmdType::Touch && c.code == 'M' && c.a == 180 && c.b == 250);
+	CHECK(c.c == 120 && c.d == 240);
 	CHECK(ctrl::parse_line("T U 300 250", c));
 	CHECK(c.code == 'U' && c.a == 300 && c.b == 250);
 	CHECK(ctrl::parse_line("T U", c));
