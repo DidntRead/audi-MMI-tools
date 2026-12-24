@@ -159,9 +159,13 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   script only records j9's argv and its exported variables
   (`/tmp/j9_aa.args`, `/tmp/j9_aa.env`; the unit has no `env`). The
   launcher spawns `/tmp/j9` with `SPAWN_HOLD` (stopped before its first
-  instruction), sets its thread to RR 11 (above the prio-10 processes),
-  continues it, and once cid 16 is registered moves every j9 thread still
-  at 11 to the stock 9. Built, not yet confirmed on the car.
+  instruction), sets its thread to RR 11 (above the prio-10 processes) and
+  continues it. The HMI then comes up in ~4.5 s [confirmed]. Dropping j9's
+  threads that inherited 11 (3 of 36: tids 1, 11, 22; j9 gives the others
+  10–16 itself) back to 9 once cid 16 registered froze the HMI on
+  "Initializing radio", input dead: tids 1 and 11 at `9r READY`, the CPU
+  still at 100 % with NavCore at 10r READY [confirmed: pidin, slog]. So j9's
+  first thread stays at 11. Built, not yet confirmed on the car.
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to
