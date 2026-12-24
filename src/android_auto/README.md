@@ -208,6 +208,9 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   The tile is enabled and opens AA [confirmed: aa-hmi.log `main menu: 2
   Audi connect tile(s)`, then `inScreen=true` from the tile], and without a
   phone it shows the "Connect a phone" page [confirmed].
+
+  ![Main Menu with the Android Auto tile and the overlay's own icon, 800×480 screen grab of an emulated unit](../../docs/img/aa-main-menu.png)
+
 - **Controls (when an AA session is up):**
   - Outside the AA screen every key is handled by the stock HMI.
   - On the AA screen every hardkey goes to Android Auto: press and release
