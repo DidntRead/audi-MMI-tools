@@ -27,7 +27,16 @@ cd "${VAR}" || exit 1
         echo "aa_hmi left /tmp/lsd_aa.sh: saving the HMI state to aa_state_*"
         pidin > "${VAR}/aa_state_pidin.txt" 2>&1
         sloginfo > "${VAR}/aa_state_slog.txt" 2>&1
-        for f in /tmp/lsd_aa.sh /tmp/lsd_aa.log /tmp/j9_aa.pid /tmp/aa-hmi.log; do
+        # a frozen HMI: SIGQUIT makes J9 write a javacore (every Java
+        # thread's stack) to IBM_JAVACOREDIR=/tmp; the unit is rebooted after
+        # such a run anyway
+        J9PID=$(cat /tmp/j9_aa.pid 2>/dev/null)
+        if [ -n "${J9PID}" ] && kill -0 "${J9PID}" 2>/dev/null; then
+            echo "SIGQUIT to j9 ${J9PID} for a javacore"
+            kill -QUIT "${J9PID}"
+            sleep 5
+        fi
+        for f in /tmp/lsd_aa.sh /tmp/lsd_aa.log /tmp/j9_aa.pid /tmp/aa-hmi.log /tmp/javacore* /lsd/javacore*; do
             [ -f "$f" ] && cp "$f" "${VAR}/aa_state_${f##*/}"
         done
     fi

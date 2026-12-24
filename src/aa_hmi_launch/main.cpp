@@ -241,6 +241,9 @@ std::vector<std::string> build_lsd_env()
 		env.emplace_back("LD_PRELOAD=/usr/lib/libmc.so");
 	env.emplace_back("PATH=/j9/bin:/proc/boot:/bin:/sbin:/usr/sbin:/usr/bin:/tmp");
 	env.emplace_back("LD_LIBRARY_PATH=.:/proc/boot:/lib:/lib/dll:/usr/lib:/usr/lib/dll:/j9/bin:/mnt/ifs-root/j9/bin:/lsd:/tmp");
+	// j9 runs in /lsd (read-only): javacores from SIGQUIT (sd/run.sh on a
+	// card reinsert) go to /tmp
+	env.emplace_back("IBM_JAVACOREDIR=/tmp");
 	return env;
 }
 

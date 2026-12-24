@@ -165,7 +165,19 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   10–16 itself) back to 9 once cid 16 registered froze the HMI on
   "Initializing radio", input dead: tids 1 and 11 at `9r READY`, the CPU
   still at 100 % with NavCore at 10r READY [confirmed: pidin, slog]. So j9's
-  first thread stays at 11. Built, not yet confirmed on the car.
+  first thread stays at 11 [confirmed: HMI up and usable, AA entered from
+  the Main Menu tile].
+- **Domains after the restart:** the new HMI requests MMI3GApplication's
+  domains again. MMI3GApplication answers at once ("Internal domain state
+  >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
+  Gemmi (15), Communication (14) and PostStartup (13), never stops the
+  domain startup timer, and 60 s later signals `DOMAIN_STATE_ERROR` for each
+  [confirmed: slog `[CDomain] requested domain (N) timed out`]. A freeze
+  of the HMI (j9's tid 11 REPLY-blocked on MMI3GApplication, no SHOWN 0
+  after android_auto's HIDE) started within a second of these errors, when
+  leaving AA through its "return to the car" entry; which of the two caused
+  it is [unverified]. `sd/run.sh` sends j9 SIGQUIT on a card reinsert after
+  aa_hmi, so the next freeze leaves a javacore (`var/aa_state_javacore*`).
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to

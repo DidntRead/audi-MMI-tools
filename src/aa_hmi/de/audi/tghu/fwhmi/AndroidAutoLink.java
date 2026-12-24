@@ -309,6 +309,7 @@ public final class AndroidAutoLink {
                 synchronized (LOCK) {
                     leave = inScreen;
                 }
+                log("HIDE (inScreen=" + leave + ")");
                 if (leave) {
                     postSMEvent(EV_HIDE);
                 }
@@ -483,7 +484,9 @@ public final class AndroidAutoLink {
         invokeLaterSafe(new Runnable() {
             public void run() {
                 try {
+                    log("fireSMEvent(" + eventId + ")");
                     Framework.getHMIService().fireSMEvent(0, eventId);
+                    log("fireSMEvent(" + eventId + ") returned");
                 } catch (Throwable t) {
                     log("fireSMEvent(" + eventId + ") failed: " + t);
                 }

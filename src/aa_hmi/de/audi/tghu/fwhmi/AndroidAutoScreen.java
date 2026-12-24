@@ -109,6 +109,7 @@ public class AndroidAutoScreen extends ScreenWidget {
     }
 
     public void disconnecting() {
+        AndroidAutoLink.log("AndroidAutoScreen.disconnecting");
         if (activeInstance == this) {
             activeInstance = null;
         }
