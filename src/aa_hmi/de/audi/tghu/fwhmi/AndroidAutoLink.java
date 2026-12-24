@@ -7,6 +7,7 @@ import de.audi.tghu.navi.app.command.DSIResponseContainer;
 import java.io.BufferedReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -473,6 +474,47 @@ public final class AndroidAutoLink {
                 }
             }
         });
+    }
+
+    /** Stock ids of the Main Menu tile's bitmaps (normal, dimmed, highlight). */
+    private static final int TILE_ICON_FIRST = 9088;
+    private static final int TILE_ICON_LAST = 9090;
+
+    /**
+     * The Android Auto tile's own icon for the stock Audi connect bitmaps
+     * (aa_icons/<id>.png in aa_hmi.jar, tools/icons). Returns null for other
+     * ids or on any failure, so FwHMI falls back to the stock image.
+     */
+    public static Object loadTileIcon(int id, int terminal, boolean cache, int w, int h) {
+        if (id < TILE_ICON_FIRST || id > TILE_ICON_LAST) {
+            return null;
+        }
+        InputStream in = null;
+        try {
+            ClassLoader cl = ClassLoader.getSystemClassLoader();
+            in = cl != null ? cl.getResourceAsStream("aa_icons/" + id + ".png") : null;
+            if (in == null) {
+                in = AndroidAutoLink.class.getResourceAsStream("/aa_icons/" + id + ".png");
+            }
+            if (in == null) {
+                log("tile icon " + id + ": not in the jar, stock image");
+                return null;
+            }
+            Object img = HMITerminalRegistry.getTerminal(terminal).getImageLoader()
+                    .loadHybridImageViaInputStream(id, in, cache, w, h, terminal);
+            log("tile icon " + id + ": loaded");
+            return img;
+        } catch (Throwable t) {
+            log("tile icon " + id + " failed: " + t);
+            return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     /** Leaves the Android Auto screen (back to the history state). */

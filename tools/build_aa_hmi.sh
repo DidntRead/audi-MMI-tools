@@ -42,6 +42,14 @@ echo "Compiling ${#JAVA_FILES[@]} Java overlay sources (-source 1.3 -target 1.1)
     -d "$CLS_DIR" \
     "${JAVA_FILES[@]}"
 
+# The Main Menu's Android Auto tile (make aa-icons): served by FwHMI for its
+# stock image ids, stock images when missing
+ICON_DIR="$ROOT/build/aa_icons"
+if ls "$ICON_DIR"/*.png >/dev/null 2>&1; then
+    mkdir -p "$CLS_DIR/aa_icons"
+    cp "$ICON_DIR"/*.png "$CLS_DIR/aa_icons/"
+fi
+
 "$JAR" cf "$OUT_JAR" -C "$CLS_DIR" .
 python3 "$ROOT/tools/verify_aa_hmi.py" "$OUT_JAR" "$P1001_JAR"
 ls -lh "$OUT_JAR"

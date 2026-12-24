@@ -49,7 +49,7 @@ APPS  :=
 TESTS :=
 include src/common/common.mk $(sort $(wildcard src/*/app.mk))
 
-.PHONY: all sdk check sd sd-img addr shell clean test clips gusa-scan aa-sources aa-host aa-hmi \
+.PHONY: all sdk check sd sd-img addr shell clean test clips gusa-scan aa-sources aa-host aa-hmi aa-icons \
         apk apk-test apk-install aoa-host aoa-host-test
 .DEFAULT_GOAL := all
 all: $(addprefix build/,$(APPS))
@@ -182,7 +182,9 @@ aoa-host-test:
 shell:
 	docker run --rm -it -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src $(IMAGE) bash
 
-aa-hmi:
+aa-icons:
+	$(MAKE) -C tools/icons
+aa-hmi: aa-icons
 	bash tools/build_aa_hmi.sh
 
 clean:

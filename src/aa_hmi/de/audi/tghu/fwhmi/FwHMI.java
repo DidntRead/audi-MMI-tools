@@ -2047,6 +2047,9 @@ I18NTarget {
             object = HMITerminalRegistry.getTerminal(n3).getImageLoader().getHybridImageFromCache(n2, n6, n3);
         }
         if (object == null) {
+            object = AndroidAutoLink.loadTileIcon(n2, n3, bl, n5, n6);
+        }
+        if (object == null) {
             HMIBundle hMIBundle = this.e(n2);
             if (hMIBundle != null) {
                 InputStream inputStream;

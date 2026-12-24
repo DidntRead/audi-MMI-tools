@@ -197,9 +197,14 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   and keeps it enabled. The wizard reads tile labels from
   `AbstractScreenFactory.getText`, so an overlay of that class (and
   `FwHMI.getText`) shows the system module's text 7126, "Audi connect", as
-  "Android Auto" [confirmed: the tile reads "Android Auto"]. The tile's icon is
-  unchanged: its PNGs (`images/HMISystemD4/9088..9090.png`) are on the
-  unit's `/lsd`, not in the firmware tree here.
+  "Android Auto" [confirmed: the tile reads "Android Auto"]. The stock icon is a
+  globe in `efs-system/lsd/images/HMISystemD4/`: 9088 normal (silver), 9089
+  dimmed, 9090 highlight (blue), 69×65 PNGs [confirmed: K0942 efs-system via
+  `tools/f3swalk.py`]. `ImageRoot=/lsd/images` makes FwHMI load them by
+  path. The overlay's FwHMI serves those three ids from `aa_icons/<id>.png`
+  in the jar instead (own artwork: a phone casting to a screen,
+  `tools/icons/aa_tile.py`, rendered by `make aa-icons`), and falls back to
+  the stock image when that fails. Built, not yet confirmed on the car.
   The tile is enabled and opens AA [confirmed: aa-hmi.log `main menu: 2
   Audi connect tile(s)`, then `inScreen=true` from the tile], and without a
   phone it shows the "Connect a phone" page [confirmed].
