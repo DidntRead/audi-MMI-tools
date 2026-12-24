@@ -514,8 +514,13 @@ public final class AndroidAutoLink {
         }
     }
 
-    /** KBD_FCC_SET: the MENU hardkey on MMI 3G+ (KEY_EXCHANGE unset). */
-    private static final int KEY_MENU = 8;
+    /**
+     * MENU: HMI keycode 59 (ApplicationManagerGUI binds it to button 16, which
+     * fires HK_MENU 1215 -> the Main Menu). 8 is the older SETUP key
+     * (KBD_FCC_SET, SM_EVENT_SETUP 111); handled the same in case a panel has it.
+     */
+    private static final int KEY_MENU = 59;
+    private static final int KEY_SETUP = 8;
     private static final int KEY_PTT = 18;
 
     /**
@@ -591,8 +596,9 @@ public final class AndroidAutoLink {
                 sendKeyRelease(KEY_PTT);
                 return true;
             }
+            log("key " + code);
             // MENU: short press goes to AA on release, long press to the native menu
-            if (code == KEY_MENU) {
+            if (code == KEY_MENU || code == KEY_SETUP) {
                 startHold(ev, dist);
                 return true;
             }

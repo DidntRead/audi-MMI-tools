@@ -22,13 +22,13 @@ constexpr u16 kDefaultPort = 37001;
 
 // Default HMI keycode -> AA keycode mapping (matching mmi3g-endgame).
 struct KeyMap {
-	u32 keys[32] = {};
+	u32 keys[64] = {};
 	const char *joy = "UURRDDDL";
 
 	KeyMap();
 	u32 lookup(i32 hmi_code) const
 	{
-		return (hmi_code >= 0 && hmi_code < 32) ? keys[hmi_code] : 0;
+		return (hmi_code >= 0 && hmi_code < 64) ? keys[hmi_code] : 0;
 	}
 	u32 joy_key(i32 dir) const;
 };
