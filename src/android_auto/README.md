@@ -145,6 +145,17 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `-Xbootclasspath`. During testing, `sd/aa_hmi_test.sh <sd>` launches `j9`
   with `<sd>/aa/aa_hmi.jar:/lsd/lsd.jxe` without touching flash at all;
   rebooting restores stock HMI.
+- **Restarting j9 at priority 9:** a process spawned at RR 9 also loads at
+  RR 9, and `spawn()` returns only after the load. With NavCore busy (threads
+  at 10r–12r READY) the load never runs on the single core: the launcher sat
+  REPLY-blocked on procnto next to `(Loading) 9r READY`, and the HMI stayed
+  dead [confirmed: pidin of a card reinsert after such a run]. It worked
+  whenever the unit was idle. So the launcher runs the generated lsd script
+  at its own priority, the script only records j9's argv and environment
+  (`/tmp/j9_aa.args`, `/tmp/j9_aa.env`), and the launcher spawns `/tmp/j9`
+  with `SPAWN_HOLD` (stopped before its first instruction), moves its only
+  thread to RR 9 with `SchedSet` and sends `SIGCONT`. Built, not yet
+  confirmed on the car.
 - **Main Menu entry:** the stock "Audi connect" tile (its servers are gone)
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to

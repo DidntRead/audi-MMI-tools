@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <spawn.h>
+#include <sys/neutrino.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -41,6 +42,11 @@ constexpr const char *kTmpLsd = "/tmp/lsd_aa.sh";
 constexpr const char *kTmpLsdFallback = "/tmp/lsd_stock_aa.sh";
 constexpr const char *kTmpLsdLog = "/tmp/lsd_aa.log";
 constexpr const char *kTmpJ9Pid = "/tmp/j9_aa.pid";
+// The lsd script records j9's final argv / environment here instead of
+// starting j9 (start_j9_at_stock_prio starts it)
+constexpr const char *kTmpJ9Args = "/tmp/j9_aa.args";
+constexpr const char *kTmpJ9Env = "/tmp/j9_aa.env";
+constexpr const char *kJ9RecordFn = "aa_j9";
 constexpr const char *kStockMarker = "DSITRACER=/lsd/DSITracer.jar";
 constexpr const char *kLdLibPrefix = "export LD_LIBRARY_PATH=";
 constexpr const char *kTimeLoggerLine = "$TIMELOGGER \"Before J9 start\"";
@@ -53,7 +59,7 @@ constexpr i32 kDsiCloseTimeoutMs = 5000;
 constexpr i32 kDsiPollStepMs = 50;
 constexpr i32 kHmiShowTimeoutMs = 45000;
 constexpr i32 kHmiShowPollStepMs = 250;
-constexpr i32 kLsdScriptTimeoutMs = 20000; // the script backgrounds j9 and returns
+constexpr i32 kLsdScriptTimeoutMs = 20000; // the script only records j9's command line
 constexpr i32 kLsdScriptPollStepMs = 100;
 constexpr u32 kLmUnregisterTimeoutMs = 3000;
 
@@ -238,7 +244,7 @@ std::vector<std::string> build_lsd_env()
 // status, -1 on failure, or -2 when it is still running at the deadline (it is
 // then left running: a foreground j9 in the lsd script must not be killed).
 i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
-                     bool truncate_log, bool stock_lsd_sched,
+                     bool truncate_log,
                      const std::vector<std::string> *custom_env, i32 timeout_ms = -1)
 {
 	i32 flags = O_WRONLY | O_CREAT | (truncate_log ? O_TRUNC : O_APPEND);
@@ -255,11 +261,6 @@ i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
 	inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGMASK;
 	inh.pgroup = SPAWN_NEWPGROUP;
 	sigemptyset(&inh.sigmask);
-	if (stock_lsd_sched) {
-		inh.flags |= SPAWN_EXPLICIT_SCHED;
-		inh.policy = SCHED_RR;
-		inh.param.sched_priority = kStockJ9Prio;
-	}
 
 	std::vector<char *> argv;
 	for (const std::string &a : args)
@@ -353,7 +354,7 @@ bool stage_j9_runtime(const std::string &sd)
 	return true;
 }
 
-bool build_lsd_script(const char *out_path, const std::string *aa_jar_path, bool write_pid)
+bool build_lsd_script(const char *out_path, const std::string *aa_jar_path)
 {
 	std::string script;
 	const char *used = "/lsd/lsd.sh";
@@ -386,24 +387,29 @@ bool build_lsd_script(const char *out_path, const std::string *aa_jar_path, bool
 	replace_all(script, kTimeLoggerLine, "[ -x \"$TIMELOGGER\" ] && $TIMELOGGER \"Before J9 start\"");
 	replace_all(script, kJ9Cmd, kTmpJ9Cmd);
 
-	if (write_pid) {
-		// Capture the backgrounded /tmp/j9 PID into kTmpJ9Pid so we can verify it is alive.
-		usize search = 0;
-		while ((search = script.find(kTmpJ9Cmd, search)) != std::string::npos) {
-			usize eol = script.find('\n', search);
-			usize line_end = (eol == std::string::npos) ? script.size() : eol;
-			usize trim = line_end;
-			while (trim > search && (script[trim - 1] == '\r' || script[trim - 1] == ' ' || script[trim - 1] == '\t'))
-				trim--;
-			if (trim > search && script[trim - 1] == '&') {
-				std::string pid_line = std::string("\n  echo $! > ") + kTmpJ9Pid;
-				script.insert(line_end, pid_line);
-				search = line_end + pid_line.size() + 1;
-			} else {
-				search = line_end;
-			}
-		}
+	// Do not start j9 here: record its argv and environment (aa_j9) and let
+	// start_j9_at_stock_prio() spawn it. A process spawned at prio 9 loads at
+	// prio 9 (spawn() waits for that), and NavCore etc. at 10-12 READY starve
+	// the load for good on the single core: pidin showed "(Loading) 9r READY"
+	// with the launcher REPLY-blocked on procnto.
+	usize search = 0;
+	while ((search = script.find(kTmpJ9Cmd, search)) != std::string::npos) {
+		usize eol = script.find('\n', search);
+		usize line_end = (eol == std::string::npos) ? script.size() : eol;
+		usize trim = line_end;
+		while (trim > search && (script[trim - 1] == '\r' || script[trim - 1] == ' ' || script[trim - 1] == '\t'))
+			trim--;
+		if (trim > search && script[trim - 1] == '&')
+			script.erase(trim - 1, 1);   // run the recorder in the foreground
+		script.replace(search, std::strlen(kTmpJ9), kJ9RecordFn);
+		search += std::strlen(kJ9RecordFn);
 	}
+	std::string fn = std::string("\n") + kJ9RecordFn + "() {\n"
+	                 "  env > " + kTmpJ9Env + "\n"
+	                 "  for a in \"$@\"; do print -r -- \"$a\"; done > " + kTmpJ9Args + "\n"
+	                 "}\n";
+	usize first_eol = script.find('\n');
+	script.insert(first_eol == std::string::npos ? 0 : first_eol, fn);
 
 	if (!write_all(out_path, script, 0755))
 		return false;
@@ -532,6 +538,92 @@ void wait_and_show_hmi_displayable(i32 j9_pid)
 	lm_close();
 }
 
+bool read_lines(const char *path, std::vector<std::string> &out)
+{
+	std::string text;
+	if (!read_all(path, text))
+		return false;
+	usize pos = 0;
+	while (pos < text.size()) {
+		usize eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		std::string line = text.substr(pos, eol - pos);
+		if (!line.empty() && line[line.size() - 1] == '\r')
+			line.erase(line.size() - 1);
+		out.push_back(line);
+		pos = eol + 1;
+	}
+	return true;
+}
+
+// Start /tmp/j9 with the argv / environment the lsd script recorded, at the
+// stock j9 priority (RR 9) without starving its load: spawn it held
+// (SPAWN_HOLD: stopped before its first instruction) at our own priority, so
+// the load runs at 64r, then move its only thread to RR 9 and continue it.
+// Writes kTmpJ9Pid. Returns the pid, or -1.
+i32 start_j9_at_stock_prio()
+{
+	std::vector<std::string> args, env;
+	if (!read_lines(kTmpJ9Args, args) || args.empty()) {
+		std::fprintf(stderr, "FAIL: %s missing or empty (the lsd script did not reach j9)\n", kTmpJ9Args);
+		return -1;
+	}
+	if (!read_lines(kTmpJ9Env, env))
+		std::fprintf(stderr, "WARN: %s missing, j9 gets the launcher's environment\n", kTmpJ9Env);
+
+	i32 out = open(kTmpLsdLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	i32 in = open("/dev/null", O_RDONLY);
+	i32 fd_map[3] = {
+		in >= 0 ? in : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+	};
+	struct inheritance inh;
+	std::memset(&inh, 0, sizeof(inh));
+	inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGMASK | SPAWN_HOLD;
+	inh.pgroup = SPAWN_NEWPGROUP;
+	sigemptyset(&inh.sigmask);
+
+	std::vector<char *> argv;
+	argv.push_back(const_cast<char *>(kTmpJ9));
+	for (std::string &a : args)
+		argv.push_back(const_cast<char *>(a.c_str()));
+	argv.push_back(nullptr);
+	std::vector<char *> envp;
+	for (std::string &e : env)
+		if (!e.empty())
+			envp.push_back(const_cast<char *>(e.c_str()));
+	envp.push_back(nullptr);
+
+	std::printf("aa_hmi: spawning %s held (%u args)\n", kTmpJ9, (unsigned)args.size());
+	unsigned t0 = log_ms();
+	pid_t pid = spawn(kTmpJ9, 3, fd_map, &inh, argv.data(), env.empty() ? environ : envp.data());
+	i32 err = errno;
+	if (out >= 0)
+		close(out);
+	if (in >= 0)
+		close(in);
+	if (pid < 0) {
+		std::fprintf(stderr, "FAIL: spawn %s: %s\n", kTmpJ9, std::strerror(err));
+		return -1;
+	}
+	struct sched_param sp;
+	std::memset(&sp, 0, sizeof(sp));
+	sp.sched_priority = kStockJ9Prio;
+	i32 sched_rc = SchedSet(pid, 1, SCHED_RR, &sp);
+	i32 sched_err = errno;
+	i32 cont_rc = kill(pid, SIGCONT);
+	std::printf("aa_hmi: j9 pid %d loaded in %u ms, prio %d: %s, continued: %s\n", (int)pid,
+	            (unsigned)(log_ms() - t0), kStockJ9Prio,
+	            sched_rc == -1 ? std::strerror(sched_err) : "ok",
+	            cont_rc == 0 ? "ok" : std::strerror(errno));
+	char buf[16];
+	std::snprintf(buf, sizeof(buf), "%d\n", (int)pid);
+	(void)write_all(kTmpJ9Pid, buf, 0644);
+	return (i32)pid;
+}
+
 bool check_j9_alive(i32 &out_pid)
 {
 	out_pid = -1;
@@ -598,19 +690,21 @@ i32 main(i32 argc, char *argv[])
 		             sd.c_str());
 		return 1;
 	}
-	if (!build_lsd_script(kTmpLsd, &jar_src, true))
+	if (!build_lsd_script(kTmpLsd, &jar_src))
 		return 1;
 
 	unlink(kTmpJ9Pid);
+	unlink(kTmpJ9Args);
+	unlink(kTmpJ9Env);
 	std::vector<std::string> lsd_env = build_lsd_env();
 
-	// Stop existing j9 and launch patched /tmp/lsd_aa.sh from /lsd in a
-	// detached process group at stock priority 9 so runner stopping android_auto
-	// leaves j9 alone.
+	// Stop existing j9, run the patched /tmp/lsd_aa.sh from /lsd for j9's
+	// command line, and start j9 in a detached process group at stock priority
+	// 9 so the runner stopping android_auto leaves j9 alone.
 	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, jar_src.c_str());
 	std::fflush(stdout);
 	i32 slay_rc = run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true,
-	                               false, nullptr, kLsdScriptTimeoutMs);
+	                               nullptr, kLsdScriptTimeoutMs);
 	std::printf("aa_hmi: slay j9 done (rc=%d)\n", slay_rc);
 	mirror_lsd_log_to_sd(sd);
 	std::printf("aa_hmi: waiting for %s open=0\n", kDsiDbgPath);
@@ -623,8 +717,11 @@ i32 main(i32 argc, char *argv[])
 	if (chdir("/lsd") != 0)
 		std::fprintf(stderr, "WARN: chdir /lsd: %s\n", std::strerror(errno));
 	std::printf("aa_hmi: running %s\n", kTmpLsd);
-	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, true, &lsd_env, kLsdScriptTimeoutMs);
+	// at our own priority: the script only computes j9's command line
+	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, &lsd_env, kLsdScriptTimeoutMs);
 	std::printf("aa_hmi: %s returned rc=%d\n", kTmpLsd, rc);
+	if (rc == 0)
+		(void)start_j9_at_stock_prio();
 	usleep(1500 * 1000);
 	mirror_lsd_log_to_sd(sd);
 
@@ -643,9 +740,12 @@ i32 main(i32 argc, char *argv[])
 		std::fprintf(stderr, "aa_hmi: attempting fallback restart of stock HMI via /tmp/j9...\n");
 		wait_dsi_channel_closed();
 		unregister_hmi_displayables();
-		if (build_lsd_script(kTmpLsdFallback, nullptr, true)) {
-			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env,
-			                       kLsdScriptTimeoutMs);
+		if (build_lsd_script(kTmpLsdFallback, nullptr)) {
+			unlink(kTmpJ9Args);
+			unlink(kTmpJ9Env);
+			if (run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, &lsd_env,
+			                     kLsdScriptTimeoutMs) == 0)
+				(void)start_j9_at_stock_prio();
 			usleep(1500 * 1000);
 			mirror_lsd_log_to_sd(sd);
 			i32 fb_pid = -1;
