@@ -13,10 +13,16 @@
 #define LM_TIMEOUT_NS 20000000000ULL /* showScreen's devctl budget */
 
 static int lm_fd = -1;
+static u64 lm_timeout_ns = LM_TIMEOUT_NS;
+
+void lm_set_timeout_ms(u32 ms)
+{
+	lm_timeout_ns = ms ? (u64)ms * 1000000ULL : LM_TIMEOUT_NS;
+}
 
 static int arm_timeout(void)
 {
-	u64 timeout = LM_TIMEOUT_NS;
+	u64 timeout = lm_timeout_ns;
 
 	return TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
 	                    NULL, &timeout, NULL) == -1 ? errno : 0;

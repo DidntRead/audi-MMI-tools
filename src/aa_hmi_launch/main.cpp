@@ -26,6 +26,7 @@
 
 extern "C" {
 #include "lmgr.h"
+#include "log.h"
 #include "lmstate.h"
 }
 
@@ -54,6 +55,7 @@ constexpr i32 kHmiShowTimeoutMs = 45000;
 constexpr i32 kHmiShowPollStepMs = 250;
 constexpr i32 kLsdScriptTimeoutMs = 20000; // the script backgrounds j9 and returns
 constexpr i32 kLsdScriptPollStepMs = 100;
+constexpr u32 kLmUnregisterTimeoutMs = 3000;
 constexpr i32 kHmiMainCid = 16; // IDisplayManager.displayableMapping[0]
 constexpr i32 kHmiRseCid = 36;  // IDisplayManager.displayableMapping[15]
 
@@ -445,11 +447,18 @@ void unregister_hmi_displayables()
 		std::fprintf(stderr, "WARN: lm_open failed: %s (%d)\n", std::strerror(rc), rc);
 		return;
 	}
+	// A layer manager still busy with the killed j9 can sit on a request for
+	// the full 20 s; the restarted j9 must not wait behind that.
+	lm_set_timeout_ms(kLmUnregisterTimeoutMs);
+	unsigned t0 = log_ms();
 	int rc_main = lm_unregister_displayable(kHmiMainCid);
-	std::printf("aa_hmi: layermanager unregister cid=%d (rc=%d)\n", kHmiMainCid, rc_main);
+	std::printf("aa_hmi: layermanager unregister cid=%d (rc=%d) in %llu ms\n", kHmiMainCid, rc_main,
+	            (unsigned long long)(unsigned)(log_ms() - t0));
+	t0 = log_ms();
 	int rc_rse = lm_unregister_displayable(kHmiRseCid);
-	if (rc_rse == 0)
-		std::printf("aa_hmi: layermanager unregister cid=%d (rc=0)\n", kHmiRseCid);
+	std::printf("aa_hmi: layermanager unregister cid=%d (rc=%d) in %llu ms\n", kHmiRseCid, rc_rse,
+	            (unsigned long long)(unsigned)(log_ms() - t0));
+	lm_set_timeout_ms(0);
 	lm_close();
 }
 
@@ -590,7 +599,10 @@ i32 main(i32 argc, char *argv[])
 	                               false, nullptr, kLsdScriptTimeoutMs);
 	std::printf("aa_hmi: slay j9 done (rc=%d)\n", slay_rc);
 	mirror_lsd_log_to_sd(sd);
+	std::printf("aa_hmi: waiting for %s open=0\n", kDsiDbgPath);
+	unsigned t_dsi = log_ms();
 	wait_dsi_channel_closed();
+	std::printf("aa_hmi: DSI wait done in %u ms\n", (unsigned)(log_ms() - t_dsi));
 	std::printf("aa_hmi: unregistering HMI displayables\n");
 	unregister_hmi_displayables();
 

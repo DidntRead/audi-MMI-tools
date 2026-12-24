@@ -41,6 +41,8 @@ struct lm_vfb {
 /* All return 0 on success or an errno value (devctl/open/write status).
  * Each devctl gets a 20 s send+reply timeout (ETIMEDOUT), like showScreen's. */
 int  lm_open(void);
+/* Per-request reply budget; 0 restores the default (20 s, the HMI's own). */
+void lm_set_timeout_ms(u32 ms);
 void lm_close(void);
 int  lm_check_version(int *major, int *minor);
 /* Returns the raw devctl status; *result gets the server's data[4]
