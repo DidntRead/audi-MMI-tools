@@ -15,10 +15,9 @@ import java.util.ArrayList;
  * Full-screen video host screen for Android Auto on P1001.
  * Switches between CONTEXT_DVD_VIDEO_ONLY (48) and CONTEXT_HMI_DVD_VIDEO (2)
  * when popins appear/disappear so popins render cleanly over live video.
- * Until the phone's video arrives it shows a "connect a phone" page: the
- * connection steps 1..N (android_auto's PROGRESS lines: done green, current
- * amber, pending grey, failed red) and the current step's name. Without a
- * session BACK leaves.
+ * Until the phone's video arrives it shows a "connect a phone" page: a
+ * title and one line with the current connection step (android_auto's
+ * PROGRESS lines). Without a session BACK leaves.
  * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
  */
 public class AndroidAutoScreen extends ScreenWidget {
@@ -28,13 +27,9 @@ public class AndroidAutoScreen extends ScreenWidget {
     private final DisplayControllerWidget dc;
     private LabelWidget title;
     private LabelWidget hint;
-    private LabelWidget[] steps;
 
-    private static final int MAX_STEPS = 9;
-    private static final int STEP_W = 40;
     private static final int COL_DONE = 0xFF5CCB7A;
     private static final int COL_CURRENT = 0xFFF0C040;
-    private static final int COL_PENDING = 0xFF4A4F57;
     private static final int COL_FAILED = 0xFFFF8070;
     private static final int COL_HINT = -7829368;
 
@@ -55,23 +50,11 @@ public class AndroidAutoScreen extends ScreenWidget {
             this.hint.setText("Connect a phone by USB to start");
             this.add(this.title);
             this.add(this.hint);
-            this.steps = new LabelWidget[MAX_STEPS];
-            for (int i = 0; i < MAX_STEPS; i++) {
-                LabelWidget l = new LabelWidget(0, 260, STEP_W, 40);
-                l.setAlignment(2, 5);
-                l.setFonts(FontFactory.getFonts(1, 0));
-                l.setPaints(paint(COL_PENDING));
-                l.setText(String.valueOf(i + 1));
-                l.setVisible(false);
-                this.steps[i] = l;
-                this.add(l);
-            }
             this.applyProgress();
             this.showPlaceholder(!AndroidAutoLink.isVideoUp());
         } catch (Throwable t) {
             this.title = null;
             this.hint = null;
-            this.steps = null;
             AndroidAutoLink.log("AndroidAutoScreen placeholder failed: " + t);
         }
         this.dc = new DisplayControllerWidget() {
@@ -114,7 +97,6 @@ public class AndroidAutoScreen extends ScreenWidget {
     }
 
     private boolean placeholderOn;
-    private int stepsShown;
 
     /** Returns true when the placeholder's visibility changed. */
     private boolean showPlaceholder(boolean on) {
@@ -128,38 +110,19 @@ public class AndroidAutoScreen extends ScreenWidget {
             this.hint.setVisible(on);
             changed = true;
         }
-        if (this.steps != null) {
-            for (int i = 0; i < this.steps.length; i++) {
-                boolean v = on && i < this.stepsShown;
-                if (this.steps[i].isVisible() != v) {
-                    this.steps[i].setVisible(v);
-                    changed = true;
-                }
-            }
-        }
         return changed;
     }
 
-    /** Lays the step digits and the hint out from AndroidAutoLink's last PROGRESS. */
+    /** Sets the step line from AndroidAutoLink's last PROGRESS. */
     private void applyProgress() {
-        if (this.hint == null || this.steps == null) {
+        if (this.hint == null) {
             return;
         }
         int[] p = AndroidAutoLink.getProgress();
         int done = p[0];
-        int total = p[1] > MAX_STEPS ? MAX_STEPS : p[1];
+        int total = p[1];
         boolean failed = p[2] != 0;
         String text = AndroidAutoLink.getProgressText();
-        this.stepsShown = total;
-        int x0 = 400 - total * STEP_W / 2;
-        for (int i = 0; i < this.steps.length; i++) {
-            LabelWidget l = this.steps[i];
-            int col = i < done ? COL_DONE
-                    : i == done ? (failed ? COL_FAILED : COL_CURRENT) : COL_PENDING;
-            l.setBounds(x0 + i * STEP_W, 260, STEP_W, 40);
-            l.setPaints(paint(col));
-            l.setVisible(this.placeholderOn && i < total);
-        }
         if (total <= 0 || done == 0 && !failed) {
             this.hint.setPaints(paint(COL_HINT));
             this.hint.setText("Connect a phone by USB to start");

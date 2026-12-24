@@ -191,8 +191,8 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `EV_MENU` (1093), which `AndroidAutoSystemSMM` sends to the AA screen.
   Until the phone's video arrives that screen shows a connect-a-phone page:
   "Connect a phone by USB to start" (BACK leaves while no session is up),
-  then the connection steps as digits 1–7 (done green, current amber,
-  pending grey, failed red) with "Step N of 7: <step>" under them.
+  then one line with the current connection step: "Step N of 7: <step>"
+  (amber), or "<step> failed - replug the phone" (red).
   `android_auto` sends them as `PROGRESS <done> <total> <failed> <text>`
   on the control socket whenever its step model (`done_steps`, the same as
   its own status screen) changes, and replays the last one when the overlay
