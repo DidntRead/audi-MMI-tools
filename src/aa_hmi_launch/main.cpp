@@ -56,6 +56,9 @@ constexpr i32 kHmiShowPollStepMs = 250;
 constexpr i32 kLsdScriptTimeoutMs = 20000; // the script backgrounds j9 and returns
 constexpr i32 kLsdScriptPollStepMs = 100;
 constexpr u32 kLmUnregisterTimeoutMs = 3000;
+
+std::string g_sd; // card path, for mirroring lsd_aa.log while waiting
+void mirror_lsd_log_to_sd(const std::string &sd);
 constexpr i32 kHmiMainCid = 16; // IDisplayManager.displayableMapping[0]
 constexpr i32 kHmiRseCid = 36;  // IDisplayManager.displayableMapping[15]
 
@@ -272,8 +275,12 @@ i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
 		use_env = envp.data();
 	}
 
+	if (timeout_ms >= 0)
+		std::printf("aa_hmi: spawning %s\n", argv[argv.size() - 2]);
 	pid_t pid = spawn(argv[0], 3, fd_map, &inh, argv.data(), use_env);
 	i32 err = errno;
+	if (timeout_ms >= 0 && pid >= 0)
+		std::printf("aa_hmi: spawned pid %d\n", (int)pid);
 	if (out >= 0)
 		close(out);
 	if (in >= 0)
@@ -300,6 +307,12 @@ i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
 		}
 		usleep((useconds_t)(kLsdScriptPollStepMs * 1000));
 		waited += kLsdScriptPollStepMs;
+		if (waited % 5000 == 0)
+		{
+			std::printf("aa_hmi: pid %d still running after %d ms\n", (int)pid, waited);
+			if (!g_sd.empty())
+				mirror_lsd_log_to_sd(g_sd);
+		}
 	}
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -564,6 +577,7 @@ i32 main(i32 argc, char *argv[])
 	// after the last fflush is lost when the launcher hangs or is killed
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
 	std::string sd = argv[1];
+	g_sd = sd;
 	std::string jar_src = sd + "/aa/aa_hmi.jar";
 	std::string bin_src = sd + "/apps/android_auto";
 
