@@ -52,6 +52,8 @@ constexpr i32 kDsiCloseTimeoutMs = 5000;
 constexpr i32 kDsiPollStepMs = 50;
 constexpr i32 kHmiShowTimeoutMs = 45000;
 constexpr i32 kHmiShowPollStepMs = 250;
+constexpr i32 kLsdScriptTimeoutMs = 20000; // the script backgrounds j9 and returns
+constexpr i32 kLsdScriptPollStepMs = 100;
 constexpr i32 kHmiMainCid = 16; // IDisplayManager.displayableMapping[0]
 constexpr i32 kHmiRseCid = 36;  // IDisplayManager.displayableMapping[15]
 
@@ -227,9 +229,12 @@ std::vector<std::string> build_lsd_env()
 // Spawn a command in its own detached process group with an empty signal mask
 // and stdin/stdout/stderr redirected so child background processes (j9) never
 // inherit runner's fds or process group.
+// Waits for the command at most timeout_ms (< 0: no limit). Returns its exit
+// status, -1 on failure, or -2 when it is still running at the deadline (it is
+// then left running: a foreground j9 in the lsd script must not be killed).
 i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
                      bool truncate_log, bool stock_lsd_sched,
-                     const std::vector<std::string> *custom_env)
+                     const std::vector<std::string> *custom_env, i32 timeout_ms = -1)
 {
 	i32 flags = O_WRONLY | O_CREAT | (truncate_log ? O_TRUNC : O_APPEND);
 	i32 out = open(log_path, flags, 0644);
@@ -276,11 +281,23 @@ i32 run_detached_cmd(const std::vector<std::string> &args, const char *log_path,
 		return -1;
 	}
 	i32 st = 0;
-	while (waitpid(pid, &st, 0) < 0) {
-		if (errno != EINTR) {
+	for (i32 waited = 0;;) {
+		pid_t r = waitpid(pid, &st, timeout_ms < 0 ? 0 : WNOHANG);
+		if (r == pid)
+			break;
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
 			std::fprintf(stderr, "FAIL: waitpid %s: %s\n", argv[0], std::strerror(errno));
 			return -1;
 		}
+		if (waited >= timeout_ms) {
+			std::fprintf(stderr, "WARN: %s still running after %d ms, not waiting for it\n",
+			             argv[argv.size() - 2], timeout_ms);
+			return -2;
+		}
+		usleep((useconds_t)(kLsdScriptPollStepMs * 1000));
+		waited += kLsdScriptPollStepMs;
 	}
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -534,6 +551,9 @@ i32 main(i32 argc, char *argv[])
 		std::fprintf(stderr, "usage: %s <sd_path> [android_auto args...]\n", argv[0]);
 		return 2;
 	}
+	// stdout goes to a file on the card: without line buffering every step
+	// after the last fflush is lost when the launcher hangs or is killed
+	std::setvbuf(stdout, nullptr, _IOLBF, 0);
 	std::string sd = argv[1];
 	std::string jar_src = sd + "/aa/aa_hmi.jar";
 	std::string bin_src = sd + "/apps/android_auto";
@@ -566,18 +586,31 @@ i32 main(i32 argc, char *argv[])
 	// leaves j9 alone.
 	std::printf("aa_hmi: restarting /tmp/j9 (prio %d) with %s\n", kStockJ9Prio, jar_src.c_str());
 	std::fflush(stdout);
-	run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true, false, nullptr);
+	i32 slay_rc = run_detached_cmd({"/bin/ksh", "-c", "slay -f j9 2>/dev/null || true"}, kTmpLsdLog, true,
+	                               false, nullptr, kLsdScriptTimeoutMs);
+	std::printf("aa_hmi: slay j9 done (rc=%d)\n", slay_rc);
+	mirror_lsd_log_to_sd(sd);
 	wait_dsi_channel_closed();
+	std::printf("aa_hmi: unregistering HMI displayables\n");
 	unregister_hmi_displayables();
 
 	if (chdir("/lsd") != 0)
 		std::fprintf(stderr, "WARN: chdir /lsd: %s\n", std::strerror(errno));
-	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, true, &lsd_env);
+	std::printf("aa_hmi: running %s\n", kTmpLsd);
+	i32 rc = run_detached_cmd({"/bin/ksh", kTmpLsd}, kTmpLsdLog, false, true, &lsd_env, kLsdScriptTimeoutMs);
+	std::printf("aa_hmi: %s returned rc=%d\n", kTmpLsd, rc);
 	usleep(1500 * 1000);
 	mirror_lsd_log_to_sd(sd);
 
 	i32 j9_pid = -1;
-	bool alive = (rc == 0) && check_j9_alive(j9_pid);
+	// -2: the script still runs (j9 in the foreground); the pid file decides
+	bool alive = (rc == 0 || rc == -2) && check_j9_alive(j9_pid);
+	if (!alive && rc == -2) {
+		// no pid file (j9 not backgrounded): never start a second j9 next to it
+		std::printf("aa_hmi: %s still running, no j9 pid; waiting for cid=%d\n", kTmpLsd, kHmiMainCid);
+		alive = true;
+		j9_pid = -1;
+	}
 	if (!alive) {
 		std::fprintf(stderr, "FAIL: /tmp/j9 did not start cleanly (rc=%d, pid=%d)\n", rc, j9_pid);
 		dump_file_to_stderr(kTmpLsdLog);
@@ -585,7 +618,8 @@ i32 main(i32 argc, char *argv[])
 		wait_dsi_channel_closed();
 		unregister_hmi_displayables();
 		if (build_lsd_script(kTmpLsdFallback, nullptr, true)) {
-			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env);
+			(void)run_detached_cmd({"/bin/ksh", kTmpLsdFallback}, kTmpLsdLog, false, true, &lsd_env,
+			                       kLsdScriptTimeoutMs);
 			usleep(1500 * 1000);
 			mirror_lsd_log_to_sd(sd);
 			i32 fb_pid = -1;
