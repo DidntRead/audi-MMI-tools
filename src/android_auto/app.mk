@@ -22,7 +22,7 @@ CLIPS_android_auto    := c13_h264_480.h264
 LIBS_android_auto     := -Lbuild/mbedtls-sh4 -lmbedtls -lusbdi -lgf
 CXXFLAGS_android_auto := $(AA_INC) -Isrc/common/buttons
 
-TESTS += test_android_auto test_rgi test_ctrl
+TESTS += test_android_auto test_rgi test_ctrl test_swipe
 build/test_android_auto: tests/test_android_auto.cpp $(AA_CORE) src/android_auto/unit_cfg.cpp $(call common,log) \
     build/mbedtls-host/libmbedtls.a $(AA_CERT)/.done
 TESTFLAGS_test_android_auto := $(AA_INC)
@@ -32,6 +32,8 @@ build/test_ctrl: tests/test_ctrl.cpp src/android_auto/ctrl.cpp src/android_auto/
     src/android_auto/rgi.cpp src/android_auto/rgi.h src/android_auto/aa_types.h $(call common,log)
 TESTFLAGS_test_ctrl := -Isrc/android_auto
 TESTLIBS_test_ctrl  := -lpthread
+build/test_swipe: tests/test_swipe.cpp src/android_auto/swipe.h
+TESTFLAGS_test_swipe := -Isrc/android_auto
 
 $(MBEDTLS)/.done: src/common/mbedtls/utctime-offset.patch
 	$(call fetch,https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$(MBEDTLS_VER)/mbedtls-$(MBEDTLS_VER).tar.bz2,$(MBEDTLS_SHA),$(MBEDTLS),j)

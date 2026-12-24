@@ -43,6 +43,7 @@ enum class CmdType : u8 {
 	Quit,
 	SrcAnswer,
 	AudioMgmt,
+	Touch,      // "T D x y" / "T M x1 y1 x2 y2" / "T U x y": code 'D'|'M'|'U', a/b = (end) x/y
 };
 
 struct Cmd {

@@ -59,6 +59,16 @@ void test_parse()
 	CHECK(!ctrl::parse_line("", c));
 	CHECK(!ctrl::parse_line("K X 1", c));
 	CHECK(!ctrl::parse_line("GARBAGE", c));
+	CHECK(ctrl::parse_line("T D 120 240", c));
+	CHECK(c.type == ctrl::CmdType::Touch && c.code == 'D' && c.a == 120 && c.b == 240);
+	CHECK(ctrl::parse_line("T M 120 240 180 250", c));
+	CHECK(c.type == ctrl::CmdType::Touch && c.code == 'M' && c.a == 180 && c.b == 250);
+	CHECK(ctrl::parse_line("T U 300 250", c));
+	CHECK(c.code == 'U' && c.a == 300 && c.b == 250);
+	CHECK(ctrl::parse_line("T U", c));
+	CHECK(c.code == 'U' && c.a == -1 && c.b == -1);
+	CHECK(!ctrl::parse_line("T M 1 2", c));
+	CHECK(!ctrl::parse_line("T X 1 2", c));
 }
 
 void test_keymap_and_format()

@@ -32,6 +32,10 @@ Before the video, and after it, the MMI shows a status page.
     deinterlacing; `0` leaves it untouched.
   - `touch=`: `0` (default) omits the touchscreen from `InputSourceService`
     so Android Auto uses rotary focus-ring mode; `1` advertises a touchscreen.
+  - `swipe=`: `1` (default) turns the touch pad's swipes on the AA screen
+    (from aa_hmi) into D-pad up/down/left/right, one step per swipe; `0` off.
+    `swipe_px=N` is the minimum horizontal travel in screen pixels (default
+    120; vertical is 7/12 of it), `swipe_flip=x|y|xy` mirrors an axis.
   - `hmi=`: `1` runs `android_auto` headless for Phase 2 HMI integration
     (`aa_hmi.jar` owns the screen/displayables; `android_auto` skips
     displayable 40 and toggles VCAP 0 capture only when the HMI sends
@@ -236,6 +240,17 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     key pressed there.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
     volume knob's turn stays with the MMI.
+  - The touch pad: `KbdHandlerDSI` posts its DSI key-panel touches and
+    moves as touch-screen events (`TouchEvent` 10901/10902, `MoveEvent`
+    10464, screen-scaled), which `IRootWindowImpl` and `KeyEventDistributor`
+    hand to the current screen [inferred: decompiled P1001 classes]. On the
+    AA screen with a session up, `AndroidAutoScreen` forwards them as
+    `T D x y` / `T M x1 y1 x2 y2` / `T U x y`; `android_auto` (`swipe.h`)
+    makes a stroke a D-pad press when its dominant axis covers 120 px
+    across or 70 px down, at least 1.5× the other axis, within 1 s. Taps
+    and drags do nothing. One log line per stroke (`touchpad: up (dx 4,
+    dy -132, 9 moves, 310 ms)` or `ignored`). Built, not yet confirmed on
+    the car.
   - Android Auto's own exit ("Return to Audi", `VIDEO_FOCUS_NATIVE`) sends
     `HIDE` and returns to the native HMI.
   - When `aa_hmi.jar` is connected on `127.0.0.1:37001`, `ch8` hardware

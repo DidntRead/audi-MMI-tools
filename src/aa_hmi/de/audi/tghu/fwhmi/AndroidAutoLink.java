@@ -246,6 +246,25 @@ public final class AndroidAutoLink {
         send("K M 0 " + dir + " 0");
     }
 
+    private static boolean touchSeen;
+
+    /**
+     * The touch pad on the AA screen (KbdHandlerDSI posts it as touch-screen
+     * events): 'D' down / 'U' up at (x, y), 'M' move from (x, y) to (x2, y2).
+     * android_auto turns strokes into D-pad swipes (swipe.h).
+     */
+    public static void sendTouch(char kind, int x, int y, int x2, int y2) {
+        if (!touchSeen) {
+            touchSeen = true;
+            log("touch pad: first event " + kind + " " + x + "," + y);
+        }
+        if (kind == 'M') {
+            send("T M " + x + " " + y + " " + x2 + " " + y2);
+        } else {
+            send("T " + kind + " " + x + " " + y);
+        }
+    }
+
     private static void handleLine(String raw) {
         try {
             int start = 0;

@@ -3,6 +3,8 @@ package de.audi.tghu.fwhmi;
 import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.event.JoystickEvent;
 import de.audi.atip.hmi.event.KeyEvent;
+import de.audi.atip.hmi.event.MoveEvent;
+import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.event.WheelButtonEvent;
 import de.audi.tghu.hmi.view.DisplayControllerWidget;
 import de.audi.tghu.hmi.view.LabelWidget;
@@ -264,6 +266,45 @@ public class AndroidAutoScreen extends ScreenWidget {
         } catch (Throwable ignored) {
         }
         super.keyReleased(ev);
+    }
+
+    // The touch pad reaches the current screen as touch-screen events
+    // (KbdHandlerDSI -> IRootWindowImpl -> KeyEventDistributor). With a
+    // session up they go to android_auto, which turns swipes into D-pad.
+    public void touchScreenPressed(TouchEvent ev) {
+        try {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
+                AndroidAutoLink.sendTouch('D', ev.getX(), ev.getY(), 0, 0);
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.touchScreenPressed(ev);
+    }
+
+    public void touchScreenPositionMoved(MoveEvent ev) {
+        try {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
+                AndroidAutoLink.sendTouch('M', ev.startX(), ev.startY(), ev.endX(), ev.endY());
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.touchScreenPositionMoved(ev);
+    }
+
+    public void touchScreenReleased(TouchEvent ev) {
+        try {
+            if (ev != null && AndroidAutoLink.isSessionUp()) {
+                AndroidAutoLink.sendTouch('U', ev.getX(), ev.getY(), 0, 0);
+                ev.consume();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.touchScreenReleased(ev);
     }
 
     public void keyMoved(JoystickEvent ev) {
