@@ -15,8 +15,9 @@ import java.util.ArrayList;
  * Full-screen video host screen for Android Auto on P1001.
  * Switches between CONTEXT_DVD_VIDEO_ONLY (48) and CONTEXT_HMI_DVD_VIDEO (2)
  * when popins appear/disappear so popins render cleanly over live video.
- * Without a session (entered from the Main Menu tile) it shows a
- * "connect a phone" text instead, and BACK leaves.
+ * Until the phone's video arrives it shows a "connect a phone" page: a
+ * title and one line with the current connection step (android_auto's
+ * PROGRESS lines). Without a session BACK leaves.
  * Java 1.1/1.2 compatible for IBM J9 2.3 (CDC/Foundation 1.0).
  */
 public class AndroidAutoScreen extends ScreenWidget {
@@ -26,6 +27,11 @@ public class AndroidAutoScreen extends ScreenWidget {
     private final DisplayControllerWidget dc;
     private LabelWidget title;
     private LabelWidget hint;
+
+    private static final int COL_DONE = 0xFF5CCB7A;
+    private static final int COL_CURRENT = 0xFFF0C040;
+    private static final int COL_FAILED = 0xFFFF8070;
+    private static final int COL_HINT = -7829368;
 
     public AndroidAutoScreen(int screenId) {
         super(screenId);
@@ -44,7 +50,8 @@ public class AndroidAutoScreen extends ScreenWidget {
             this.hint.setText("Connect a phone by USB to start");
             this.add(this.title);
             this.add(this.hint);
-            this.showPlaceholder(!AndroidAutoLink.isSessionUp());
+            this.applyProgress();
+            this.showPlaceholder(!AndroidAutoLink.isVideoUp());
         } catch (Throwable t) {
             this.title = null;
             this.hint = null;
@@ -85,9 +92,16 @@ public class AndroidAutoScreen extends ScreenWidget {
         return false;
     }
 
+    private static SolidPaint[][] paint(int colour) {
+        return new SolidPaint[][]{{new SolidPaint(0), new SolidPaint(colour)}};
+    }
+
+    private boolean placeholderOn;
+
     /** Returns true when the placeholder's visibility changed. */
     private boolean showPlaceholder(boolean on) {
-        boolean changed = false;
+        boolean changed = this.placeholderOn != on;
+        this.placeholderOn = on;
         if (this.title != null && this.title.isVisible() != on) {
             this.title.setVisible(on);
             changed = true;
@@ -99,10 +113,46 @@ public class AndroidAutoScreen extends ScreenWidget {
         return changed;
     }
 
+    /** Sets the step line from AndroidAutoLink's last PROGRESS. */
+    private void applyProgress() {
+        if (this.hint == null) {
+            return;
+        }
+        int[] p = AndroidAutoLink.getProgress();
+        int done = p[0];
+        int total = p[1];
+        boolean failed = p[2] != 0;
+        String text = AndroidAutoLink.getProgressText();
+        if (total <= 0 || done == 0 && !failed) {
+            this.hint.setPaints(paint(COL_HINT));
+            this.hint.setText("Connect a phone by USB to start");
+        } else if (failed) {
+            this.hint.setPaints(paint(COL_FAILED));
+            this.hint.setText(text + " failed - replug the phone");
+        } else if (done >= total) {
+            this.hint.setPaints(paint(COL_DONE));
+            this.hint.setText(text);
+        } else {
+            this.hint.setPaints(paint(COL_CURRENT));
+            this.hint.setText("Step " + (done + 1) + " of " + total + ": " + text);
+        }
+    }
+
+    public static void onProgress(int done, int total, boolean failed, String text) {
+        AndroidAutoScreen s = activeInstance;
+        if (s != null) {
+            s.applyProgress();
+            if (s.placeholderOn) {
+                s.repaintNow();
+            }
+        }
+    }
+
     public void connected(boolean reinit, int[] partialPopups) {
         this.videoReady = AndroidAutoLink.isVideoUp();
         this.popinsUp = hasPopins();
-        this.showPlaceholder(!AndroidAutoLink.isSessionUp());
+        this.applyProgress();
+        this.showPlaceholder(!AndroidAutoLink.isVideoUp());
         super.connected(reinit, partialPopups);
         activeInstance = this;
         AndroidAutoLink.sendShown(true);
@@ -121,21 +171,23 @@ public class AndroidAutoScreen extends ScreenWidget {
         AndroidAutoScreen s = activeInstance;
         if (s != null) {
             s.videoReady = on;
-            s.updateContext();
-        }
-    }
-
-    public static void onSessionChanged(boolean up) {
-        AndroidAutoScreen s = activeInstance;
-        if (s != null) {
-            boolean changed = s.showPlaceholder(!up);
-            AndroidAutoLink.log("placeholder " + (up ? "off" : "on") + (changed ? "" : " (unchanged)"));
+            // the page stays up until the video arrives (the last steps
+            // happen after the session is up)
+            boolean changed = s.showPlaceholder(!on);
+            AndroidAutoLink.log("placeholder " + (on ? "off" : "on") + (changed ? "" : " (unchanged)"));
             s.updateContext();
             if (changed) {
                 // setVisible(false) only clears the labels' drawables: without
                 // a repaint the HMI layer keeps the text over the video
                 s.repaintNow();
             }
+        }
+    }
+
+    public static void onSessionChanged(boolean up) {
+        AndroidAutoScreen s = activeInstance;
+        if (s != null) {
+            s.updateContext();
         }
     }
 
@@ -158,7 +210,7 @@ public class AndroidAutoScreen extends ScreenWidget {
     private void updateContext() {
         try {
             this.dc.switchToModelContext();
-            if (getDesiredContextID() != HMIService.CONTEXT_DVD_VIDEO_ONLY || !AndroidAutoLink.isSessionUp()) {
+            if (getDesiredContextID() != HMIService.CONTEXT_DVD_VIDEO_ONLY || !AndroidAutoLink.isVideoUp()) {
                 this.doCheckedRepaint();
             }
         } catch (Throwable t) {

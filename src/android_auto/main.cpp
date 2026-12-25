@@ -1263,6 +1263,8 @@ int main(int argc, char *argv[])
 	unsigned last_version = ~0u, last_tail = ~0u, last_draw = 0;
 	unsigned last_hmi_mirror = log_ms();
 	int last_done = -1;
+	int last_sent_done = -1;
+	bool last_sent_failed = false;
 	unsigned step_t0 = 0;
 	bool was_ctrl_connected = false;
 	while (!quit::stopping()) {
@@ -1315,9 +1317,18 @@ int main(int argc, char *argv[])
 		Status s = snapshot();
 		unsigned tv = tail_version.load();
 		int done = done_steps(s);
+		bool failed = s.phase == aa::Phase::Failed;
 		if (done != last_done) {
 			last_done = done;
 			step_t0 = log_ms();
+		}
+		if (done != last_sent_done || failed != last_sent_failed) {
+			// aa_hmi's connect-a-phone page shows the steps (ctrl PROGRESS)
+			last_sent_done = done;
+			last_sent_failed = failed;
+			int cur = done < kNumSteps ? done : kNumSteps - 1;
+			ctrl_srv.push_progress(done, kNumSteps, failed,
+			                       done >= kNumSteps && !failed ? "Connected" : kSteps[cur].name);
 		}
 		if (screen_up && (s.version != last_version || tv != last_tail || log_ms() - last_draw >= 1000)) {
 			last_version = s.version;

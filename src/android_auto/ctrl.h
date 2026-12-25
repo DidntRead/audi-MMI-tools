@@ -65,6 +65,9 @@ std::string fmt_nav_dist(i32 dist_m);
 std::string fmt_nav_dest(i32 dest_m, i32 dest_s);
 std::string fmt_nav_road(const std::string &road);
 std::string fmt_media_state(const aa::MediaStatus &ms);
+// "PROGRESS <done> <total> <failed 0|1> <text>\n": the connection steps for
+// aa_hmi's connect-a-phone page (text: the current or failed step's name).
+std::string fmt_progress(int done, int total, bool failed, const std::string &text);
 std::string fmt_media_meta(const aa::MediaMeta &mm);
 
 // Deduplicates the 5 NAV* lines; a new NAVSTATUS clears the others.
@@ -108,6 +111,7 @@ public:
 	void push_nav(const aa::NavEvent &ev);
 	void push_media_status(const aa::MediaStatus &ms);
 	void push_media_meta(const aa::MediaMeta &mm);
+	void push_progress(int done, int total, bool failed, const std::string &text);
 
 private:
 	void run();
@@ -127,6 +131,7 @@ private:
 	int client_fd_ = -1;
 	bool session_up_ = false;
 	bool video_up_ = false;
+	std::string progress_;        // the last PROGRESS line, replayed on connect
 	bool default_rht_ = true;
 	bool nav_rht_ = true;
 	NavCache nav_cache_;

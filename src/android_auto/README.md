@@ -194,9 +194,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   opens Android Auto. `AndroidAutoMenuPatch` retargets the tile's buttons on
   screen 59 (`mainGroupsWizard`: event 1350, or 1206 with bitmap 9088) to
   `EV_MENU` (1093), which `AndroidAutoSystemSMM` sends to the AA screen.
-  Without a session that screen shows "Connect a phone by USB to start"
-  (BACK leaves); a phone that connects meanwhile replaces the text with its
-  video. The screen's conditions grey the tile out while Audi connect is
+  Until the phone's video arrives that screen shows a connect-a-phone page:
+  "Connect a phone by USB to start" (BACK leaves while no session is up),
+  then one line with the current connection step: "Step N of 7: <step>"
+  (amber), or "<step> failed - replug the phone" (red).
+  `android_auto` sends them as `PROGRESS <done> <total> <failed> <text>`
+  on the control socket whenever its step model (`done_steps`, the same as
+  its own status screen) changes, and replays the last one when the overlay
+  connects. The video replaces the page once it arrives. Built, not yet
+  confirmed on the car. The screen's conditions grey the tile out while Audi connect is
   unavailable [confirmed: the tile showed greyed out]; the patch swaps the
   tile in those condition lists for a proxy that passes visibility through
   and keeps it enabled. The wizard reads tile labels from
@@ -209,7 +215,8 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   path. The overlay's FwHMI serves those three ids from `aa_icons/<id>.png`
   in the jar instead (own artwork: a phone casting to a screen,
   `tools/icons/aa_tile.py`, rendered by `make aa-icons`), and falls back to
-  the stock image when that fails. Built, not yet confirmed on the car.
+  the stock image when that fails [confirmed: all three states on the
+  unit, `docs/img/aa-main-menu.png` shows the highlight].
   The tile is enabled and opens AA [confirmed: aa-hmi.log `main menu: 2
   Audi connect tile(s)`, then `inScreen=true` from the tile], and without a
   phone it shows the "Connect a phone" page [confirmed].
