@@ -258,8 +258,20 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   srv-starter) is open. So once the new HMI is up and `*.4444` listens
   again, the launcher stops EncodeStream (SIGTERM, then SIGKILL), waits
   2 s in case its parent starts one, and otherwise starts it again with
-  its arguments at RR 10 (held spawn, as j9) (`aa_hmi_out.log`: `restarting
-  EncodeStream`, `restarted as pid N`). A restart from an earlier build
+  its arguments at RR 10 (held spawn, as j9). After the restart the
+  connection is ESTABLISHED again with EncodeStream blocked in REPLY, and
+  the unit drops from 100 % to 11–34 % with the restarted HMI running
+  [confirmed: `aa_state_net.txt`, `pidin` and slog `CPU:` lines of one run].
+  The new HMI opened 4444 after ~34 s in that run; in another the launcher
+  gave up waiting at 37 s (one `netstat` takes ~1 s at 100 % CPU), so
+  EncodeStream kept spinning and `hbhogs` showed io-pkt-v4-hc at 40–53 %
+  and EncodeStream at 11–15 % [confirmed: launcher log, slog]. So the wait
+  now runs in a copy of the launcher (`aa_hmi --encodestream <sd>`, started
+  before the exec of android_auto, no zombie): `netstat` every 3 s for up
+  to 3 min (`var/aa_hmi_encodestream.log`: `port 4444 listening after N ms
+  (N polls); restarting EncodeStream`, `restarted as pid N`). The slog's
+  `hbhogs:` lines (written by the unit when the load stays above 95 %)
+  name the busy threads. A restart from an earlier build
   left the radio with only the AMI and CD sources [confirmed: car run], so
   check the sources after it. Patching EncodeStream's read loop
   in RAM instead does not work: a write through `/proc/<pid>/as` fails with

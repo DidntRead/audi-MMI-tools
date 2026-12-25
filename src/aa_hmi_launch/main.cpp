@@ -685,8 +685,14 @@ i32 start_j9(const std::vector<std::string> &base_env)
 constexpr const char *kEncodeStreamName = "EncodeStream";
 constexpr const char *kTmpEncInfo = "/tmp/encodestream_aa.txt";
 constexpr i32 kEncodeStreamPrio = 10;          // stock: 10r (pidin)
-constexpr i32 kEncPortWaitMs = 10000;
-constexpr i32 kEncPollStepMs = 250;
+// The restarted HMI opened 4444 after ~34 s in one run; in another the
+// launcher gave up at 37 s and the unit stayed at 100 %. One netstat takes
+// ~1 s at 100 % CPU, so the wait runs in a copy of the launcher (`aa_hmi
+// --encodestream <sd>`, started before the exec of android_auto) and polls
+// every 3 s for up to 3 min, by the clock.
+constexpr unsigned kEncPortWaitMs = 180000;
+constexpr unsigned kEncPollStepMs = 3000;
+constexpr const char *kEncWatchArg = "--encodestream";
 // The stock command line (pidin arg, P1001), if pidin gives none
 const char *const kEncodeStreamDefault[] = {
 	"/bin/EncodeStream", "-inputfile", "/dev/shmem/sss/audiostream.pcm",
@@ -819,21 +825,28 @@ void restart_encode_stream()
 	}
 	unsigned t0 = log_ms();
 	bool listening = false;
-	for (i32 waited = 0; waited <= kEncPortWaitMs; waited += kEncPollStepMs) {
+	unsigned polls = 0;
+	for (;;) {
+		unsigned p0 = log_ms();
+		polls++;
 		if ((listening = encoder_port_listening()))
 			break;
-		usleep((useconds_t)(kEncPollStepMs * 1000));
+		if (log_ms() - t0 >= kEncPortWaitMs)
+			break;
+		unsigned took = log_ms() - p0;
+		if (took < kEncPollStepMs)
+			usleep((useconds_t)((kEncPollStepMs - took) * 1000));
 	}
 	if (!listening) {
-		std::printf("aa_hmi: voice encoder port 4444 not listening after %u ms: EncodeStream left alone\n",
-		            (unsigned)(log_ms() - t0));
+		std::printf("aa_hmi: voice encoder port 4444 not listening after %u ms (%u polls): EncodeStream "
+		            "left alone\n", (unsigned)(log_ms() - t0), polls);
 		return;
 	}
 	if (args.empty() || args[0].empty() || args[0][0] != '/')
 		args.assign(kEncodeStreamDefault,
 		            kEncodeStreamDefault + sizeof(kEncodeStreamDefault) / sizeof(kEncodeStreamDefault[0]));
-	std::printf("aa_hmi: port 4444 listening after %u ms; restarting EncodeStream pid %d (%u args)\n",
-	            (unsigned)(log_ms() - t0), (int)pid, (unsigned)args.size());
+	std::printf("aa_hmi: port 4444 listening after %u ms (%u polls); restarting EncodeStream pid %d "
+	            "(%u args)\n", (unsigned)(log_ms() - t0), polls, (int)pid, (unsigned)args.size());
 	kill((pid_t)pid, SIGTERM);
 	for (i32 i = 0; i < 10 && pid_alive(pid); i++)
 		usleep(100 * 1000);
@@ -855,6 +868,41 @@ void restart_encode_stream()
 	}
 	i32 np = spawn_at_prio(args, kEncodeStreamPrio);
 	std::printf("aa_hmi: EncodeStream restarted as pid %d (prio %d)\n", (int)np, kEncodeStreamPrio);
+}
+
+// Starts `<self> --encodestream <sd>` detached, no zombie, at our own
+// priority, its output in <sd>/var/aa_hmi_encodestream.log: it outlives the
+// exec of android_auto below.
+void start_encode_stream_watch(const char *self, const std::string &sd)
+{
+	std::string log = sd + "/var/aa_hmi_encodestream.log";
+	i32 out = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	i32 in = open("/dev/null", O_RDONLY);
+	i32 fd_map[3] = {
+		in >= 0 ? in : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+		out >= 0 ? out : SPAWN_FDCLOSED,
+	};
+	struct inheritance inh;
+	std::memset(&inh, 0, sizeof(inh));
+	inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
+	inh.pgroup = SPAWN_NEWPGROUP;
+	sigemptyset(&inh.sigmask);
+	std::string self_s = self;
+	std::string arg = kEncWatchArg;
+	char *argv[] = {const_cast<char *>(self_s.c_str()), const_cast<char *>(arg.c_str()),
+	                const_cast<char *>(sd.c_str()), nullptr};
+	pid_t pid = spawn(argv[0], 3, fd_map, &inh, argv, environ);
+	i32 err = errno;
+	if (out >= 0)
+		close(out);
+	if (in >= 0)
+		close(in);
+	if (pid < 0)
+		std::fprintf(stderr, "WARN: EncodeStream watch: spawn %s: %s\n", argv[0], std::strerror(err));
+	else
+		std::printf("aa_hmi: EncodeStream watch started as pid %d (var/aa_hmi_encodestream.log)\n",
+		            (int)pid);
 }
 
 bool check_j9_alive(i32 &out_pid)
@@ -897,6 +945,12 @@ i32 main(i32 argc, char *argv[])
 	if (argc < 2) {
 		std::fprintf(stderr, "usage: %s <sd_path> [android_auto args...]\n", argv[0]);
 		return 2;
+	}
+	if (argc >= 3 && std::strcmp(argv[1], kEncWatchArg) == 0) {
+		// the background copy: wait for the new HMI's 4444, restart EncodeStream
+		std::setvbuf(stdout, nullptr, _IOLBF, 0);
+		restart_encode_stream();
+		return 0;
 	}
 	// stdout goes to a file on the card: without line buffering every step
 	// after the last fflush is lost when the launcher hangs or is killed
@@ -1000,7 +1054,7 @@ i32 main(i32 argc, char *argv[])
 	std::printf("aa_hmi: /tmp/j9 running (pid=%d)\n", j9_pid);
 	std::fflush(stdout);
 	if (wait_and_show_hmi_displayable(j9_pid))
-		restart_encode_stream();
+		start_encode_stream_watch(argv[0], sd);
 	mirror_lsd_log_to_sd(sd);
 
 	std::string var_dir = sd + "/var";
