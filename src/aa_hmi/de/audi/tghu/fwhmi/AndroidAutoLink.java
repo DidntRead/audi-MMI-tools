@@ -41,6 +41,8 @@ public final class AndroidAutoLink {
     private static boolean inScreen;
     private static int activeHardkey = 5; // KBD_FCC_NAV default
     private static boolean navActive;
+    /** The first NAVTURN after each NAVSTATUS has been logged. */
+    private static boolean navTurnLogged;
     private static int progressDone;
     private static int progressTotal;
     private static boolean progressFailed;
@@ -430,12 +432,23 @@ public final class AndroidAutoLink {
         invokeLaterSafe(new Runnable() {
             public void run() {
                 try {
-                    if (isExternalNavAllowed()) {
-                        ClusterService cs = ClusterService.getInstance();
+                    boolean allowed = isExternalNavAllowed();
+                    ClusterService cs = ClusterService.getInstance();
+                    if (allowed) {
                         cs.updateRGIString(rgi);
                         cs.updateTurnToStreet(road);
                     }
-                } catch (Throwable ignored) {
+                    boolean first;
+                    synchronized (LOCK) {
+                        first = !navTurnLogged;
+                        navTurnLogged = true;
+                    }
+                    if (first) {
+                        log("NAVTURN first since NAVSTATUS: " + (allowed ? "sent" : "not allowed")
+                                + "," + clusterState(cs));
+                    }
+                } catch (Throwable t) {
+                    log("NAVTURN failed: " + t);
                 }
             }
         });
@@ -473,6 +486,15 @@ public final class AndroidAutoLink {
         return out;
     }
 
+    /** ClusterViewMode's state on one line, for the log. */
+    private static String clusterState(ClusterService cs) {
+        try {
+            return cs.getClusterViewMode().toString().replace('\n', ',');
+        } catch (Throwable t) {
+            return " view mode: " + t;
+        }
+    }
+
     private static boolean isExternalNavAllowed() {
         boolean active;
         synchronized (LOCK) {
@@ -489,14 +511,22 @@ public final class AndroidAutoLink {
             public void run() {
                 try {
                     boolean active = (status == 1 || status == 2);
+                    boolean rg = DSIResponseContainer.getInstance().isRgActive();
+                    ClusterService cs = ClusterService.getInstance();
                     if (active) {
-                        if (!DSIResponseContainer.getInstance().isRgActive()) {
-                            ClusterService.getInstance().setExternalGuidance(true);
+                        if (!rg) {
+                            cs.setExternalGuidance(true);
                         }
                     } else {
-                        ClusterService.getInstance().setExternalGuidance(false);
+                        cs.setExternalGuidance(false);
                     }
-                } catch (Throwable ignored) {
+                    synchronized (LOCK) {
+                        navTurnLogged = false;
+                    }
+                    log("NAVSTATUS " + status + ": stock guidance " + rg + ", external "
+                            + cs.isExternalGuidance() + "," + clusterState(cs));
+                } catch (Throwable t) {
+                    log("NAVSTATUS " + status + " failed: " + t);
                 }
             }
         });
