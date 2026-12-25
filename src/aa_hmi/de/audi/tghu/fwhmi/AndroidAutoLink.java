@@ -233,6 +233,7 @@ public final class AndroidAutoLink {
     }
 
     private static void onDisconnect() {
+        AndroidAutoAudio.releaseAll();
         boolean wasInScreen;
         boolean wasNavActive;
         synchronized (LOCK) {
@@ -441,6 +442,8 @@ public final class AndroidAutoLink {
                         }
                     }
                 });
+            } else if (line.startsWith("AM ")) {
+                AndroidAutoAudio.handle(line.substring(3));
             }
             // AAM STATE / AAM META accepted and ignored until Phase 3 media UI
         } catch (Throwable t) {
