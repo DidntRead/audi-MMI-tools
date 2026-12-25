@@ -327,12 +327,13 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     are forwarded as they happen, and any popin is closed. Short
     steering-wheel `PTT` triggers Google Assistant (`kKeyMic`). Keys with no
     AA keycode in `ctrl::KeyMap` (e.g. `CAR`, long `PTT`) are swallowed.
-  - The steering wheel's roller presses (HMI keycodes 20 `INC_ROLLER_LEFT`
-    and 21 `INC_ROLLER_RIGHT`) stay with the stock HMI, so the wheel's mute
-    mutes as usual. 21 used to be sent as `kKeyMic`, so mute started Google
-    Assistant [confirmed: the user's observation; `key 21` in `aa-hmi.log`].
-    `aa-hmi.log`: `key 21 -> native HMI (wheel roller press, mute)`. Built,
-    not yet confirmed on the car.
+  - The mute keys stay with the stock HMI, so mute works as usual: the
+    volume knob's press (HMI keycode 16 `INC_VOL_ENTER`) and the steering
+    wheel's roller presses (20 `INC_ROLLER_LEFT`, 21 `INC_ROLLER_RIGHT`).
+    16 used to be sent as `kKeyTogglePlay` and 21 as `kKeyMic`, so the
+    wheel's mute started Google Assistant [confirmed: the user's
+    observation; `key 21` in `aa-hmi.log`]. `aa-hmi.log`: `key 16 -> native
+    HMI (mute)`. Built, not yet confirmed on the car.
   - The one exception is `MENU`, HMI keycode 34 [confirmed: `key 34` in
     `aa-hmi.log`; stock `ApplicationManagerGUI` binds 34 to button 14, which
     fires event 107, and state 214 takes 107 to the Main Menu (state 175)]:

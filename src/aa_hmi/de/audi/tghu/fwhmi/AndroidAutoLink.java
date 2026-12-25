@@ -716,15 +716,17 @@ public final class AndroidAutoLink {
     private static final int KEY_SETUP = 8;
     private static final int KEY_PTT = 18;
     /**
-     * The steering wheel's roller presses (KeyEvent INC_ROLLER_LEFT 20 /
-     * INC_ROLLER_RIGHT 21). One of them is the wheel's mute, so both stay
-     * with the stock HMI: mute works as without Android Auto.
+     * The mute keys stay with the stock HMI, so mute works as without
+     * Android Auto: the volume knob's press (KeyEvent INC_VOL_ENTER 16) and
+     * the steering wheel's roller presses (INC_ROLLER_LEFT 20 /
+     * INC_ROLLER_RIGHT 21; one of them is the wheel's mute).
      */
+    private static final int KEY_VOL_PRESS = 16;
     private static final int KEY_ROLLER_LEFT = 20;
     private static final int KEY_ROLLER_RIGHT = 21;
 
     private static boolean isStockKey(int code) {
-        return code == KEY_ROLLER_LEFT || code == KEY_ROLLER_RIGHT;
+        return code == KEY_VOL_PRESS || code == KEY_ROLLER_LEFT || code == KEY_ROLLER_RIGHT;
     }
 
     /**
@@ -795,7 +797,7 @@ public final class AndroidAutoLink {
             }
             int code = ev.getKeyCode();
             if (isStockKey(code)) {
-                log("key " + code + " -> native HMI (wheel roller press, mute)");
+                log("key " + code + " -> native HMI (mute)");
                 return false;
             }
             // Short PTT (18) triggers Google Assistant on press

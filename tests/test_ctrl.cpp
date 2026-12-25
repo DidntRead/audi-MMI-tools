@@ -104,6 +104,7 @@ void test_keymap_and_format()
 	CHECK_EQ(km.lookup(15), aa::kKeyBack);
 	CHECK_EQ(km.lookup(17), aa::kKeyEnter);
 	CHECK_EQ(km.lookup(18), aa::kKeyMic);
+	CHECK_EQ(km.lookup(16), 0u);                  // the volume knob's press: stock (mute)
 	CHECK_EQ(km.lookup(20), 0u);                  // the wheel's roller presses: stock (mute)
 	CHECK_EQ(km.lookup(21), 0u);
 	CHECK_EQ(km.lookup(34), aa::kKeyHome);

@@ -194,11 +194,11 @@ KeyMap::KeyMap()
 	keys[13] = aa::kKeyPrev;
 	keys[14] = aa::kKeyNext;
 	keys[15] = aa::kKeyBack;
-	keys[16] = aa::kKeyTogglePlay;
 	keys[17] = aa::kKeyEnter;
 	keys[18] = aa::kKeyMic;
-	// 20 / 21, the steering wheel's roller presses (one is its mute), stay
-	// with the stock HMI (aa_hmi passes them through)
+	// 16 (the volume knob's press) and 20 / 21 (the steering wheel's roller
+	// presses, one is its mute) stay with the stock HMI, which mutes
+	// (aa_hmi passes them through)
 	keys[34] = aa::kKeyHome;    // MENU (short press; long press stays in the HMI)
 }
 
