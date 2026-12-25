@@ -129,7 +129,11 @@ public final class ClusterService {
 
     private void b() {
         this.c.log(10000000, 262313, this.m, this.l);
-        if (this.m && this.l) {
+        // Overlay change: under external guidance (Android Auto) the turn's
+        // street shows whenever there is one. Stock shows it only with the
+        // bar graph near the turn, and the current street (520) otherwise,
+        // which Android Auto leaves empty.
+        if (this.m && (this.l || this.externalGuidance)) {
             ((ChoiceModelApp)((Object)this.b.getModel(525))).setValue(1);
         } else {
             ((ChoiceModelApp)((Object)this.b.getModel(525))).setValue(0);
@@ -309,7 +313,9 @@ public final class ClusterService {
 
     public void updateExternalTravel(int n2, int n3) {
         if (n3 > 0) {
-            long l2 = System.currentTimeMillis() + (long)n3 * 1000L;
+            // The HMI's clock, as stock TripHandler uses for its ETA: the
+            // system clock (currentTimeMillis) is 1970 after a cold boot.
+            long l2 = SysApp.getCurrentTime() + (long)n3 * 1000L;
             this.a(true, l2, n2);
         } else {
             this.a(false, 0L, 0);

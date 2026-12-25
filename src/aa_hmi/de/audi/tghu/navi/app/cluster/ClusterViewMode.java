@@ -162,6 +162,16 @@ public class ClusterViewMode {
                     this.f.setValue(2);
                     break;
                 }
+                // Overlay change: the map (MOST) favoured but not ready, as
+                // under Android Auto's guidance where Audi's own map has no
+                // route: show the arrows (RGI) instead of the compass. Stock
+                // stays in the compass here, although from RGI it already
+                // stays in RGI while MOST is not ready (case 1).
+                if (this.c == 2 && this.d) {
+                    this.a.log(1000000, "ClusterViewMode#refreshViewMode() - MOST not ready, switch to RGI");
+                    this.f.setValue(1);
+                    break;
+                }
                 this.a.log(1000000, "ClusterViewMode#refreshViewMode() - stay in COMPASS!");
             }
         }

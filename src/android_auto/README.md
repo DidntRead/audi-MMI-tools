@@ -119,7 +119,14 @@ Before the video, and after it, the MMI shows a status page.
   (`hasVisiblePopupInSlot` 0–2) when `FwHMI` reports a popin, in
   `showPartialPopups` / `hidePartialPopups`, and every 150 ms while
   connected (`aa-hmi.log`: `Audi window up (poll: popins false, partial
-  popup true)`). Built, not yet confirmed on the car.
+  popup true)`). Climate, seats and volume now show over the video
+  [confirmed: the user saw them on the car]. The volume window had no
+  background of its own and was hard to read over the video [confirmed:
+  the user's observation]. Its background bitmaps (`PartialPopupWidget`'s
+  `COMPOSITE_BG_*`) are drawn over Audi's dark screens. A dark grey box
+  (`AndroidAutoPopups.visibleBounds`, the union of the visible popups'
+  bounds) now sits behind it (`popup backdrop x,y w×h`). Built, not yet
+  confirmed on the car.
 - **Night mode from Audi's map:** the map's own day/night decision is
   system model 283 (0 day, 1 night): `Context.switchDayNight` takes the
   map setup (0 day, 1 night, 2 automatic) and in automatic the car's light
@@ -407,11 +414,24 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   failed (245 times in ~25 s, 84 in ~46 s). A new session now drops
   encrypted frames that come before its own handshake ends, for up to 8 s
   (`aa: encrypted frame … left over from the phone's previous session`).
-- The cluster's turn arrows stopped after the reconnect in the 91-min run,
-  while android_auto kept getting `nav: turn` lines [confirmed: car log;
-  the user saw the cluster]. The street name in the cluster was blank
-  before that. aa_hmi now logs each `NAVSTATUS`, the first `NAVTURN` after
-  it and the cluster view mode (`NAVSTATUS 1: stock guidance …`).
+- Cluster guidance showed only the compass, with a blank street and a
+  wrong arrival time [confirmed: the user saw the cluster]. The log showed
+  `currentViewMode: COMPASS, favoredViewMode: MOST, rgiValid: true,
+  mostValid: false` on every `NAVTURN` [confirmed: aa-hmi.log]. Three
+  causes and fixes in the overlay's cluster classes (built, not yet
+  confirmed on the car):
+  - The cluster favours the map (MOST). Audi's map is not ready under
+    Android Auto. Stock `ClusterViewMode` then stays in the compass,
+    although from RGI it would stay in RGI. Now it switches to RGI when
+    the map is not ready.
+  - Street: model 525 picks the turn's street (152) only while the bar
+    graph shows near the turn. Otherwise it picks the current street (520),
+    which Android Auto leaves empty. The phone does send the turn's street
+    (`nav: turn … road='…'`). Under external guidance 525 now follows the
+    turn's street alone.
+  - Arrival time: it came from `System.currentTimeMillis()`, which is 1970
+    after a cold boot. It now uses `SysApp.getCurrentTime()`, the HMI clock
+    that stock `TripHandler` uses for its own ETA [inferred: P1001 classes].
 - Stock, without the 800 setup, the DM642 shows nothing from an 800-wide coded picture.
 - Ack pacing at a fixed 25 fps makes the phone queue frames (4–7 fps, growing lag).
 - Once, the rear camera stopped working at the end of a run
