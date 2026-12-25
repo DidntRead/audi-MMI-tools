@@ -206,6 +206,7 @@ public:
 
 	// what the phone saw
 	bool version_req = false, auth_ok = false, focus = false, bye_answered = false;
+	bool fatal_alert = false;        // the HU's TLS alert came
 	u16 version_major = 0;
 	std::vector<u8> discovery;
 	std::map<u8, int> open_status;
@@ -344,6 +345,10 @@ public:
 			int r;
 			while ((r = mbedtls_ssl_read(&tls.ssl, buf, sizeof(buf))) > 0)
 				plain.insert(plain.end(), buf, buf + r);
+			if (r == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
+				fatal_alert = true;
+				return;
+			}
 			CHECK(r == MBEDTLS_ERR_SSL_WANT_READ);
 		}
 		if (as.add(f.channel, f.flags, plain.data(), plain.size()) != aap::Assembler::Result::Done)
@@ -1243,6 +1248,98 @@ void test_unit_cfg(const std::string &crt, const std::string &key)
 
 } // namespace
 
+// A record that will not decrypt: the session fails and passes mbedTLS's
+// fatal alert on to the phone. The next session on the
+// same link drops the old session's encrypted frames until its own
+// handshake ends, and fails if that takes too long.
+void test_decrypt_recovery(const std::string &crt, const std::string &key)
+{
+	CHECK_EQ(aap::plausible_header(nullptr, 0), -1);
+	const u8 hdr_ok[] = {3, 0x0b, 0x2e, 0xc8, 0x17, 0x03, 0x03};
+	const u8 hdr_tls[] = {3, 0x0b, 0x2e, 0xc8, 0x16, 0x03, 0x03};
+	const u8 hdr_ch[] = {0x41, 0x0b, 0x00, 0x10};
+	const u8 hdr_big[] = {3, 0x0b, 0xff, 0xff};
+	const u8 hdr_first[] = {3, 0x09, 0x10, 0x00, 0, 0, 0x20, 0, 0x17, 0x03, 0x03};
+	CHECK_EQ(aap::plausible_header(hdr_ok, 3), -1);
+	CHECK_EQ(aap::plausible_header(hdr_ok, sizeof hdr_ok), 1);
+	CHECK_EQ(aap::plausible_header(hdr_ok, 4), 1);    // no payload bytes yet
+	CHECK_EQ(aap::plausible_header(hdr_tls, sizeof hdr_tls), 0);
+	CHECK_EQ(aap::plausible_header(hdr_ch, sizeof hdr_ch), 0);
+	CHECK_EQ(aap::plausible_header(hdr_big, sizeof hdr_big), 0);
+	CHECK_EQ(aap::plausible_header(hdr_first, sizeof hdr_first), 1);   // 8-byte header
+
+	Phone old;
+	CHECK(old.tls.init(crt, key));
+	old.tls.out = &old.junk;
+	aa::Config cfg;
+	{
+		aa::Session hu(cfg, old);
+		old.hu = &hu;
+		CHECK(hu.start(crt, key));
+		for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+			old.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK(!hu.alert_sent());
+		pb::Writer open;
+		open.si(1, -1).i(2, 3);
+		old.msg(3, aap::kEncrypted | aap::kControl, 7, open.buf);
+		old.flush();
+		// one damaged byte inside a record
+		old.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(3000, 0x41));
+		old.to_hu[100] ^= 0x01;
+		old.flush();
+		CHECK(hu.phase() == aa::Phase::Failed);
+		CHECK(hu.alert_sent());
+		CHECK(hu.stats().error.find("MAC") != std::string::npos);
+		CHECK(old.fatal_alert);                        // the phone's TLS read it as a fatal alert
+		old.hu = nullptr;
+	}
+
+	// the phone kept its session: its frames reach a new head unit session
+	auto stale = [&](aa::Session &hu) {
+		old.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(500, 0x42));
+		std::vector<u8> b;
+		b.swap(old.to_hu);
+		hu.rx(b.data(), b.size());
+	};
+	{
+		Phone ph;
+		CHECK(ph.tls.init(crt, key));
+		ph.tls.out = &ph.junk;
+		aa::Session hu(cfg, ph);
+		ph.hu = &hu;
+		CHECK(hu.start(crt, key));
+		stale(hu);                                     // before VERSION_RESPONSE
+		CHECK(hu.phase() == aa::Phase::Version);
+		std::vector<u8> b;
+		b.swap(ph.to_hu);                              // VERSION_RESPONSE only
+		hu.rx(b.data(), b.size());
+		CHECK(hu.phase() == aa::Phase::Handshake);
+		stale(hu);                                     // during the handshake
+		for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+			ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK(!hu.alert_sent());
+	}
+	{
+		Phone ph;                                      // never answers
+		CHECK(ph.tls.init(crt, key));
+		ph.tls.out = &ph.junk;
+		aa::Session hu(cfg, ph);
+		ph.hu = &hu;
+		CHECK(hu.start(crt, key));
+		stale(hu);
+		ph.clock += 7999;
+		hu.tick();
+		CHECK(hu.phase() == aa::Phase::Version);
+		ph.clock += 1;
+		hu.tick();
+		CHECK(hu.phase() == aa::Phase::Failed);
+		CHECK(hu.stats().error.find("previous session") != std::string::npos);
+		CHECK(!hu.alert_sent());
+	}
+}
+
 int main(int argc, char **argv)
 {
 	const char *prog = argv[0];
@@ -1268,6 +1365,7 @@ int main(int argc, char **argv)
 	test_host_acks(c, k);
 	test_v16_features(c, k);
 	test_unit_cfg(c, k);
+	test_decrypt_recovery(c, k);
 	{
 		std::string chk = aa::chachapoly_self_check();
 		CHECK_STR(chk.c_str(), "");

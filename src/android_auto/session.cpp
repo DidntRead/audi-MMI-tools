@@ -174,6 +174,11 @@ bool pb_sub_u(const u8 *p, usize n, u32 sub, u32 field, u64 &v)
 }
 
 constexpr unsigned kPongWarnMs = 10000;
+// Encrypted frames before our TLS handshake ended come from the phone's
+// previous session on the same accessory link (it kept sending after ours
+// failed). They are dropped; the handshake gets this long from the first
+// of them before the session fails.
+constexpr unsigned kStaleWaitMs = 8000;
 
 u16 be16(const u8 *p)
 {
@@ -447,12 +452,50 @@ void Session::rx(const u8 *p, usize n)
 	if (phase_ == Phase::Failed || phase_ == Phase::Idle)
 		return;
 	stats_.rx_bytes += n;
+	rx_ring_n_[rx_ring_pos_] = (u32)n;
+	rx_ring_ms_[rx_ring_pos_] = host_.now_ms();
+	rx_ring_pos_ = (rx_ring_pos_ + 1) % kRxRing;
 	auto r = decoder_.feed(p, n, [this](const aap::Frame &f) {
 		if (phase_ != Phase::Failed)
 			on_frame(f);
 	});
 	if (r == aap::Decoder::Result::Bad)
 		fail("framing: a frame larger than the protocol allows (stream out of step)");
+}
+
+void Session::log_decrypt_fail(const aap::Frame &f)
+{
+	char hx[64], nx[40], ring[160];
+	usize hp = 0, np = 0, rp = 0;
+	usize show = f.size < 16 ? f.size : 16;
+	for (usize i = 0; i < show && hp + 3 < sizeof(hx); i++)
+		hp += (usize)std::snprintf(hx + hp, sizeof(hx) - hp, "%s%02x", i ? " " : "",
+		                           (unsigned)f.payload[i]);
+	hx[hp] = 0;
+	usize nshow = f.after_n < 8 ? f.after_n : 8;
+	for (usize i = 0; i < nshow && np + 3 < sizeof(nx); i++)
+		np += (usize)std::snprintf(nx + np, sizeof(nx) - np, "%s%02x", i ? " " : "",
+		                           (unsigned)f.after[i]);
+	nx[np] = 0;
+	// oldest first: size@ms-before-now
+	unsigned now = host_.now_ms();
+	for (unsigned k = 0; k < kRxRing && rp + 16 < sizeof(ring); k++) {
+		unsigned i = (rx_ring_pos_ + k) % kRxRing;
+		if (rx_ring_n_[i] == 0)
+			continue;
+		rp += (usize)std::snprintf(ring + rp, sizeof(ring) - rp, "%s%u@-%u",
+		                           rp ? " " : "", (unsigned)rx_ring_n_[i], now - rx_ring_ms_[i]);
+	}
+	ring[rp] = 0;
+	int next = aap::plausible_header(f.after, f.after_n);
+	log_msg("aa: TLS decrypt fail ch=%u flags=0x%02x size=%zu total=%u rx_frames=%llu "
+	        "in_pending=%zu head=[%s]: %s",
+	        (unsigned)f.channel, (unsigned)f.flags, f.size, (unsigned)f.total,
+	        (unsigned long long)stats_.rx_frames, tls_.in_pending(), hx, tls_.error().c_str());
+	log_msg("aa:   next %zu byte(s) [%s]: %s; last reads (bytes@ms ago) %s", f.after_n, nx,
+	        next < 0 ? "too few to judge" : next ? "a plausible frame header (damaged in place)"
+	                                             : "no frame header (bytes lost, stream slipped)",
+	        ring);
 }
 
 void Session::on_frame(const aap::Frame &f)
@@ -462,23 +505,31 @@ void Session::on_frame(const aap::Frame &f)
 	usize n = f.size;
 	if (f.flags & aap::kEncrypted) {
 		if (!tls_.done()) {
-			fail("an encrypted frame before the TLS handshake ended");
+			if (stale_frames_ == 0) {
+				stale_since_ = host_.now_ms();
+				log_msg("aa: encrypted frame (ch %u, %zu bytes) before our TLS handshake ended: "
+				        "left over from the phone's previous session, dropping such frames for "
+				        "up to %u ms", (unsigned)f.channel, f.size, kStaleWaitMs);
+			}
+			stale_frames_++;
+			stale_bytes_ += f.size;
 			return;
 		}
 		plain_.clear();
 		if (!tls_.decrypt(f.payload, f.size, plain_)) {
-			char hx[64];
-			usize hp = 0;
-			usize show = f.size < 16 ? f.size : 16;
-			for (usize i = 0; i < show && hp + 3 < sizeof(hx); i++)
-				hp += (usize)std::snprintf(hx + hp, sizeof(hx) - hp, "%s%02x", i ? " " : "",
-				                           (unsigned)f.payload[i]);
-			hx[hp] = 0;
-			log_msg("aa: TLS decrypt fail ch=%u flags=0x%02x size=%zu total=%u rx_frames=%llu "
-			        "in_pending=%zu head=[%s]: %s",
-			        (unsigned)f.channel, (unsigned)f.flags, f.size, (unsigned)f.total,
-			        (unsigned long long)stats_.rx_frames, tls_.in_pending(), hx,
-			        tls_.error().c_str());
+			log_decrypt_fail(f);
+			// Pass mbedTLS's fatal alert on (one encrypted control frame),
+			// or the phone keeps sending records of this session on the link.
+			const std::vector<u8> &alert = tls_.alert();
+			if (!alert.empty()) {
+				std::vector<u8> out;
+				aap::put_frame(out, kChControl, aap::kEncrypted | aap::kFirst | aap::kLast, 0,
+				               alert.data(), alert.size());
+				stats_.tx_bytes += out.size();
+				host_.send(out.data(), out.size());
+				alert_sent_ = true;
+				log_msg("aa: TLS alert (%zu bytes) sent to the phone", alert.size());
+			}
 			fail(tls_.error());
 			return;
 		}
@@ -643,6 +694,9 @@ void Session::on_handshake(const u8 *p, usize n)
 		stats_.handshake_ms = host_.now_ms() - handshake_t0_;
 		stats_.suite = tls_.suite();
 		log_msg("aa: TLS up in %u ms: %s", stats_.handshake_ms, stats_.suite.c_str());
+		if (stale_frames_ > 0)
+			log_msg("aa:   %u stale frame(s), %zu bytes, from the phone's previous session dropped",
+			        stale_frames_, stale_bytes_);
 		pb::Writer w;
 		w.i(1, 0);                                       // STATUS_SUCCESS
 		send_msg(kChControl, 0, kAuthComplete, w.buf);
@@ -1149,6 +1203,14 @@ void Session::on_media_status(u16 id, const u8 *p, usize n)
 
 void Session::tick()
 {
+	if (stale_frames_ > 0 && !tls_.done() && phase_ != Phase::Failed &&
+	    host_.now_ms() - stale_since_ >= kStaleWaitMs) {
+		char why[120];
+		std::snprintf(why, sizeof(why), "the phone kept its previous session (%u stale frames, "
+		              "%zu bytes in %u ms)", stale_frames_, stale_bytes_, kStaleWaitMs);
+		fail(why);
+		return;
+	}
 	if (phase_ != Phase::Running)
 		return;
 	send_due_acks();

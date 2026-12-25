@@ -94,6 +94,7 @@ constexpr unsigned kStatsEveryMs = 10000;
 constexpr unsigned kSessionTickMs = 50;
 constexpr usize   kRxQueueMax = 8u << 20;   // bytes waiting for the session thread
 constexpr unsigned kNightCheckMs = 10000;   // day / night worked out this often
+constexpr unsigned kAlertWaitMs = 2500;    // after a TLS alert: the phone may drop the link itself
 constexpr unsigned kHeldAckMs = 5;          // a video ack held by the stream: checked this often
 constexpr unsigned kHmiLogMirrorMs = 30000; // /tmp/{aa-hmi,lsd_aa}.log -> SD every 30 s
 
@@ -613,6 +614,13 @@ private:
 			}
 			// open before its data (the phone says nothing before our
 			// VERSION_REQUEST, so data never comes first), close after it
+			if (!events.empty())
+				reconnect_at_ = 0;   // the link opened or went: nothing to wait for
+			if (reconnect_at_ != 0 && (int)(log_ms() - reconnect_at_) >= 0) {
+				reconnect_at_ = 0;
+				log_msg("session: the phone kept the link after the TLS alert, reconnecting");
+				aoa_host::reconnect("session failed");
+			}
 			for (Ev e : events)
 				if (e == Ev::Open) {
 					close_session("a new link");
@@ -652,9 +660,20 @@ private:
 					std::string why = session_->stats().error.empty()
 					                      ? aa::phase_name(ph)
 					                      : session_->stats().error;
+					bool told = session_->alert_sent();
 					close_session(why.c_str());
-					if (failed)
+					if (failed && told) {
+						// give the phone the chance to end its session and
+						// re-enumerate; reopening the link at once leaves it
+						// sending records of the old session
+						reconnect_at_ = log_ms() + kAlertWaitMs;
+						if (reconnect_at_ == 0)
+							reconnect_at_ = 1;
+						log_msg("session: waiting up to %u ms for the phone to drop the link",
+						        kAlertWaitMs);
+					} else if (failed) {
 						aoa_host::reconnect("session failed");
+					}
 				}
 			}
 		}
@@ -680,6 +699,7 @@ private:
 	std::unique_ptr<aa::Session> session_;
 	bool nav_rht_ = true;
 	unsigned last_report_ = 0, last_log_ = 0;
+	unsigned reconnect_at_ = 0;   // log_ms() of a deferred aoa_host::reconnect, 0 = none
 	u64 last_frames_ = 0, last_bytes_ = 0, last_held_ = 0, last_wait_sum_ = 0;
 	u64 log_held_ = 0, log_frames_ = 0, log_wait_sum_ = 0;
 	u32 gps_seq_ = 0;

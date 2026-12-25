@@ -200,6 +200,10 @@ public:
 	unsigned ms_to_next(unsigned limit) const;
 	// Tell the phone we are going (BYEBYE_REQUEST), if the session is up.
 	void bye();
+	// Whether the session failed after sending the phone a TLS alert (a
+	// record from the phone would not decrypt): the phone may end its
+	// session and re-enumerate by itself.
+	bool alert_sent() const { return alert_sent_; }
 	// A touch event (INPUT_REPORT): every pointer down, `index` the one the
 	// action is about (PointerDown / PointerUp). Ignored until the phone
 	// has opened the input channel.
@@ -292,6 +296,18 @@ private:
 	bool           age_known_ = false;
 	i64        age_min_ = 0;
 	std::vector<u8> plain_;     // scratch: a frame's plaintext
+	// the last bulk IN reads (size, now_ms()), for the decrypt failure log
+	static constexpr unsigned kRxRing = 12;
+	u32            rx_ring_n_[kRxRing] = {};
+	unsigned       rx_ring_ms_[kRxRing] = {};
+	unsigned       rx_ring_pos_ = 0;
+	// encrypted frames before our TLS handshake ended: left over from the
+	// phone's previous session on this link (dropped, counted)
+	unsigned       stale_frames_ = 0;
+	unsigned       stale_since_ = 0;
+	usize          stale_bytes_ = 0;
+	bool           alert_sent_ = false;
+	void log_decrypt_fail(const aap::Frame &f);
 };
 
 } // namespace aa

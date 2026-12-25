@@ -311,8 +311,8 @@ bool Tls::encrypt(const u8 *p, usize n, std::vector<u8> &out)
 bool Tls::decrypt(const u8 *p, usize n, std::vector<u8> &out)
 {
 	d_->feed(p, n);
-	std::vector<u8> dummy;
-	d_->out = &dummy;                     // an alert we'd send: dropped
+	alert_.clear();
+	d_->out = &alert_;                    // a fatal alert mbedTLS sends on a bad record
 	for (;;) {
 		usize at = out.size();
 		out.resize(at + kReadChunk);

@@ -50,11 +50,39 @@ struct Frame {
 	u32       total;       // FIRST-only frames, else 0
 	const u8 *payload;
 	usize         size;
+	// The bytes already received after this frame (the next frame's
+	// header, if the stream is in step): for diagnostics only.
+	const u8 *after = nullptr;
+	usize     after_n = 0;
 };
 
 inline usize header_size(u8 flags)
 {
 	return (flags & kBulk) == kFirst ? 8 : 4;
+}
+
+// Whether p[0..n) starts like a frame from the phone: a channel below 16,
+// no flag bits above kEncrypted, a size within kMaxFramePayload and, for
+// an encrypted frame with its first payload bytes at hand, a TLS 1.2
+// application-data record header (17 03 03). 1 = plausible, 0 = not,
+// -1 = fewer than 4 bytes to judge by. For diagnostics after a decrypt
+// failure: a plausible next frame means the failed one was damaged in
+// place; an implausible one means bytes went missing and the stream
+// slipped.
+inline int plausible_header(const u8 *p, usize n)
+{
+	if (p == nullptr || n < 4)
+		return -1;
+	if (p[0] >= 16 || (p[1] & 0xf0) != 0)
+		return 0;
+	usize size = (usize)p[2] << 8 | p[3];
+	if (size == 0 || size > kMaxFramePayload)
+		return 0;
+	usize hs = header_size(p[1]);
+	if ((p[1] & kEncrypted) && n >= hs + 3 &&
+	    !(p[hs] == 0x17 && p[hs + 1] == 0x03 && p[hs + 2] == 0x03))
+		return 0;
+	return 1;
 }
 
 // One frame: header + payload into out (appended).
@@ -109,6 +137,8 @@ public:
 			                    (u32)h[6] << 8 | h[7] : 0;
 			f.payload = h + hs;
 			f.size = size;
+			f.after = h + hs + size;
+			f.after_n = avail - hs - size;
 			on_frame(f);
 			off += hs + size;
 		}

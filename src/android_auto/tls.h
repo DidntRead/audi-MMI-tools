@@ -46,6 +46,12 @@ public:
 	// Appends the plaintext of whatever complete records p[0..n) finishes
 	// (a record may span calls) to out.
 	bool decrypt(const u8 *p, usize n, std::vector<u8> &out);
+	// After decrypt() failed: the records mbedTLS wrote for the peer (a
+	// fatal alert, bad_record_mac for a record that would not
+	// authenticate), encrypted with our side's keys; empty if none. It
+	// takes a sequence number, so nothing we encrypt after it would
+	// authenticate on the peer either.
+	const std::vector<u8> &alert() const { return alert_; }
 
 	// The last mbedTLS error as text, and the negotiated suite.
 	const std::string &error() const { return error_; }
@@ -61,6 +67,7 @@ private:
 	struct Impl;
 	std::unique_ptr<Impl> d_;
 	std::string           error_;
+	std::vector<u8>       alert_;
 
 	void set_error(const char *what, int rc);
 };

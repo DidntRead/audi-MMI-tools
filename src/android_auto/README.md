@@ -185,14 +185,15 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   `read_byte_from_socket` at 0x08042380]. EncodeStream never reconnects.
   Restarting it once the new j9 listens on 4444 brought the unit down to
   15–50 %, but left the radio with only the AMI and CD sources [confirmed:
-  car run]. So the launcher, before stopping j9, patches EncodeStream's
-  result check in RAM through `/proc/<pid>/as` (`cmp/eq #-1,r0; bt` →
-  `cmp/pl r0; bf`): a `read()` of 0 then also sleeps 5 s
-  (`src/aa_hmi_launch/encstream.h`, found by pattern, not address). The
-  patch stays until the next reboot, like the dead socket. Built, not yet
-  confirmed on the car; the P1001 binary is not yet checked against the
-  K0942 pattern (the launcher logs `read check not found` and leaves it
-  alone if it differs).
+  car run]. Patching its result check in RAM does not work: P1001's
+  EncodeStream has the K0942 code at the same address, but a write through
+  `/proc/<pid>/as` fails with EFAULT [confirmed: launcher log `patch at
+  0x0804239a failed: Server fault on msg pass`]. So the launcher, before
+  stopping j9, moves EncodeStream's threads to priority 1 RR
+  (`calm_encodestream`): the spin, and io-pkt's work for it, then only takes
+  time nothing else wants. The unit still reads 100 % busy, so `cpu: unit`
+  means nothing while it spins. Until the next reboot. Built, not yet
+  confirmed on the car.
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
@@ -312,6 +313,31 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   car yet; the card pull ends the log.
 
 **Doesn't work / open**
+- Records that fail TLS authentication (`aa: TLS decrypt fail … MAC
+  failed`), always on a large frame from the phone (8.6–12.9 KB, video or
+  a media status picture): once in a 91-min run, four times in the first
+  ~4 min of another, with the same phone (Xiaomi 23127PN0CG) and the unit
+  at 100 % CPU [confirmed: car logs]. The frame header and the TLS record
+  length agree, so the bytes were damaged or a later part was lost inside
+  the frame; which one is open. The failure log now also prints the next
+  bytes and the last bulk IN read sizes: `next … a plausible frame header`
+  = damaged in place, `no frame header` = bytes lost.
+- After such a failure the phone kept its session on the accessory link:
+  every reopened link got `VERSION_RESPONSE`, then within ~150 ms a record of
+  the old session, and failed (245 times in ~25 s, 84 in ~46 s). Only the
+  phone re-enumerating by itself ended it [confirmed: car logs]. Two
+  changes, built, not yet on the car: mbedTLS's fatal `bad_record_mac`
+  alert, which was dropped, now goes to the phone as an encrypted control
+  frame (`aa: TLS alert (… bytes) sent to the phone`), and the reconnect
+  waits 2.5 s for the phone to drop the link; a new session drops
+  encrypted frames before its own handshake ends for up to 8 s
+  (`aa: encrypted frame … left over from the phone's previous session`)
+  instead of failing at the first.
+- The cluster's turn arrows stopped after the reconnect in the 91-min run,
+  while android_auto kept getting `nav: turn` lines [confirmed: car log;
+  the user saw the cluster]. The street name in the cluster was blank
+  before that. aa_hmi now logs each `NAVSTATUS`, the first `NAVTURN` after
+  it and the cluster view mode (`NAVSTATUS 1: stock guidance …`).
 - Stock, without the 800 setup, the DM642 shows nothing from an 800-wide coded picture.
 - Ack pacing at a fixed 25 fps makes the phone queue frames (4–7 fps, growing lag).
 - Once, the rear camera stopped working at the end of a run
