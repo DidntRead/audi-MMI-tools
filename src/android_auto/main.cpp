@@ -430,10 +430,11 @@ private:
 			return;
 		const aa::Stats &s = session_->stats();
 		log_msg("session: closed (%s) in phase %s: %llu video frames, %llu KB video, "
-		        "%llu KB audio, %u pings sent / %u answered", why, aa::phase_name(session_->phase()),
+		        "%llu KB audio, %u pings sent / %u answered, %u recoveries from lost USB data "
+		        "(%u records)", why, aa::phase_name(session_->phase()),
 		        (unsigned long long)s.video_frames, (unsigned long long)(s.video_bytes >> 10),
 		        (unsigned long long)((s.audio_bytes[0] + s.audio_bytes[1] + s.audio_bytes[2]) >> 10),
-		        s.pings_sent, s.pongs);
+		        s.pings_sent, s.pongs, (unsigned)s.recoveries, (unsigned)s.records_lost);
 		u64 frames = s.video_frames;
 		std::string error = s.error;
 		session_.reset();

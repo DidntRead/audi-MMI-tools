@@ -1,4 +1,7 @@
 // tls.cpp - see tls.h.
+// The record counters (in_ctr, cur_out_ctr) are private fields; the
+// recovery after a lost record moves them (decrypt_lost, undo_alert).
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "tls.h"
 #include "types.h"
 
@@ -312,6 +315,7 @@ bool Tls::decrypt(const u8 *p, usize n, std::vector<u8> &out)
 {
 	d_->feed(p, n);
 	alert_.clear();
+	std::memcpy(out_ctr_, d_->ssl.cur_out_ctr, sizeof(out_ctr_));
 	d_->out = &alert_;                    // a fatal alert mbedTLS sends on a bad record
 	for (;;) {
 		usize at = out.size();
@@ -328,6 +332,61 @@ bool Tls::decrypt(const u8 *p, usize n, std::vector<u8> &out)
 		set_error("decrypt", rc == 0 ? MBEDTLS_ERR_SSL_CONN_EOF : rc);
 		return false;
 	}
+}
+
+void Tls::undo_alert()
+{
+	if (alert_.empty())
+		return;
+	std::memcpy(d_->ssl.cur_out_ctr, out_ctr_, sizeof(out_ctr_));
+	alert_.clear();
+}
+
+namespace {
+
+void ctr_add(u8 *ctr, u64 k)
+{
+	for (int i = 7; i >= 0 && k != 0; i--) {
+		u64 v = (u64)ctr[i] + (k & 0xff);
+		ctr[i] = (u8)v;
+		k = (k >> 8) + (v >> 8);
+	}
+}
+
+} // namespace
+
+bool Tls::decrypt_lost(const u8 *p, usize n, std::vector<u8> &out, unsigned max_lost,
+                       unsigned *lost)
+{
+	// Exactly one application-data record, or a try would wait for more.
+	if (n < 5 + 16 || p[0] != 0x17 || p[1] != 0x03 || p[2] != 0x03 ||
+	    ((usize)p[3] << 8 | p[4]) != n - 5) {
+		set_error("decrypt after a lost record", MBEDTLS_ERR_SSL_INVALID_RECORD);
+		return false;
+	}
+	u8 *ctr = d_->ssl.in_ctr;
+	u8 base[8];
+	std::memcpy(base, ctr, sizeof(base));
+	// Whatever is left of the record that failed is of no use.
+	d_->in.clear();
+	d_->in_off = 0;
+	usize at = out.size();
+	for (unsigned k = 0; k <= max_lost; k++) {
+		std::memcpy(ctr, base, sizeof(base));
+		ctr_add(ctr, k);
+		out.resize(at);
+		if (decrypt(p, n, out)) {
+			*lost = k;
+			return true;
+		}
+		d_->in.clear();
+		d_->in_off = 0;
+		if (k < max_lost)
+			undo_alert();
+	}
+	std::memcpy(ctr, base, sizeof(base));
+	out.resize(at);
+	return false;
 }
 
 std::string chachapoly_self_check()

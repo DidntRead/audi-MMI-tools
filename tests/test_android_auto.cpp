@@ -1268,30 +1268,178 @@ void test_decrypt_recovery(const std::string &crt, const std::string &key)
 	CHECK_EQ(aap::plausible_header(hdr_big, sizeof hdr_big), 0);
 	CHECK_EQ(aap::plausible_header(hdr_first, sizeof hdr_first), 1);   // 8-byte header
 
-	Phone old;
-	CHECK(old.tls.init(crt, key));
-	old.tls.out = &old.junk;
-	aa::Config cfg;
+	// encrypted_frame_start: one whole application-data record
 	{
-		aa::Session hu(cfg, old);
-		old.hu = &hu;
+		const u8 good[] = {3, 0x0b, 0x00, 0x20, 0x17, 0x03, 0x03, 0x00, 0x1b};
+		const u8 badlen[] = {3, 0x0b, 0x00, 0x20, 0x17, 0x03, 0x03, 0x00, 0x1c};
+		const u8 plain[] = {3, 0x03, 0x00, 0x20, 0x17, 0x03, 0x03, 0x00, 0x1b};
+		const u8 first[] = {3, 0x09, 0x00, 0x20, 0, 0, 0x40, 0, 0x17, 0x03, 0x03, 0x00, 0x1b};
+		CHECK_EQ(aap::encrypted_frame_start(good, sizeof good), 1);
+		CHECK_EQ(aap::encrypted_frame_start(good, 8), -1);
+		CHECK_EQ(aap::encrypted_frame_start(badlen, sizeof badlen), 0);
+		CHECK_EQ(aap::encrypted_frame_start(plain, sizeof plain), 0);
+		CHECK_EQ(aap::encrypted_frame_start(first, sizeof first), 1);
+		CHECK_EQ(aap::encrypted_frame_start(first, 12), -1);
+	}
+	// the decoder resyncs over junk once told to
+	{
+		std::vector<u8> s;
+		std::vector<u8> rec(5 + 40, 0x55);
+		rec[0] = 0x17, rec[1] = 3, rec[2] = 3, rec[3] = 0, rec[4] = 40;
+		aap::put_frame(s, 3, aap::kEncrypted | aap::kBulk, 0, rec.data(), rec.size());
+		const u8 junk[] = {0x07, 0x00, 0xff, 0xff, 0x01, 0x02, 0x03};
+		s.insert(s.end(), junk, junk + sizeof junk);
+		aap::put_frame(s, 4, aap::kEncrypted | aap::kBulk, 0, rec.data(), rec.size());
+		aap::Decoder d;
+		std::vector<u8> chans;
+		auto cb = [&](const aap::Frame &f) { chans.push_back(f.channel); };
+		CHECK(d.feed(s.data(), s.size(), cb) == aap::Decoder::Result::Bad);
+		d.reset();
+		chans.clear();
+		d.set_resync_on_bad(true);
+		for (usize i = 0; i < s.size(); i += 5)        // in small pieces
+			CHECK(d.feed(s.data() + i, std::min<usize>(5, s.size() - i), cb) ==
+			      aap::Decoder::Result::Ok);
+		CHECK_EQ(chans.size(), 2u);
+		CHECK(chans.size() == 2 && chans[1] == 4);
+		CHECK(d.take_slip());
+		CHECK(!d.take_slip());
+		CHECK_EQ(d.skipped(), (u64)sizeof junk);
+	}
+
+	aa::Config cfg;
+	// a running session with channel 3 open
+	auto up = [&](Phone &ph, aa::Session &hu) {
+		CHECK(ph.tls.init(crt, key));
+		ph.tls.out = &ph.junk;
+		ph.hu = &hu;
 		CHECK(hu.start(crt, key));
 		for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
-			old.flush();
+			ph.flush();
 		CHECK(hu.phase() == aa::Phase::Running);
-		CHECK(!hu.alert_sent());
 		pb::Writer open;
 		open.si(1, -1).i(2, 3);
-		old.msg(3, aap::kEncrypted | aap::kControl, 7, open.buf);
-		old.flush();
-		// one damaged byte inside a record
-		old.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(3000, 0x41));
-		old.to_hu[100] ^= 0x01;
-		old.flush();
+		ph.msg(3, aap::kEncrypted | aap::kControl, 7, open.buf);
+		ph.flush();
+	};
+	const u32 kOpenResp = 3u << 16 | 8;
+	auto open_again = [&](Phone &ph) {
+		pb::Writer open;
+		open.si(1, -1).i(2, 3);
+		ph.msg(3, aap::kEncrypted | aap::kControl, 7, open.buf);
+	};
+
+	// one damaged byte inside a record: skipped, the session goes on
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		int opens = ph.got[kOpenResp];
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(3000, 0x41));
+		ph.to_hu[100] ^= 0x01;
+		open_again(ph);
+		ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK_EQ(hu.stats().recoveries, 1u);
+		CHECK_EQ(hu.stats().records_lost, 1u);
+		CHECK(!hu.alert_sent());
+		CHECK(!ph.fatal_alert);
+		CHECK_EQ(ph.got[kOpenResp], opens + 1);      // our answer still authenticates
+		ph.hu = nullptr;
+	}
+	// 1024 bytes lost inside a frame (two USB packets): the next frame
+	// begins inside the span the broken header claims
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		int opens = ph.got[kOpenResp];
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(4900, 0x41));
+		ph.to_hu.erase(ph.to_hu.begin() + 512, ph.to_hu.begin() + 1536);
+		open_again(ph);
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(3000, 0x43));
+		open_again(ph);
+		ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK_EQ(hu.stats().recoveries, 1u);
+		CHECK_EQ(hu.stats().records_lost, 1u);
+		CHECK_EQ(ph.got[kOpenResp], opens + 2);
+		CHECK(!ph.fatal_alert);
+		ph.hu = nullptr;
+	}
+	// the loss takes the next frame's header with it: two records gone
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		int opens = ph.got[kOpenResp];
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(3000, 0x41));
+		usize end_a = ph.to_hu.size();
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(200, 0x42));
+		ph.to_hu.erase(ph.to_hu.begin() + (isize)end_a - 50, ph.to_hu.begin() + (isize)end_a + 10);
+		open_again(ph);
+		ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK_EQ(hu.stats().recoveries, 1u);
+		CHECK_EQ(hu.stats().records_lost, 2u);
+		CHECK_EQ(ph.got[kOpenResp], opens + 1);
+		ph.hu = nullptr;
+	}
+	// a message in fragments losing its middle: dropped, the next one comes
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		int opens = ph.got[kOpenResp];
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(9000, 0x41), 3000);
+		ph.to_hu[3100 + 200] ^= 0x80;                  // inside the second fragment
+		open_again(ph);
+		ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		CHECK_EQ(hu.stats().recoveries, 1u);
+		CHECK_EQ(ph.got[kOpenResp], opens + 1);
+		ph.hu = nullptr;
+	}
+	// nothing authenticates any more: give up after kRecoverTries frames,
+	// with the alert passed on
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		for (int i = 0; i < 7; i++) {
+			usize at = ph.to_hu.size();
+			ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(500, 0x41));
+			ph.to_hu[at + 60] ^= 0x01;
+		}
+		ph.flush();
 		CHECK(hu.phase() == aa::Phase::Failed);
+		CHECK(hu.stats().error.find("lost USB data") != std::string::npos);
 		CHECK(hu.alert_sent());
-		CHECK(hu.stats().error.find("MAC") != std::string::npos);
-		CHECK(old.fatal_alert);                        // the phone's TLS read it as a fatal alert
+		CHECK(ph.fatal_alert);
+		ph.hu = nullptr;
+	}
+	// or nothing comes: give up after kRecoverMs
+	{
+		Phone ph;
+		aa::Session hu(cfg, ph);
+		up(ph, hu);
+		ph.msg(3, aap::kEncrypted, 0x0000, std::vector<u8>(500, 0x41));
+		ph.to_hu[60] ^= 0x01;
+		ph.flush();
+		CHECK(hu.phase() == aa::Phase::Running);
+		ph.clock += 2999;
+		hu.tick();
+		CHECK(hu.phase() == aa::Phase::Running);
+		ph.clock += 1;
+		hu.tick();
+		CHECK(hu.phase() == aa::Phase::Failed);
+		CHECK(hu.stats().error.find("in time") != std::string::npos);
+		ph.hu = nullptr;
+	}
+	Phone old;                                         // its session outlives the head unit's
+	{
+		aa::Session hu(cfg, old);
+		up(old, hu);
 		old.hu = nullptr;
 	}
 

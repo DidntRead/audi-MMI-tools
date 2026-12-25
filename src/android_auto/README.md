@@ -373,25 +373,40 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
 
 **Doesn't work / open**
 - Records that fail TLS authentication (`aa: TLS decrypt fail … MAC
-  failed`), always on a large frame from the phone (8.6–12.9 KB, video or
-  a media status picture): once in a 91-min run, four times in the first
-  ~4 min of another, with the same phone (Xiaomi 23127PN0CG) and the unit
-  at 100 % CPU [confirmed: car logs]. The frame header and the TLS record
-  length agree, so the bytes were damaged or a later part was lost inside
-  the frame; which one is open. The failure log now also prints the next
-  bytes and the last bulk IN read sizes: `next … a plausible frame header`
-  = damaged in place, `no frame header` = bytes lost.
-- After such a failure the phone kept its session on the accessory link:
-  every reopened link got `VERSION_RESPONSE`, then within ~150 ms a record of
-  the old session, and failed (245 times in ~25 s, 84 in ~46 s). Only the
-  phone re-enumerating by itself ended it [confirmed: car logs]. Two
-  changes, built, not yet on the car: mbedTLS's fatal `bad_record_mac`
-  alert, which was dropped, now goes to the phone as an encrypted control
-  frame (`aa: TLS alert (… bytes) sent to the phone`), and the reconnect
-  waits 2.5 s for the phone to drop the link; a new session drops
-  encrypted frames before its own handshake ends for up to 8 s
-  (`aa: encrypted frame … left over from the phone's previous session`)
-  instead of failing at the first.
+  failed`), always on a frame from the phone while the unit runs at 100 %
+  CPU: once in a 91-min run, four times in ~4 min of another, twice in
+  ~8 min of a third [confirmed: car logs]. Cause: the USB host side loses
+  whole 512-byte packets of a bulk IN transfer [confirmed: car log]. A
+  4930-byte frame (`size=4926`) arrived as a 3906-byte read, exactly 1024
+  bytes short, and the next frame began at the following read
+  (`next … no frame header (bytes lost, stream slipped)`). Below
+  libusbdi, so android_auto can only recover from it.
+- Recovery, built and host-tested, not yet on the car. Before it, each
+  loss ended the session. The phone ignored the forwarded TLS alert and
+  kept the link both times (`the phone kept the link after the TLS alert`).
+  One of the reconnects then sat ~92 s at `phase version` until the USB
+  link broke [confirmed: car log]. Now the session stays up:
+  - mbedTLS's alert is undone (our outgoing sequence number goes back).
+  - The decoder looks for the next encrypted frame from the byte after the
+    bad frame's first. The new frame may start inside the bad one's span.
+    A frame start = channel < 16, the encrypted flag, and one TLS record
+    whose length is the frame size − 5.
+  - That frame is decrypted with the incoming sequence number moved on by
+    0–16 records.
+  - Partly assembled messages are dropped. One extra video ack is sent
+    (the phone keeps max 1 frame unacked), then an IDR is asked for.
+  - A frame header too large after the handshake also starts a resync.
+  - Log: `aa: back in step after lost USB data in … ms: N record(s)
+    skipped …`. `session: closed` counts the recoveries.
+  - It gives up after 6 frames that fail, or 3 s, with
+    `lost USB data: …`. Then the old path runs: alert, 2.5 s wait,
+    reconnect.
+- Reconnect storm: after a failure, the phone kept its session on the
+  accessory link [confirmed: car logs]. Every reopened link got
+  `VERSION_RESPONSE`, then within ~150 ms a record of the old session, and
+  failed (245 times in ~25 s, 84 in ~46 s). A new session now drops
+  encrypted frames that come before its own handshake ends, for up to 8 s
+  (`aa: encrypted frame … left over from the phone's previous session`).
 - The cluster's turn arrows stopped after the reconnect in the 91-min run,
   while android_auto kept getting `nav: turn` lines [confirmed: car log;
   the user saw the cluster]. The street name in the cluster was blank

@@ -179,6 +179,12 @@ constexpr unsigned kPongWarnMs = 10000;
 // failed). They are dropped; the handshake gets this long from the first
 // of them before the session fails.
 constexpr unsigned kStaleWaitMs = 8000;
+// After a record would not authenticate (USB packets lost below us): how
+// many records the next good one may be past it, how many frames may
+// fail to decrypt before we give up, and for how long.
+constexpr unsigned kMaxLostRecords = 16;
+constexpr unsigned kRecoverTries = 6;
+constexpr unsigned kRecoverMs = 3000;
 
 u16 be16(const u8 *p)
 {
@@ -516,21 +522,31 @@ void Session::on_frame(const aap::Frame &f)
 			return;
 		}
 		plain_.clear();
-		if (!tls_.decrypt(f.payload, f.size, plain_)) {
-			log_decrypt_fail(f);
-			// Pass mbedTLS's fatal alert on (one encrypted control frame),
-			// or the phone keeps sending records of this session on the link.
-			const std::vector<u8> &alert = tls_.alert();
-			if (!alert.empty()) {
-				std::vector<u8> out;
-				aap::put_frame(out, kChControl, aap::kEncrypted | aap::kFirst | aap::kLast, 0,
-				               alert.data(), alert.size());
-				stats_.tx_bytes += out.size();
-				host_.send(out.data(), out.size());
-				alert_sent_ = true;
-				log_msg("aa: TLS alert (%zu bytes) sent to the phone", alert.size());
+		if (decoder_.take_slip() && !recovering_) {
+			log_msg("aa: a frame header out of step (bytes lost below us), looking for the "
+			        "next frame");
+			begin_recovery();
+		}
+		if (recovering_) {
+			unsigned lost = 0;
+			if (!tls_.decrypt_lost(f.payload, f.size, plain_, kMaxLostRecords, &lost)) {
+				if (++recover_tries_ >= kRecoverTries) {
+					give_up_recovery("no record authenticated after the loss");
+					return;
+				}
+				tls_.undo_alert();
+				decoder_.resync();
+				return;
 			}
-			fail(tls_.error());
+			end_recovery(lost);
+		} else if (!tls_.decrypt(f.payload, f.size, plain_)) {
+			log_decrypt_fail(f);
+			// Bytes lost below us (the USB host controller drops whole
+			// packets under load): skip the record and get back in step
+			// instead of ending the session.
+			tls_.undo_alert();
+			begin_recovery();
+			decoder_.resync();
 			return;
 		}
 		plain = plain_.data();
@@ -547,6 +563,57 @@ void Session::on_frame(const aap::Frame &f)
 		on_message(f.channel, f.flags, assembler_.message(f.channel));
 		return;
 	}
+}
+
+void Session::begin_recovery()
+{
+	recovering_ = true;
+	recover_t0_ = host_.now_ms();
+	recover_tries_ = 0;
+	recover_skipped0_ = decoder_.skipped();
+	// The lost record may be any channel's fragment.
+	assembler_.reset();
+}
+
+void Session::end_recovery(unsigned lost)
+{
+	recovering_ = false;
+	stats_.recoveries++;
+	stats_.records_lost += lost;
+	log_msg("aa: back in step after lost USB data in %u ms: %u record(s) skipped (the bad one "
+	        "included), %llu byte(s) thrown away, %u frame(s) failed on the way; "
+	        "%u recoveries this session", host_.now_ms() - recover_t0_, lost,
+	        (unsigned long long)(decoder_.skipped() - recover_skipped0_), recover_tries_,
+	        stats_.recoveries);
+	// The phone keeps one video frame unacked at most (max_unacked 1): if
+	// the lost record was video, its ack never comes and the video stops.
+	// One ack too many is harmless.
+	if (stats_.video_started && media_session_[kChVideo] >= 0)
+		ack_media(kChVideo);
+	request_idr();
+}
+
+void Session::give_up_recovery(const char *why)
+{
+	recovering_ = false;
+	// Pass mbedTLS's fatal alert on (one encrypted control frame): it may
+	// make the phone drop the link sooner.
+	const std::vector<u8> &alert = tls_.alert();
+	if (!alert.empty()) {
+		std::vector<u8> out;
+		aap::put_frame(out, kChControl, aap::kEncrypted | aap::kFirst | aap::kLast, 0,
+		               alert.data(), alert.size());
+		stats_.tx_bytes += out.size();
+		host_.send(out.data(), out.size());
+		alert_sent_ = true;
+		log_msg("aa: TLS alert (%zu bytes) sent to the phone", alert.size());
+	}
+	char buf[200];
+	std::snprintf(buf, sizeof(buf), "lost USB data: %s (%u frame(s) tried, %llu byte(s) thrown "
+	              "away, %u ms); %s", why, recover_tries_,
+	              (unsigned long long)(decoder_.skipped() - recover_skipped0_),
+	              host_.now_ms() - recover_t0_, tls_.error().c_str());
+	fail(buf);
 }
 
 void Session::on_message(u8 ch, u8 flags, const std::vector<u8> &m)
@@ -697,6 +764,9 @@ void Session::on_handshake(const u8 *p, usize n)
 		if (stale_frames_ > 0)
 			log_msg("aa:   %u stale frame(s), %zu bytes, from the phone's previous session dropped",
 			        stale_frames_, stale_bytes_);
+		// From here on every phone frame is encrypted: a frame header
+		// that makes no sense means lost bytes, and the decoder resyncs.
+		decoder_.set_resync_on_bad(true);
 		pb::Writer w;
 		w.i(1, 0);                                       // STATUS_SUCCESS
 		send_msg(kChControl, 0, kAuthComplete, w.buf);
@@ -1203,6 +1273,10 @@ void Session::on_media_status(u16 id, const u8 *p, usize n)
 
 void Session::tick()
 {
+	if (recovering_ && phase_ != Phase::Failed && host_.now_ms() - recover_t0_ >= kRecoverMs) {
+		give_up_recovery("no frame authenticated in time");
+		return;
+	}
 	if (stale_frames_ > 0 && !tls_.done() && phase_ != Phase::Failed &&
 	    host_.now_ms() - stale_since_ >= kStaleWaitMs) {
 		char why[120];

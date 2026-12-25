@@ -159,6 +159,8 @@ struct Stats {
 	u32         nav_msgs = 0;        // navigation status messages received
 	u32         media_msgs = 0;      // media status/metadata messages received
 	u64    locations = 0;       // positions sent (set_location)
+	u32    recoveries = 0;      // times back in step after lost USB data
+	u32    records_lost = 0;    // TLS records skipped in those
 };
 
 class Host {
@@ -308,6 +310,13 @@ private:
 	usize          stale_bytes_ = 0;
 	bool           alert_sent_ = false;
 	void log_decrypt_fail(const aap::Frame &f);
+	bool           recovering_ = false;  // after a record failed: skipping to the next good one
+	unsigned       recover_t0_ = 0;
+	unsigned       recover_tries_ = 0;
+	u64            recover_skipped0_ = 0;
+	void begin_recovery();
+	void end_recovery(unsigned lost);
+	void give_up_recovery(const char *why);
 };
 
 } // namespace aa
