@@ -253,6 +253,31 @@ bool parse_line(const std::string &raw, Cmd &out)
 		default: return false;
 		}
 	}
+	if (line.size() >= 3 && line[0] == 'T' && line[1] == ' ') {
+		char kind = line[2];
+		int v[4] = {-1, -1, -1, -1};
+		int n = std::sscanf(line.c_str() + 3, "%d %d %d %d", &v[0], &v[1], &v[2], &v[3]);
+		out.type = CmdType::Touch;
+		out.code = kind;
+		if ((kind == 'D' || kind == 'U') && n >= 2) {
+			out.a = v[0];
+			out.b = v[1];
+			return true;
+		}
+		if (kind == 'U' && n < 2) {         // an up without a point: keep the last move's
+			out.a = out.b = -1;
+			return true;
+		}
+		if (kind == 'M' && n == 4) {
+			out.c = v[0];
+			out.d = v[1];
+			out.a = v[2];
+			out.b = v[3];
+			return true;
+		}
+		out = Cmd();
+		return false;
+	}
 	if (line == "QUIT") {
 		out.type = CmdType::Quit;
 		return true;

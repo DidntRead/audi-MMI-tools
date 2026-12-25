@@ -66,6 +66,7 @@
 #include "camera.h"
 #include "cargps.h"
 #include "ctrl.h"
+#include "swipe.h"
 #include "hub.h"
 #include "sun.h"
 #include "native.h"
@@ -134,6 +135,8 @@ struct Options {
 	Night night = Night::Auto;
 	KeyMode keys = KeyMode::Aa;
 	bool keys_log = false;
+	bool swipe = true;              // the touch pad's swipes as D-pad (aa_hmi "T" lines)
+	swipe::Config swipe_cfg;
 	DriveSide drive = DriveSide::Auto;
 	bool hmi = false;
 	u16 ctrl_port = ctrl::kDefaultPort;
@@ -985,6 +988,15 @@ bool parse_args(int argc, char *argv[], Options &o)
 			o.keys = KeyMode::Off;
 		else if (std::strncmp(a, "keys_log=", 9) == 0)
 			o.keys_log = a[9] != '0';
+		else if (std::strncmp(a, "swipe=", 6) == 0)
+			o.swipe = a[6] != '0';
+		else if (std::strncmp(a, "swipe_px=", 9) == 0 && std::atoi(a + 9) > 0) {
+			o.swipe_cfg.min_px_x = std::atoi(a + 9);
+			o.swipe_cfg.min_px_y = o.swipe_cfg.min_px_x * 7 / 12;   // the screen's 480 / 800 ~ 7 / 12
+		} else if (std::strncmp(a, "swipe_flip=", 11) == 0) {
+			o.swipe_cfg.flip_x = std::strchr(a + 11, 'x') != nullptr;
+			o.swipe_cfg.flip_y = std::strchr(a + 11, 'y') != nullptr;
+		}
 		else if (std::strcmp(a, "drive=auto") == 0)
 			o.drive = DriveSide::Auto;
 		else if (std::strcmp(a, "drive=lhd") == 0)
@@ -1005,6 +1017,9 @@ bool parse_args(int argc, char *argv[], Options &o)
 
 static App *the_app = nullptr;                // for teardown, once started
 static KeyMode g_key_mode = KeyMode::Aa;
+static bool g_swipe_on = true;                // swipe=, set before the ctrl server starts
+static std::mutex g_swipe_mu;                 // the ctrl thread feeds it, the main loop times it out
+static swipe::Detector g_swipe;
 
 static u32 map_hw_key(buttons::Key k)
 {
@@ -1061,6 +1076,32 @@ static void on_button(const buttons::Event &e)
 	}
 }
 
+// One log line per stroke (never per move: SD writes are slow), then the
+// D-pad press for a swipe. Called with a stroke the detector closed.
+static void swipe_done(const swipe::Stroke &s)
+{
+	if (!s.ended || the_app == nullptr)
+		return;
+	log_msg("touchpad: %s (dx %d, dy %d, %u moves, %u ms, %s, %s, %s)",
+	        s.dir == swipe::Dir::None ? "ignored" : swipe::dir_name(s.dir),
+	        (int)s.dx, (int)s.dy, (unsigned)s.moves, (unsigned)s.ms,
+	        s.by_segments ? "segments" : "points", s.had_down ? "down" : "no down",
+	        s.by_idle ? "idle end" : "up");
+	u32 kc = s.dir == swipe::Dir::Up ? aa::kKeyUp
+	       : s.dir == swipe::Dir::Down ? aa::kKeyDown
+	       : s.dir == swipe::Dir::Left ? aa::kKeyLeft
+	       : s.dir == swipe::Dir::Right ? aa::kKeyRight : 0;
+	if (kc == 0)
+		return;
+	InputEv p;
+	p.kind = InputEv::Kind::Key;
+	p.keycode = kc;
+	p.down = true;
+	the_app->post_input(p);
+	p.down = false;
+	the_app->post_input(p);
+}
+
 static void on_ctrl_cmd(const ctrl::Cmd &c)
 {
 	if (c.type == ctrl::CmdType::Quit) {
@@ -1098,6 +1139,23 @@ static void on_ctrl_cmd(const ctrl::Cmd &c)
 			iv.down = c.type == ctrl::CmdType::KeyPress;
 			the_app->post_input(iv);
 		}
+		break;
+	}
+	case ctrl::CmdType::Touch: {
+		if (!g_swipe_on)
+			break;
+		u32 now = log_ms();
+		swipe::Stroke st;
+		{
+			std::lock_guard<std::mutex> lock(g_swipe_mu);
+			if (c.code == 'D')
+				g_swipe.down(c.a, c.b, now);
+			else if (c.code == 'M')
+				g_swipe.move(c.c, c.d, c.a, c.b, now);
+			else if (c.code == 'U')
+				st = g_swipe.up(c.a, c.b, now);
+		}
+		swipe_done(st);
 		break;
 	}
 	case ctrl::CmdType::Joystick: {
@@ -1155,12 +1213,14 @@ int main(int argc, char *argv[])
 	if (argc < 2 || !parse_args(argc, argv, opt)) {
 		std::fprintf(stderr, "usage: %s <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole] "
 		             "[sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1] [touch=0|1] [hmi=0|1] [keys=aa|rect|off] "
-		             "[keys_log=0|1] [drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] "
+		             "[keys_log=0|1] [swipe=0|1] [swipe_px=N] [swipe_flip=x|y|xy] [drive=auto|lhd|rhd] [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] "
 		             "[lead_ms=N] [fps=N] [gps=0|1] [night=auto|day|night]\n", argv[0]);
 		return 2;
 	}
 	std::signal(SIGPIPE, SIG_IGN);
 	g_key_mode = opt.keys;
+	g_swipe_on = opt.swipe;
+	g_swipe = swipe::Detector(opt.swipe_cfg);
 	const char *sd_path = argv[1];
 	const char *out_dir = var_dir(sd_path);
 	{
@@ -1333,6 +1393,15 @@ int main(int argc, char *argv[])
 			break;
 		case Action::None:
 			break;
+		}
+		if (g_swipe_on) {
+			// a stroke with no up ends after swipe.h's idle_ms
+			swipe::Stroke st;
+			{
+				std::lock_guard<std::mutex> lock(g_swipe_mu);
+				st = g_swipe.idle(log_ms());
+			}
+			swipe_done(st);
 		}
 		Status s = snapshot();
 		unsigned tv = tail_version.load();

@@ -32,6 +32,10 @@ Before the video, and after it, the MMI shows a status page.
     deinterlacing; `0` leaves it untouched.
   - `touch=`: `0` (default) omits the touchscreen from `InputSourceService`
     so Android Auto uses rotary focus-ring mode; `1` advertises a touchscreen.
+  - `swipe=`: `1` (default) turns the touch pad's swipes on the AA screen
+    (from aa_hmi) into D-pad up/down/left/right, one step per swipe; `0` off.
+    `swipe_px=N` is the minimum horizontal travel in screen pixels (default
+    120; vertical is 7/12 of it), `swipe_flip=x|y|xy` mirrors an axis.
   - `hmi=`: `1` runs `android_auto` headless for Phase 2 HMI integration
     (`aa_hmi.jar` owns the screen/displayables; `android_auto` skips
     displayable 40 and toggles VCAP 0 capture only when the HMI sends
@@ -172,28 +176,30 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   still at 100 % with NavCore at 10r READY [confirmed: pidin, slog]. So j9's
   first thread stays at 11 [confirmed: HMI up and usable, AA entered from
   the Main Menu tile].
-- **EncodeStream after the restart:** with the new j9 up, the unit still
-  sits at 100 %. The firmware's own `hbhogs` slog lines name
-  `io-pkt-v4-hc` (thread 2, 30–57 %) and `EncodeStream` (9–15 %); android_auto
-  is at 0–23 % [confirmed: slog `MEM: …, CPU: 100%` from 6 s after the
-  HMI's displayable 36 went, for the whole 91-min run, also after the
-  phone left]. EncodeStream (the speech encoder) holds one TCP connection
-  to the HMI's port 4444 and loops `read_byte_from_socket()` until it reads
-  the 'Start' byte 0x01. That function sleeps 5 s only when `read()`
-  returns −1; once the stock j9 is gone every `read()` returns 0 at once
-  and the loop spins [confirmed: disassembly of K0942 EncodeStream,
-  `read_byte_from_socket` at 0x08042380]. EncodeStream never reconnects.
-  Restarting it once the new j9 listens on 4444 brought the unit down to
-  15–50 %, but left the radio with only the AMI and CD sources [confirmed:
-  car run]. Patching its result check in RAM does not work: P1001's
-  EncodeStream has the K0942 code at the same address, but a write through
-  `/proc/<pid>/as` fails with EFAULT [confirmed: launcher log `patch at
-  0x0804239a failed: Server fault on msg pass`]. So the launcher, before
-  stopping j9, moves EncodeStream's threads to priority 1 RR
-  (`calm_encodestream`): the spin, and io-pkt's work for it, then only takes
-  time nothing else wants. The unit still reads 100 % busy, so `cpu: unit`
-  means nothing while it spins. Until the next reboot. Built, not yet
-  confirmed on the car.
+- **CPU after the restart:** the unit stays at 100 % for as long as the
+  restarted HMI runs, AA connected or not (5–8 % before the restart).
+  `hbhogs` names io-pkt-v4-hc (~64 %) and EncodeStream (~20 %), both at
+  10r, while android_auto itself is at 0 % [confirmed: slog `hbhogs` and
+  `CPU:` lines over a 25 min run]. EncodeStream is the native client of
+  the HMI's voice encoder (`erl/voiceencoder/SocketConnectorThread`, a
+  server socket in j9) on `127.0.0.1:4444`: stock, the connection is
+  ESTABLISHED; after the restart EncodeStream's end sits in CLOSE_WAIT
+  (the killed j9 closed its side) while 4444 listens again, so EncodeStream
+  never reconnects [confirmed: `netstat -an` and `pidin fds` before and
+  after]. That it spins on the closed socket is [inferred: the CPU split].
+  Its stock command line is `/bin/EncodeStream -inputfile
+  /dev/shmem/sss/audiostream.pcm -outputfile /dev/shmem/sss/poi_name.amr
+  -parallelencode` at 10r [confirmed: `pidin arg`]; what starts it (not
+  srv-starter) is open. So once the new HMI is up and `*.4444` listens
+  again, the launcher stops EncodeStream (SIGTERM, then SIGKILL), waits
+  2 s in case its parent starts one, and otherwise starts it again with
+  its arguments at RR 10 (held spawn, as j9) (`aa_hmi_out.log`: `restarting
+  EncodeStream`, `restarted as pid N`). A restart from an earlier build
+  left the radio with only the AMI and CD sources [confirmed: car run], so
+  check the sources after it. Patching EncodeStream's read loop
+  in RAM instead does not work: a write through `/proc/<pid>/as` fails with
+  EFAULT [confirmed: launcher log `patch at 0x0804239a failed: Server fault
+  on msg pass`]. Built, not yet confirmed on the car.
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
@@ -220,6 +226,11 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   "Connect a phone by USB to start" (BACK leaves while no session is up),
   then one line with the current connection step: "Step N of 7: <step>"
   (amber), or "<step> failed - replug the phone" (red).
+  `LabelWidget.setText` only stores the text; it is drawn again only by
+  the protected `updateText()` (called on connect), so the steps arrived
+  but the line kept its first text [confirmed: seven `PROGRESS` lines in
+  aa-hmi.log, the screen unchanged]. `AndroidAutoLabels.setText` calls
+  both.
   `android_auto` sends them as `PROGRESS <done> <total> <failed> <text>`
   on the control socket whenever its step model (`done_steps`, the same as
   its own status screen) changes, and replays the last one when the overlay
@@ -258,11 +269,32 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
     native MMI menu. Keycode 8 (`KBD_FCC_SET`, `SM_EVENT_SETUP` 111) is the
     older SETUP key, handled the same. Short and long MENU work [confirmed].
     The other keys on the AA screen log as
-    17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/12 soft
-    keys [confirmed: `key N` lines, one press each]; the overlay logs each
+    17 knob, 15 BACK, 1 RADIO, 2 MEDIA, 4 TEL, 5 NAV, 7 CAR, 9/10/11/12
+    soft keys [confirmed: `key N` lines, one press each]; the overlay logs each
     key pressed there.
   - Knob turns and the joystick go to AA through `AndroidAutoScreen`. The
     volume knob's turn stays with the MMI.
+  - The touch pad's mode follows the current screen: `ScreenWidget` sets
+    `DSIKeyPanel.setRecognizerMode` to its desired mode, **RADIO (9) by
+    default**, which shows the preset popup and sends keys 43–48 instead of
+    positions [confirmed: `key 43`..`key 48` on the AA screen;
+    `ScreenWidget.updateRecognizerMode`]. `AndroidAutoScreen` asks for
+    MAP_PANNING (6). The pad's down / up arrive as `TouchEvent` 10904 /
+    10905 (`touchPadPressed` / `touchPadReleased`), its moves as
+    `MoveEvent` 10464 [inferred: `KbdHandlerDSI`, `IRootWindowImpl`].
+  - The touch pad: `KbdHandlerDSI` posts its DSI key-panel touches and
+    moves as touch-screen events (`TouchEvent` 10901/10902, `MoveEvent`
+    10464, screen-scaled), which `IRootWindowImpl` and `KeyEventDistributor`
+    hand to the current screen [inferred: decompiled P1001 classes]. On the
+    AA screen with a session up, `AndroidAutoScreen` forwards them as
+    `T D x y` / `T M x1 y1 x2 y2` / `T U x y`; `android_auto` (`swipe.h`)
+    makes a stroke a D-pad press when its dominant axis covers 120 px
+    across or 70 px down, at least 1.5× the other axis, within 1 s. Taps
+    and drags do nothing. One log line per stroke (`touchpad: up (dx 4,
+    dy -132, 9 moves, 310 ms)` or `ignored`). In MAP_PANNING mode the pad
+    sends down, moves as segments and up, and the up's own point is ~32600
+    (ignored) [confirmed: `touchpad: down (dx -22, dy 142, 4 moves, 280 ms,
+    segments, down, up)`]. Swipes work in all four directions [confirmed].
   - Android Auto's own exit ("Return to Audi", `VIDEO_FOCUS_NATIVE`) sends
     `HIDE` and returns to the native HMI.
   - When `aa_hmi.jar` is connected on `127.0.0.1:37001`, `ch8` hardware
