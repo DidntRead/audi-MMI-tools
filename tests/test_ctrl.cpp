@@ -67,6 +67,12 @@ void test_parse()
 	CHECK(c.type == ctrl::CmdType::AudioMgmt);
 	CHECK_STR(c.text.c_str(), "START");
 	CHECK_EQ(c.a, 20);
+	CHECK_EQ(c.b, 0);
+	CHECK(ctrl::parse_line("AM ERROR 117 5", c));
+	CHECK_STR(c.text.c_str(), "ERROR");
+	CHECK_EQ(c.a, 117);
+	CHECK_EQ(c.b, 5);
+	CHECK(!ctrl::parse_line("AM START", c));
 
 	CHECK(!ctrl::parse_line("", c));
 	CHECK(!ctrl::parse_line("K X 1", c));

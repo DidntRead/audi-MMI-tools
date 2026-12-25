@@ -142,7 +142,7 @@ default, their timeouts and arguments: [sd/apps.conf](sd/apps.conf).
 
 | App | What it is |
 |---|---|
-| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video through the DM642 at ~30 fps, the car's GPS, night mode, turn-by-turn data |
+| [android_auto](src/android_auto/README.md) | Android Auto head unit: AOA, TLS, services; the phone's own 800×480 video through the DM642 at ~30 fps, the car's GPS, night mode, turn-by-turn data, guidance and system sounds on the car's speakers, the car's microphone |
 | [audi_stream_receiver](src/audi_stream_receiver/README.md) | phone relay: Android Auto decoded on the phone, sent over USB (AOA) as 720×432 hardware H.264; phone app in [android/](android/) ([docs/android-auto.md](docs/android-auto.md) §4.3) |
 | [runner](src/runner/README.md) | test menu: lists every binary in the card's `apps/` by file name; the main knob chooses, its press runs it (run.sh starts it) |
 

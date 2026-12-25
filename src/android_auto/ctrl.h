@@ -42,7 +42,7 @@ enum class CmdType : u8 {
 	Shown,
 	Quit,
 	SrcAnswer,
-	AudioMgmt,
+	AudioMgmt,  // "AM <ev> <conn> [<arg>]": Audi's audio management on a connection, text = ev, a = conn, b = arg
 	Touch,      // "T D x y" / "T M x1 y1 x2 y2" / "T U x y": code 'D'|'M'|'U', a/b = (end) x/y, c/d = M's start
 	Night,      // "NIGHT 0|1": Audi's map is in day (0) or night (1) view, a = 0|1
 };
@@ -108,7 +108,8 @@ public:
 	// Thread-safe state updates and outbound line send.
 	// Writes line verbatim: end a command with '\n' (aa_hmi reads lines; the
 	// " " key acks have none on purpose, aa_hmi strips leading spaces).
-	void send_line(const std::string &line);
+	// Returns false without a client.
+	bool send_line(const std::string &line);
 	void set_session(bool up);
 	void set_video(bool up);
 	void set_default_rht(bool rht);

@@ -7,16 +7,19 @@ with the unit's video path set for 800 in RAM
 ([docs/android-auto.md §4.1](../../docs/android-auto.md), "Native 800").
 Before the video, and after it, the MMI shows a status page.
 
-- **Run:** `android_auto <sd_path> [audio=0|1|all] [video=800|off]
+- **Run:** `android_auto <sd_path> [audio=0|1|sys|all] [mic=0|1] [video=800|off]
   [rect=full|inset|auto|whole] [sizein=0|1] [lowlat=0|1] [tff=0|1] [delay1=0|1]
   [touch=0|1] [hmi=0|1] [keys=aa|rect|off] [keys_log=0|1] [drive=auto|lhd|rhd]
   [tls=chacha|all] [ctrl=0|PORT] [frame_kb=N] [lead_ms=N] [fps=N] [gps=0|1]
   [night=auto|day|night]` — runs until the
   SD card is pulled or SIGTERM/INT/HUP.
-  - `audio=`: by default only Android Auto's system sounds are offered, so
-    the phone plays music and navigation itself (its speaker, or Bluetooth
-    to the car). `all` also offers media and guidance, which then go silent
-    (the app counts and drops all sound); `0` offers none.
+  - `audio=`: by default Android Auto's guidance and system sounds are
+    offered and play on the car's speakers (Car audio below). Media is not
+    offered, so the phone plays music over Bluetooth. `sys` offers system
+    sounds only, `all` also media (counted and dropped), `0` none.
+  - `mic=`: the car's microphone for the phone (default 1). Tuning:
+    `speech_conn=`, `speech_dev=`, `speech_gain=` (%), `prebuf=` (ms),
+    `mic_card=`, `mic_chan=` (0-based), `mic_conn=`, `mic_gain=` (%).
   - `night=`: `auto` (default) follows Audi's map view while the HMI
     overlay is connected (its `NIGHT 0|1` line), else live vehicle
     headlights/interior light (`DA01.0C0D` via
@@ -127,6 +130,33 @@ Before the video, and after it, the MMI shows a status page.
   (`AndroidAutoPopups.visibleBounds`, the union of the visible popups'
   bounds) now sits behind it (`popup backdrop x,y w×h`). Built, not yet
   confirmed on the car.
+- **Car audio** ([car_audio.h](car_audio.h), [pcm.h](pcm.h)): built, not
+  yet confirmed on the car.
+  - Guidance and system sounds (16 kHz mono) are resampled to 22050 Hz,
+    mixed and written to io-audio's `navi` output (card 0, device 1), the
+    one Audi's navigation prompts use [inferred: the firmware's `pss.cfg`
+    and SSS `default.cfg`]. A piece starts after 300 ms of sound, or at the
+    phone's STOP, so short clicks play too. Gaps are filled with silence.
+    The device closes after 1 s without sound, so Audi's speech process
+    gets it back between prompts.
+  - Each piece asks for connection 117 (`NAVI_LOW_PRIO`, as Audi's
+    navigation: silent during calls) and waits up to 1.5 s for it to start.
+    The music keeps playing, lowered by the amplifier [unverified on this
+    unit; mmi3g-endgame's finding]. `android_auto.log`: `speech: piece of
+    … ms (… ms of sound), connection 117 started after … ms`.
+  - The microphone: while the phone has it open, the capture device
+    `MicINRefBTNad` (8 channels, 11025 Hz; card 1, then card 0) is read
+    under connection 113 (SDS uplink). Channel index 5 (microphone 1) is
+    resampled to 16 kHz and sent to the phone [unverified on this unit;
+    MMI-3G-Plus-reloaded found sound only on voices 5 and 6].
+    `mic: mean level per channel` after 2 s shows which channel carries the
+    voice; `mic_chan=` picks another.
+  - The connections are asked for through aa_hmi
+    (`AndroidAutoAudio`, client 13 `CLIENT_TTS_CAR`, which nothing in
+    Audi's software uses): `AM R|X <conn>` out, `AM START|FADED|STOP|PAUSE|
+    ERROR` back. aa_hmi releases them when android_auto goes away.
+    `aa-hmi.log`: `audio: request 117`, `audio: started 117`. Without
+    aa_hmi the speech plays without a connection.
 - **Night mode from Audi's map:** the map's own day/night decision is
   system model 283 (0 day, 1 night): `Context.switchDayNight` takes the
   map setup (0 day, 1 night, 2 automatic) and in automatic the car's light
@@ -160,7 +190,8 @@ Before the video, and after it, the MMI shows a status page.
 - **Frames** ([frame.h](frame.h)) and **session** ([session.cpp](session.cpp)):
   version 1.6 default → TLS 1.2 → service discovery (non-touch when
   `touch=0`, extended keycodes) → channels (input, sensors incl. driving
-  status & gear, 800×480 H.264 video, system sound sink, Navigation Status
+  status & gear, 800×480 H.264 video, guidance and system sound sinks,
+  microphone source, Navigation Status
   ch 9 with [rgi.h](rgi.h) cluster arrow converter, Media Playback Status
   ch 10) → video focus → acks and pings. Key and rotary events come from
   `buttons::Hub` ([common/buttons](../common/buttons/hub.h)) or the control
@@ -438,6 +469,6 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   (docs/rear-camera.md §9); why is open.
 - The first ~20 s are slow (phone side).
 - Knob/button input is wired, though the stock HMI still receives panel keys
-  until the Phase 2 HMI hook; audio output remains phone/Bluetooth.
+  until the Phase 2 HMI hook.
 
 Details: [docs/android-auto.md](../../docs/android-auto.md).

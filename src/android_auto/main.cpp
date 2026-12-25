@@ -7,8 +7,9 @@
 //
 // The phone's 800x480 H.264 goes to the screen as it comes, through the
 // DM642 with the unit's video path set for 800 in RAM while the video runs
-// (native.h, common/v800/native800.h). The audio channels are acked and
-// counted, not played. Until the video comes, and after it, the screen is a
+// (native.h, common/v800/native800.h). Guidance and system sounds play on
+// the car's speakers and the car's microphone goes to the phone
+// (car_audio.h); media stays on Bluetooth. Until the video comes, and after it, the screen is a
 // CPU-drawn status page: a checklist of the connection steps (done / in
 // progress / failed) with a hint for the current one, the details (phone,
 // TLS, channels, frames, ping), how the previous session ended and the last
@@ -25,11 +26,14 @@
 //
 // usage: android_auto <sd_path> [audio=0|1|all] [video=800|off] [rect=full|inset|auto|whole]
 //                     [sizein=0|1] [frame_kb=N] [fps=N] [gps=0|1] [night=auto|day|night]
-//   audio=1     (default) offer only Android Auto's system sounds: the phone
-//               then plays music and navigation itself (its speaker, or
-//               Bluetooth to the car). audio=all also offers media and
-//               guidance, which then go silent (counted and dropped);
-//               audio=0 offers none
+//   audio=1     (default) offer Android Auto's guidance and system sounds,
+//               played on the car's navigation announcement output
+//               (car_audio.h); media is not offered, so the phone plays it
+//               over Bluetooth. audio=sys offers system sounds only,
+//               audio=all also media (counted and dropped), audio=0 none
+//   mic=0|1     the car's microphone for the phone (default 1)
+//   speech_conn=N speech_dev=N speech_gain=% prebuf=ms mic_card=N mic_chan=N
+//               mic_conn=N mic_gain=%: car audio settings (car_audio.h)
 //   video=off   count the video and drop it (default 800: on the screen)
 //   rect=       io-media's picture rectangle at the start (default inset)
 //   sizein=0    leave the capture at 720 samples a line (default 1: 800)
@@ -67,6 +71,7 @@
 #include "aoa_host.h"
 #include "camera.h"
 #include "cargps.h"
+#include "car_audio.h"
 #include "ctrl.h"
 #include "swipe.h"
 #include "hub.h"
@@ -126,13 +131,14 @@ struct Options {
 		cfg.nav_status = true;
 		cfg.media_status = true;
 		cfg.touch_screen = false;
-		// system sounds only: Android Auto then plays music and navigation
-		// on the phone (its speaker or Bluetooth to the car), as the phone
-		// app's relay mode does; offered media / guidance sinks would
-		// take them, and this app has no way to play them
+		// guidance and system sounds come to the car (car_audio.h); media
+		// is not offered, so the phone plays music over Bluetooth
 		cfg.audio_media = false;
+		cfg.audio_guidance = true;
+		cfg.mic = true;
 	}
 	aa::Config cfg;
+	caraudio::Config car_audio;
 	native::Options video;
 	Night night = Night::Auto;
 	KeyMode keys = KeyMode::Aa;
@@ -363,6 +369,47 @@ public:
 		}
 		ctrl_srv.push_nav(ev);
 	}
+	void audio(u8 ch, const u8 *p, usize n) override
+	{
+		caraudio::Stream st = ch == aa::kChGuidanceAudio ? caraudio::kGuidance
+		                    : ch == aa::kChSystemAudio   ? caraudio::kSystem
+		                                                 : caraudio::kStreams;
+		if (st == caraudio::kStreams || n < 2)
+			return;
+		// S16 LE, which is the SH-4's own order; the payload may be unaligned
+		std::vector<i16> &v = pcm_tmp_;
+		v.resize(n / 2);
+		std::memcpy(v.data(), p, v.size() * 2);
+		caraudio::speech(st, v.data(), v.size());
+	}
+	void audio_stop(u8 ch) override
+	{
+		if (ch == aa::kChGuidanceAudio)
+			caraudio::speech_end(caraudio::kGuidance);
+		else if (ch == aa::kChSystemAudio)
+			caraudio::speech_end(caraudio::kSystem);
+	}
+	void mic(bool open) override
+	{
+		{
+			std::lock_guard<std::mutex> lock(lock_);
+			mic_q_.clear();
+		}
+		caraudio::mic_open(open);
+	}
+	// the mic thread: samples for the session thread
+	void mic_in(const i16 *p, usize n)
+	{
+		{
+			std::lock_guard<std::mutex> lock(lock_);
+			if (mic_q_.size() + n > kMicQueueMax) {
+				mic_dropped_ += n;
+				return;
+			}
+			mic_q_.insert(mic_q_.end(), p, p + n);
+		}
+		cond_.notify();
+	}
 	void media_status(const aa::MediaStatus &ms) override
 	{
 		ctrl_srv.push_media_status(ms);
@@ -435,9 +482,15 @@ private:
 		        (unsigned long long)s.video_frames, (unsigned long long)(s.video_bytes >> 10),
 		        (unsigned long long)((s.audio_bytes[0] + s.audio_bytes[1] + s.audio_bytes[2]) >> 10),
 		        s.pings_sent, s.pongs, (unsigned)s.recoveries, (unsigned)s.records_lost);
+		if (s.mic_opens > 0 || s.mic_bytes > 0)
+			log_msg("session: microphone opened %u times, %llu ms sent", (unsigned)s.mic_opens,
+			        (unsigned long long)(s.mic_bytes / 32));
 		u64 frames = s.video_frames;
 		std::string error = s.error;
+		bool mic_was_open = session_->mic_open();
 		session_.reset();
+		if (mic_was_open)
+			caraudio::mic_open(false);
 		ctrl_srv.set_session(false);
 		native::session_end(why);
 		mirror_hmi_logs(true);
@@ -619,6 +672,7 @@ private:
 		std::deque<std::vector<u8>> rx;
 		std::deque<Ev> events;
 		std::deque<InputEv> inputs;
+		std::vector<i16> mic;
 		for (;;) {
 			{
 				std::unique_lock<std::mutex> lock(lock_);
@@ -627,12 +681,16 @@ private:
 				if (session_ && session_->video_unacked() > 0)
 					wait = std::min(wait, kHeldAckMs);   // the stream may take it soon
 				cond_.wait_ms(lock, wait,
-				              [this] { return stopping_ || !rx_.empty() || !events_.empty() || !inputs_.empty(); });
+				              [this] {
+					              return stopping_ || !rx_.empty() || !events_.empty() || !inputs_.empty() ||
+					                     !mic_q_.empty();
+				              });
 				if (stopping_)
 					break;
 				rx.swap(rx_);
 				events.swap(events_);
 				inputs.swap(inputs_);
+				mic.swap(mic_q_);
 				rx_bytes_ = 0;
 			}
 			// open before its data (the phone says nothing before our
@@ -660,7 +718,10 @@ private:
 					else
 						session_->key(iv.keycode, iv.down);
 				}
+				if (!mic.empty())
+					session_->mic_data(mic.data(), mic.size(), (u64)log_ms() * 1000u);
 			}
+			mic.clear();
 			for (Ev e : events)
 				if (e == Ev::Close)
 					close_session("USB link closed");
@@ -717,6 +778,10 @@ private:
 	bool                             rx_overflow_ = false;
 	std::deque<Ev>                   events_;
 	std::deque<InputEv>              inputs_;
+	std::vector<i16>                 mic_q_;
+	u64                              mic_dropped_ = 0;
+	static constexpr usize           kMicQueueMax = 16000;   // 1 s
+	std::vector<i16>                 pcm_tmp_;               // session thread
 
 	// session thread only
 	std::unique_ptr<aa::Session> session_;
@@ -964,8 +1029,29 @@ bool parse_args(int argc, char *argv[], Options &o)
 		if (std::strcmp(a, "audio=all") == 0) {
 			o.cfg.audio = true;
 			o.cfg.audio_media = true;
+		} else if (std::strcmp(a, "audio=sys") == 0) {
+			o.cfg.audio = true;
+			o.cfg.audio_guidance = false;
 		} else if (std::strncmp(a, "audio=", 6) == 0)
 			o.cfg.audio = a[6] != '0';
+		else if (std::strncmp(a, "mic=", 4) == 0)
+			o.cfg.mic = a[4] != '0';
+		else if (std::strncmp(a, "speech_conn=", 12) == 0)
+			o.car_audio.out_conn = std::atoi(a + 12);
+		else if (std::strncmp(a, "speech_dev=", 11) == 0)
+			o.car_audio.out_dev = std::atoi(a + 11);
+		else if (std::strncmp(a, "speech_gain=", 12) == 0)
+			o.car_audio.gain = (unsigned)std::atoi(a + 12);
+		else if (std::strncmp(a, "prebuf=", 7) == 0)
+			o.car_audio.prebuf_ms = (unsigned)std::atoi(a + 7);
+		else if (std::strncmp(a, "mic_card=", 9) == 0)
+			o.car_audio.mic_card = std::atoi(a + 9);
+		else if (std::strncmp(a, "mic_chan=", 9) == 0)
+			o.car_audio.mic_chan = (unsigned)std::atoi(a + 9);
+		else if (std::strncmp(a, "mic_conn=", 9) == 0)
+			o.car_audio.mic_conn = std::atoi(a + 9);
+		else if (std::strncmp(a, "mic_gain=", 9) == 0)
+			o.car_audio.mic_gain = (unsigned)std::atoi(a + 9);
 		else if (std::strcmp(a, "night=auto") == 0)
 			o.night = Night::Auto;
 		else if (std::strcmp(a, "night=day") == 0)
@@ -1145,6 +1231,9 @@ static void on_ctrl_cmd(const ctrl::Cmd &c)
 	case ctrl::CmdType::Night:
 		the_app->set_hmi_night(c.a != 0);
 		break;
+	case ctrl::CmdType::AudioMgmt:
+		caraudio::am_event(c.text, c.a, c.b);
+		break;
 	case ctrl::CmdType::Rotary: {
 		i32 n = c.b <= 0 ? 1 : c.b > 8 ? 8 : c.b;
 		InputEv iv;
@@ -1215,6 +1304,7 @@ static void teardown(bool hard)
 	mirror_hmi_logs(true);
 	if (the_app != nullptr)
 		the_app->stop();              // says bye-bye while the link is up
+	caraudio::stop();                 // after the session thread: it feeds the speech
 	native::shutdown();               // the stream ends, the video path back to 720
 	aoa_host::stop();
 	if (screen_up) {
@@ -1282,8 +1372,10 @@ int main(int argc, char *argv[])
 	log_msg("android_auto start, pid=%d, protocol %u.%u, audio %s, video acks %s, location %s, "
 	        "night %s",
 	        getpid(), opt.cfg.version_major, opt.cfg.version_minor,
-	        !opt.cfg.audio ? "off" : opt.cfg.audio_media ? "all (media and guidance dropped)"
-	                                                     : "system sounds only (the phone plays the rest)",
+	        !opt.cfg.audio ? "off"
+	        : opt.cfg.audio_media ? "all (media dropped, guidance and system to the car)"
+	        : opt.cfg.audio_guidance ? "guidance and system to the car (media stays on Bluetooth)"
+	                                 : "system sounds to the car (the phone plays the rest)",
 	        acks_str.c_str(), opt.cfg.location ? "the car's GPS" : "none",
 	        opt.night == Night::Auto ? "from the GPS time" : opt.night == Night::Day ? "day" : "night");
 	quit::Config qc;
@@ -1355,6 +1447,18 @@ int main(int argc, char *argv[])
 	});
 	App app(opt, cert, key);
 	the_app = &app;
+	{
+		caraudio::Config ac = opt.car_audio;
+		ac.speech = opt.cfg.audio && (opt.cfg.audio_guidance || opt.cfg.audio_media);
+		ac.mic = opt.cfg.mic;
+		if (ac.speech || ac.mic)
+			caraudio::start(
+			    ac, [](const std::string &l) { return ctrl_srv.send_line(l); },
+			    [](const i16 *p, usize n) {
+				    if (the_app != nullptr)
+					    the_app->mic_in(p, n);
+			    });
+	}
 	aoa_host::Config usb = kUsb;
 	usb.sd_path = sd_path;
 	bool running = !cert.empty() && !key.empty() && app.start() && aoa_host::start(usb, app);
@@ -1377,6 +1481,7 @@ int main(int argc, char *argv[])
 			if (was_ctrl_connected && !now_connected) {
 				log_msg("ctrl: client disconnected while hmi=1; hiding video");
 				native::set_visible(false);
+				caraudio::hmi_gone();
 			}
 			was_ctrl_connected = now_connected;
 			if (log_ms() - last_hmi_mirror >= kHmiLogMirrorMs) {

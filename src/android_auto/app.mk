@@ -19,7 +19,7 @@ build/android_auto: $(call dir_src,android_auto) $(AA_CORE) $(call commonxx,aoa_
     $(VEHICLE) $(BUTTONS) build/mbedtls-sh4/libmbedtls.a $(AA_CERT)/.done
 # the 720x480 video played at 25 fps around the 800 setup (native.h)
 CLIPS_android_auto    := c13_h264_480.h264
-LIBS_android_auto     := -Lbuild/mbedtls-sh4 -lmbedtls -lusbdi -lgf
+LIBS_android_auto     := -Lbuild/mbedtls-sh4 -lmbedtls -lusbdi -lgf -lasound
 CXXFLAGS_android_auto := $(AA_INC) -Isrc/common/buttons
 
 TESTS += test_android_auto test_rgi test_ctrl test_swipe

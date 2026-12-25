@@ -304,11 +304,13 @@ bool parse_line(const std::string &raw, Cmd &out)
 	}
 	if (line.compare(0, 3, "AM ") == 0) {
 		char ev[32] = {};
-		int conn = 0;
-		if (std::sscanf(line.c_str() + 3, "%31s %d", ev, &conn) == 2) {
+		int conn = 0, arg = 0;
+		int got = std::sscanf(line.c_str() + 3, "%31s %d %d", ev, &conn, &arg);
+		if (got >= 2) {
 			out.type = CmdType::AudioMgmt;
 			out.text = ev;
 			out.a = conn;
+			out.b = got == 3 ? arg : 0;
 			return true;
 		}
 		return false;
@@ -487,12 +489,13 @@ void Server::write_raw(int fd, const char *p, usize n)
 	}
 }
 
-void Server::send_line(const std::string &line)
+bool Server::send_line(const std::string &line)
 {
 	std::lock_guard<std::mutex> lock(mu_);
 	if (client_fd_ < 0 || line.empty())
-		return;
+		return false;
 	write_raw(client_fd_, line.data(), line.size());
+	return true;
 }
 
 void Server::replay_state(int fd)

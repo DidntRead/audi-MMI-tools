@@ -288,7 +288,7 @@ bool Session::channel_known(u8 ch) const
 		return true;
 	case kChMediaAudio:
 	case kChGuidanceAudio:
-		return cfg_.audio && cfg_.audio_media;
+		return cfg_.audio && (cfg_.audio_media || cfg_.audio_guidance);
 	case kChSystemAudio:
 		return cfg_.audio;
 	case kChNavigation:
@@ -364,15 +364,16 @@ std::vector<u8> Session::discovery_response() const
 	video.u(1, kCodecH264Bp).msg(4, vconf).b(5, true);
 	r.msg(1, service(kChVideo, 3, video));
 
-	if (cfg_.audio && cfg_.audio_media) {
+	if (cfg_.audio && cfg_.audio_media)
 		r.msg(1, service(kChMediaAudio, 3, audio_sink(kAudioMedia, 48000, 2)));
+	if (cfg_.audio && (cfg_.audio_media || cfg_.audio_guidance))
 		r.msg(1, service(kChGuidanceAudio, 3, audio_sink(kAudioGuidance, 16000, 1)));
-	}
 	if (cfg_.audio)
 		r.msg(1, service(kChSystemAudio, 3, audio_sink(kAudioSystem, 16000, 1)));
 
 	// microphone (MediaSourceService: PCM 16 kHz mono). Android Auto ends
-	// the session with "No audio/mic" without one. We send no mic data.
+	// the session with "No audio/mic" without one. Mic data only with
+	// Config::mic (mic_data()).
 	pb::Writer mconf, mic;
 	mconf.u(1, 16000).u(2, 16).u(3, 1);
 	mic.u(1, kCodecPcm).msg(2, mconf).b(3, false);
@@ -805,6 +806,23 @@ void Session::request_idr()
 	send_video_focus(1, true);
 }
 
+void Session::mic_data(const i16 *p, usize n, u64 ts_us)
+{
+	if (!mic_open_ || phase_ != Phase::Running || n == 0)
+		return;
+	// media data: u64 BE timestamp (us), then the PCM (S16 LE)
+	std::vector<u8> b(8 + n * 2);
+	for (int i = 0; i < 8; i++)
+		b[(usize)i] = (u8)(ts_us >> (56 - 8 * i));
+	for (usize i = 0; i < n; i++) {
+		u16 v = (u16)p[i];
+		b[8 + 2 * i] = (u8)v;
+		b[9 + 2 * i] = (u8)(v >> 8);
+	}
+	stats_.mic_bytes += n * 2;
+	send_msg(kChMic, aap::kEncrypted, kMediaData, b);
+}
+
 void Session::set_video_focus(bool projected)
 {
 	if (phase_ != Phase::Running || !(stats_.open_channels & (1u << kChVideo)))
@@ -863,7 +881,13 @@ void Session::on_media(u8 ch, u16 id, const u8 *p, usize n)
 		return;
 	case kMediaStop:
 		log_msg("aa: %s STOP", channel_name(ch));
+		if (ai >= 0)
+			host_.audio_stop(ch);
 		return;
+	case kMediaAck:
+		if (ch == kChMic)
+			return;   // the phone's acks of our microphone data
+		break;
 	case kMediaCodecConfig:
 	case kMediaData: {
 		u64 ts = 0;
@@ -904,14 +928,23 @@ void Session::on_media(u8 ch, u16 id, const u8 *p, usize n)
 		ack_media(ch);
 		return;
 	}
-	case kMicRequest:                                     // MicrophoneRequest
+	case kMicRequest: {                                   // MicrophoneRequest
 		pb::get_u(p, n, 1, v);
-		log_msg("aa: MICROPHONE_REQUEST %s -> ok (no mic data)", v ? "open" : "close");
+		bool open = v != 0;
+		log_msg("aa: MICROPHONE_REQUEST %s -> ok%s", open ? "open" : "close",
+		        cfg_.mic ? "" : " (no mic data)");
+		if (cfg_.mic && open != mic_open_) {
+			mic_open_ = open;
+			if (open)
+				stats_.mic_opens++;
+			host_.mic(open);
+		}
 		w.u(1, 0);                                        // MicrophoneResponse: status OK
 		if (media_session_[ch] >= 0)
 			w.u(2, (u64)media_session_[ch]);
 		send_msg(ch, aap::kEncrypted, kMicResponse, w.buf);
 		return;
+	}
 	case kVideoFocusRequest: {
 		pb::get_u(p, n, 2, v);
 		pb::get_u(p, n, 3, idx);

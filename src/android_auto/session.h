@@ -66,6 +66,11 @@ struct Config {
 	// the phone plays music and navigation itself; open-headunit's Self
 	// Mode does the same, the phone app's Android Auto mode too).
 	bool        audio_media = true;
+	// With audio: also the guidance sink (16 kHz mono), without media.
+	bool        audio_guidance = false;
+	// Microphone data: the phone's MICROPHONE_REQUEST open is answered
+	// and mic_data() is sent (false: answered, and nothing comes).
+	bool        mic = false;
 	unsigned    dpi = 140;
 	unsigned    ping_ms = 1000;
 	// Video frame acks at most this many per second, held back in tick()
@@ -161,6 +166,8 @@ struct Stats {
 	u64    locations = 0;       // positions sent (set_location)
 	u32    recoveries = 0;      // times back in step after lost USB data
 	u32    records_lost = 0;    // TLS records skipped in those
+	u64    mic_bytes = 0;       // microphone PCM sent
+	u32    mic_opens = 0;       // MICROPHONE_REQUEST open
 };
 
 class Host {
@@ -173,6 +180,10 @@ public:
 	virtual void video(const u8 *, usize, u64 /*ts_us*/, bool /*config*/) {}
 	// PCM on one of the audio channels.
 	virtual void audio(u8 /*channel*/, const u8 *, usize) {}
+	// The phone's STOP on an audio channel: the piece is over.
+	virtual void audio_stop(u8 /*channel*/) {}
+	// The phone opens (true) or closes its microphone.
+	virtual void mic(bool /*open*/) {}
 	// Navigation status / turn / distance / destination / current road (ch 9).
 	virtual void nav(const NavEvent &) {}
 	// Media playback status and metadata (ch 10).
@@ -221,6 +232,10 @@ public:
 	// again (unsolicited). The phone restarts its encoder, which starts
 	// with an IDR [unverified]. Ignored until the video channel is open.
 	void request_idr();
+	// 16 kHz mono S16 from the car's microphone; sent only while the phone
+	// has the microphone open (Config::mic).
+	void mic_data(const i16 *p, usize n, u64 ts_us);
+	bool mic_open() const { return mic_open_; }
 	// Video focus notification (true = projected, false = native).
 	void set_video_focus(bool projected);
 	// Audio focus notification (control msg 19).
@@ -278,6 +293,7 @@ private:
 	Phase          phase_ = Phase::Idle;
 	Stats          stats_;
 	i32        media_session_[256];
+	bool       mic_open_ = false;
 	unsigned       handshake_t0_ = 0;
 	unsigned       last_ping_ = 0;
 	unsigned       last_pong_ = 0;

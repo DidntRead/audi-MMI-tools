@@ -33,6 +33,7 @@
 
 #include "frame.h"
 #include "pb.h"
+#include "pcm.h"
 #include "session.h"
 #include "unit_cfg.h"
 
@@ -227,6 +228,10 @@ public:
 	u64 touch_ts = 0;
 	int touch_action = -1, touch_index = -1, touch_pointers = 0, touch_x = -1, touch_y = -1;
 	int mic_status = -1;
+	std::vector<int> mic_calls;            // Host::mic: 1 open, 0 close
+	std::vector<u8> mic_pcm;               // microphone data from the HU (after the timestamp)
+	u64 mic_ts = 0;
+	std::vector<u8> audio_stops;           // Host::audio_stop channels
 	int driving_status = -1, gear = -1;
 	u32 key_code = 0;
 	int key_down = -1;
@@ -291,6 +296,8 @@ public:
 	}
 	void video(const u8 *p, usize n, u64, bool config) override { video_frame(p, n, config); }
 	void nav(const aa::NavEvent &ev) override { nav_events.push_back(ev); }
+	void mic(bool open) override { mic_calls.push_back(open ? 1 : 0); }
+	void audio_stop(u8 ch) override { audio_stops.push_back(ch); }
 	void media_status(const aa::MediaStatus &ms) override
 	{
 		last_media_status = ms;
@@ -418,6 +425,11 @@ public:
 		} else if (ch == 7 && id == 0x8006) {            // MICROPHONE_RESPONSE
 			CHECK(pb::get_u(p, n, 1, v));
 			mic_status = (int)(i32)v;
+		} else if (ch == 7 && id == 0x0000 && n >= 8) {  // microphone data: u64 BE ts + PCM
+			mic_ts = 0;
+			for (int i = 0; i < 8; i++)
+				mic_ts = mic_ts << 8 | p[i];
+			mic_pcm.insert(mic_pcm.end(), p + 8, p + n);
 		} else if (ch == 0 && id == 14) {                // NAV_FOCUS_NOTIFICATION
 			pb::get_u(p, n, 1, v);
 			nav_focus = (int)v;
@@ -782,6 +794,168 @@ void test_system_audio_only()
 			ids.push_back(id);
 	}
 	CHECK(ids == std::vector<u64>({aa::kChVideo, aa::kChSystemAudio, aa::kChMic, aa::kChSensor, aa::kChInput}));
+}
+
+// pcm.h: rate conversion, channel pick, the speech queue.
+void test_pcm()
+{
+	// 16000 -> 22050: 22050 out per 16000 in, the same in any pieces
+	std::vector<i16> in(16000), one, parts;
+	for (usize i = 0; i < in.size(); i++)
+		in[i] = (i16)((i % 200) * 100 - 10000);
+	pcm::Resampler a(16000, 22050), b(16000, 22050);
+	a.run(in.data(), in.size(), one);
+	CHECK(one.size() >= 22049 && one.size() <= 22051);
+	for (usize off = 0; off < in.size(); off += 333)
+		b.run(in.data() + off, std::min<usize>(333, in.size() - off), parts);
+	CHECK(one == parts);
+	// a constant stays constant (after the first sample, which ramps from 0)
+	std::vector<i16> k(1000, 1234), ko;
+	pcm::Resampler c(11025, 16000);
+	c.run(k.data(), k.size(), ko);
+	CHECK(ko.size() >= 1450 && ko.size() <= 1452);
+	bool flat = true;
+	for (usize i = 2; i < ko.size(); i++)
+		flat = flat && ko[i] == 1234;
+	CHECK(flat);
+	pcm::Resampler zero(0, 0);             // no divide by zero
+	zero.run(k.data(), 3, ko);
+
+	// channel 5 of 8
+	std::vector<i16> frames(8 * 4), ch5;
+	for (usize i = 0; i < frames.size(); i++)
+		frames[i] = (i16)i;
+	pcm::pick_channel(frames.data(), 4, 8, 5, ch5);
+	CHECK(ch5 == std::vector<i16>({5, 13, 21, 29}));
+	pcm::pick_channel(frames.data(), 4, 8, 8, ch5);   // out of range: nothing
+	CHECK_EQ(ch5.size(), 4u);
+	pcm::Levels lv;
+	lv.add(frames.data(), 4, 8);
+	CHECK_EQ(lv.mean(5), 17u);
+	CHECK_EQ(lv.mean(0), 12u);
+
+	std::vector<i16> g = {20000, -20000, 100};
+	pcm::gain(g, 200);
+	CHECK(g == std::vector<i16>({32767, -32768, 200}));
+
+	// queue: prebuf 100, idle 50
+	pcm::SpeechQueue q(100, 50, 1000);
+	std::vector<i16> s(60, 7), out(40);
+	q.push(s.data(), s.size());
+	CHECK(!q.pull(out.data(), out.size()));          // under prebuf: waits
+	q.push(s.data(), s.size());                      // 120
+	CHECK(q.pull(out.data(), 40));                   // plays
+	CHECK(out[0] == 7 && out[39] == 7);
+	CHECK(q.pull(out.data(), 40));                   // 40 left
+	CHECK(q.pull(out.data(), 40));                   // the last 40
+	CHECK(q.state() == pcm::SpeechQueue::State::Playing);
+	CHECK(q.pull(out.data(), 40));                   // dry: silence, buffering
+	CHECK(out[0] == 0 && q.state() == pcm::SpeechQueue::State::Buffering);
+	CHECK(!q.pull(out.data(), 40));                  // 80 silent >= idle: over
+	CHECK(q.state() == pcm::SpeechQueue::State::Idle);
+	// a short sound after end(): plays without prebuf
+	q.push(s.data(), 10);
+	CHECK(!q.pull(out.data(), 40));
+	q.end();
+	CHECK(q.pull(out.data(), 40));
+	CHECK(out[9] == 7 && out[10] == 0);
+	// a gap in the middle is filled with silence, then more comes
+	q.clear();
+	std::vector<i16> big(200, 3);
+	q.push(big.data(), 120);
+	CHECK(q.pull(out.data(), 40));
+	CHECK(q.pull(out.data(), 40));
+	CHECK(q.pull(out.data(), 40));
+	CHECK(q.pull(out.data(), 40));                   // silence, under idle
+	q.push(big.data(), 120);
+	CHECK(q.pull(out.data(), 40));
+	CHECK(out[0] == 3);
+	// full: the oldest go
+	pcm::SpeechQueue small(1, 10, 5);
+	CHECK_EQ(small.push(big.data(), 8), 3u);
+	CHECK_EQ(small.queued(), 5u);
+}
+
+// Guidance and system sinks without media, and the car's microphone: the
+// phone's MICROPHONE_REQUEST opens it, mic_data() reaches the phone with
+// its timestamp, close stops it.
+void test_car_audio(const std::string &crt, const std::string &key)
+{
+	{
+		struct Null : aa::Host {
+			void send(const u8 *, usize) override {}
+			unsigned now_ms() override { return 0; }
+		} host;
+		aa::Config cfg;
+		cfg.audio_media = false;
+		cfg.audio_guidance = true;
+		aa::Session hu(cfg, host);
+		std::vector<u8> d = hu.discovery_response();
+		pb::Reader r(d.data(), d.size());
+		pb::Field f;
+		std::vector<u64> ids;
+		while (r.next(f)) {
+			u64 id = 0;
+			if (f.num == 1 && pb::get_u(f.p, f.n, 1, id))
+				ids.push_back(id);
+		}
+		CHECK(ids == std::vector<u64>({aa::kChVideo, aa::kChGuidanceAudio, aa::kChSystemAudio, aa::kChMic,
+		                               aa::kChSensor, aa::kChInput}));
+	}
+
+	Phone phone;
+	CHECK(phone.tls.init(crt, key));
+	phone.tls.out = &phone.junk;
+	aa::Config cfg;
+	cfg.audio_media = false;
+	cfg.audio_guidance = true;
+	cfg.mic = true;
+	aa::Session hu(cfg, phone);
+	phone.hu = &hu;
+	CHECK(hu.start(crt, key));
+	for (int i = 0; i < 10 && hu.phase() != aa::Phase::Running; i++)
+		phone.flush();
+	CHECK(hu.phase() == aa::Phase::Running);
+
+	i16 pcm16[4] = {1, -2, 0x1234, -32768};
+	hu.mic_data(pcm16, 4, 5);                        // closed: nothing
+	phone.flush();
+	CHECK(phone.mic_pcm.empty());
+
+	pb::Writer open, close;
+	open.b(1, true);
+	close.b(1, false);
+	phone.msg(aa::kChMic, aap::kEncrypted, 0x8005, open.buf);
+	phone.msg(aa::kChMic, aap::kEncrypted, 0x8005, open.buf);   // again: one call
+	phone.flush();
+	CHECK_EQ(phone.mic_status, 0);
+	CHECK(phone.mic_calls == std::vector<int>({1}));
+	CHECK(hu.mic_open());
+	hu.mic_data(pcm16, 4, 0x0102030405060708ull);
+	phone.flush();
+	CHECK(phone.mic_pcm == std::vector<u8>({1, 0, 0xfe, 0xff, 0x34, 0x12, 0x00, 0x80}));
+	CHECK_EQ(phone.mic_ts, 0x0102030405060708ull);
+	CHECK_EQ(hu.stats().mic_bytes, 8u);
+	// the phone's ack of it is taken quietly
+	pb::Writer ack;
+	ack.i(1, 0).u(2, 1);
+	phone.msg(aa::kChMic, aap::kEncrypted, 0x8004, ack.buf);
+	phone.msg(aa::kChMic, aap::kEncrypted, 0x8005, close.buf);
+	phone.flush();
+	CHECK(phone.mic_calls == std::vector<int>({1, 0}));
+	CHECK(!hu.mic_open());
+	hu.mic_data(pcm16, 4, 9);
+	phone.flush();
+	CHECK_EQ(phone.mic_pcm.size(), 8u);
+	CHECK_EQ(hu.stats().mic_opens, 1u);
+
+	// STOP on the guidance channel reaches the host
+	pb::Writer o2;
+	o2.si(1, -1).i(2, 3);
+	phone.msg(aa::kChGuidanceAudio, aap::kEncrypted | aap::kControl, 7, o2.buf);
+	phone.msg(aa::kChGuidanceAudio, aap::kEncrypted, 0x8002, {});
+	phone.flush();
+	CHECK(phone.audio_stops == std::vector<u8>({aa::kChGuidanceAudio}));
 }
 
 // The video service's VideoConfiguration and the touch screen of cfg's
@@ -1514,6 +1688,8 @@ int main(int argc, char **argv)
 	test_v16_features(c, k);
 	test_unit_cfg(c, k);
 	test_decrypt_recovery(c, k);
+	test_pcm();
+	test_car_audio(c, k);
 	{
 		std::string chk = aa::chachapoly_self_check();
 		CHECK_STR(chk.c_str(), "");

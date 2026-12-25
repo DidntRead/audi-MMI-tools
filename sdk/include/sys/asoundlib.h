@@ -179,7 +179,7 @@ typedef struct snd_pcm_channel_setup {
 	uint8_t  _pad[0x320 - 0x19];    /* cover the 0x2D8 the driver writes */
 } snd_pcm_channel_setup_t;
 
-/* ---- the handful of entry points hello5 calls ---- */
+/* ---- the handful of entry points hello5 and android_auto call ---- */
 int  snd_pcm_open(snd_pcm_t **handle, int card, int device, int mode);
 int  snd_pcm_open_preferred(snd_pcm_t **handle, int *card, int *device, int mode);
 int  snd_pcm_close(snd_pcm_t *handle);
@@ -190,6 +190,9 @@ int  snd_pcm_plugin_setup(snd_pcm_t *handle, snd_pcm_channel_setup_t *setup);
 int  snd_pcm_plugin_prepare(snd_pcm_t *handle, int channel);
 int  snd_pcm_plugin_playback_drain(snd_pcm_t *handle);
 ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, size_t size);
+/* android_auto's microphone (car_audio.cpp): exported by the unit's
+ * libasound.so.2; the prototype is QSA's documented one. */
+ssize_t snd_pcm_plugin_read(snd_pcm_t *handle, void *buffer, size_t size);
 const char *snd_strerror(int errnum);
 
 /* Lock the offsets/size recovered from libasound.so.2. */
