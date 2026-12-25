@@ -497,8 +497,8 @@ public final class AndroidAutoLink {
         int sp = rest.indexOf(' ');
         String csv = sp >= 0 ? rest.substring(0, sp) : rest;
         final String road = sp >= 0 ? rest.substring(sp + 1) : "";
-        final short[] rgi = parseRgiCsv(csv);
-        if (rgi == null || rgi.length == 0) {
+        final short[] rgi = frameRgi(parseRgiCsv(csv));
+        if (rgi == null) {
             return;
         }
         invokeLaterSafe(new Runnable() {
@@ -524,6 +524,27 @@ public final class AndroidAutoLink {
                 }
             }
         });
+    }
+
+    /**
+     * The arrow as the cluster takes it: {220, length, string...}. P1001's
+     * ClusterService passes the array on as it is (only an empty one becomes
+     * {220, 0, 0}), so NavCore's strings come framed, and the cluster wants
+     * byte 0 = 0xdc and byte 1 = the length (mmi3g-endgame's
+     * MMI3GApplication notes). MMI-3G-Plus-reloaded sends this frame and
+     * sees the arrows on the car.
+     */
+    private static short[] frameRgi(short[] e) {
+        if (e == null || e.length == 0 || e.length > 253) {
+            return null;
+        }
+        short[] s = new short[e.length + 2];
+        s[0] = 220;
+        s[1] = (short) e.length;
+        for (int i = 0; i < e.length; i++) {
+            s[i + 2] = e[i];
+        }
+        return s;
     }
 
     private static short[] parseRgiCsv(String csv) {

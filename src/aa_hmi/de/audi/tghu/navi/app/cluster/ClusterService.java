@@ -254,7 +254,33 @@ public final class ClusterService {
         this.n.setVehicleOrientation(s2);
     }
 
+    /** The first different arrow strings Audi's own navigation sends, logged once each (aa-hmi.log). */
+    private static final java.util.Vector seenRgi = new java.util.Vector();
+
+    /** Logs a stock arrow string (not ours: those are logged by AndroidAutoLink) to check the format. */
+    public static void recordRgi(short[] s) {
+        try {
+            if (s == null || seenRgi.size() >= 20) {
+                return;
+            }
+            StringBuffer b = new StringBuffer();
+            for (int i = 0; i < s.length; i++) {
+                b.append(i == 0 ? "" : ",").append(s[i] & 0xffff);
+            }
+            String t = b.toString();
+            if (seenRgi.contains(t)) {
+                return;
+            }
+            seenRgi.addElement(t);
+            de.audi.tghu.fwhmi.AndroidAutoLink.log("stock rgi " + t);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public void updateRGIString(short[] sArray) {
+        if (!this.externalGuidance) {
+            ClusterService.recordRgi(sArray);
+        }
         if (sArray != null && sArray.length > 0) {
             this.d = true;
             ((DataModelApp)((Object)this.b.getModel(1053))).set(sArray);

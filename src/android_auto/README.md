@@ -482,6 +482,16 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   - Arrival time: it came from `System.currentTimeMillis()`, which is 1970
     after a cold boot. It now uses `SysApp.getCurrentTime()`, the HMI clock
     that stock `TripHandler` uses for its own ETA [inferred: P1001 classes].
+  - Arrow: the cluster takes the string only as `{220, length, bytes…}`
+    (mmi3g-endgame's MMI3GApplication notes: byte 0 must be 0xdc). P1001's
+    `ClusterService.updateRGIString` adds no header; it passes the array on
+    and makes `{220, 0, 0}` of an empty one [confirmed: P1001 bytecode], so
+    NavCore's strings come framed [inferred]. The overlay sent the bare
+    string (`13,192`). It now sends `220,2,13,192`; MMI-3G-Plus-reloaded
+    sends the same frame and sees the arrows on its car. The first 20
+    different strings Audi's own navigation sends are logged as `stock rgi
+    …` in `aa-hmi.log`, to check the format. Built, not yet confirmed on
+    the car.
 - Stock, without the 800 setup, the DM642 shows nothing from an 800-wide coded picture.
 - Ack pacing at a fixed 25 fps makes the phone queue frames (4–7 fps, growing lag).
 - Once, the rear camera stopped working at the end of a run
