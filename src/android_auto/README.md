@@ -107,6 +107,19 @@ Before the video, and after it, the MMI shows a status page.
   [common/cargps](../common/cargps/cargps.h)) goes to Android Auto as its
   location sensor, once a second while the fix is valid; the phone's GPS
   is never used. `gps=0` offers no location.
+- **Audi's windows over the video:** the AA screen runs in context
+  `CONTEXT_DVD_VIDEO_ONLY` (48), which hides the whole HMI layer, and
+  switches to `CONTEXT_HMI_DVD_VIDEO` (2), the HMI layer over the video, while
+  one of Audi's windows is up. Climate and seats are popins
+  (`ClimateProcessor` builds them on `HMIServicePopin`); the volume window
+  is a partial popup (`ToneScreenBag1` builds a `PartialPopupWidget`), kept
+  by each terminal's `PartialPopupManager`, not in the popin list [inferred:
+  P1001 classes]. The screen used to watch the popins only, so the volume
+  window stayed hidden. It now checks popins and the partial popup slots
+  (`hasVisiblePopupInSlot` 0–2) when `FwHMI` reports a popin, in
+  `showPartialPopups` / `hidePartialPopups`, and every 150 ms while
+  connected (`aa-hmi.log`: `Audi window up (poll: popins false, partial
+  popup true)`). Built, not yet confirmed on the car.
 - **Night mode from Audi's map:** the map's own day/night decision is
   system model 283 (0 day, 1 night): `Context.switchDayNight` takes the
   map setup (0 day, 1 night, 2 automatic) and in automatic the car's light

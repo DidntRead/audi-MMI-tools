@@ -8,7 +8,9 @@ import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.event.WheelButtonEvent;
 import de.audi.tghu.hmi.view.AndroidAutoLabels;
 import de.audi.tghu.hmi.view.DisplayControllerWidget;
+import de.audi.atip.hmi.view.IPartialPopupManager;
 import de.audi.tghu.hmi.view.LabelWidget;
+import de.audi.tghu.hmi.view.PartialPopupManager;
 import de.audi.tghu.hmi.view.ScreenWidget;
 import de.audi.tghu.system.hmi.d4.FontFactory;
 import fi.hybrid.a2dg.SolidPaint;
@@ -17,7 +19,9 @@ import java.util.ArrayList;
 /**
  * Full-screen video host screen for Android Auto on P1001.
  * Switches between CONTEXT_DVD_VIDEO_ONLY (48) and CONTEXT_HMI_DVD_VIDEO (2)
- * when popins appear/disappear so popins render cleanly over live video.
+ * when Audi's windows appear/disappear, so they show over the live video:
+ * popins (climate, seats) and partial popups (volume and the like), which
+ * the video-only context hides with the whole HMI layer.
  * Until the phone's video arrives it shows a "connect a phone" page: a
  * title and one line with the current connection step (android_auto's
  * PROGRESS lines). Without a session BACK leaves.
@@ -27,6 +31,11 @@ public class AndroidAutoScreen extends ScreenWidget {
     private static AndroidAutoScreen activeInstance;
     private boolean videoReady;
     private boolean popinsUp;
+    /** popins or partial popups were up at the last check */
+    private boolean windowsUp;
+    private static boolean watching;
+    private static final int WINDOW_POLL_MS = 150;
+    private static final int PARTIAL_POPUP_SLOTS = 3;     // PartialPopupManager.getNumberOfSlots
     private final DisplayControllerWidget dc;
     private LabelWidget title;
     private LabelWidget hint;
@@ -84,7 +93,7 @@ public class AndroidAutoScreen extends ScreenWidget {
     }
 
     int getDesiredContextID() {
-        return (this.videoReady && !this.popinsUp)
+        return (this.videoReady && !this.windowsUp)
                 ? HMIService.CONTEXT_DVD_VIDEO_ONLY
                 : HMIService.CONTEXT_HMI_DVD_VIDEO;
     }
@@ -99,6 +108,86 @@ public class AndroidAutoScreen extends ScreenWidget {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /** A partial popup (volume and the like) visible on this screen's terminal. */
+    private boolean partialPopupUp() {
+        try {
+            IPartialPopupManager m = this.terminal != null ? this.terminal.getPartialPopupManager() : null;
+            if (m instanceof PartialPopupManager) {
+                PartialPopupManager pm = (PartialPopupManager) m;
+                for (int i = 0; i < PARTIAL_POPUP_SLOTS; i++) {
+                    if (pm.hasVisiblePopupInSlot(i)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** Event thread: re-checks Audi's windows and switches the context on a change. */
+    private void checkWindows(String why) {
+        this.popinsUp = hasPopins();
+        boolean partial = this.partialPopupUp();
+        boolean up = this.popinsUp || partial;
+        if (up != this.windowsUp) {
+            this.windowsUp = up;
+            AndroidAutoLink.log("Audi window " + (up ? "up" : "gone") + " (" + why + ": popins "
+                    + this.popinsUp + ", partial popup " + partial + ")");
+            this.updateContext();
+        }
+    }
+
+    /**
+     * Partial popups are shown by their own manager (model updates, the state
+     * machine), with no call that reaches this screen every time: while the
+     * screen is connected, check every WINDOW_POLL_MS on the event thread.
+     */
+    private static synchronized void startWatching() {
+        if (watching) {
+            return;
+        }
+        watching = true;
+        try {
+            Thread t = new Thread(new Runnable() {
+                public void run() {
+                    Runnable check = new Runnable() {
+                        public void run() {
+                            AndroidAutoScreen s = activeInstance;
+                            if (s != null) {
+                                s.checkWindows("poll");
+                            }
+                        }
+                    };
+                    while (true) {
+                        try {
+                            Thread.sleep(WINDOW_POLL_MS);
+                            if (activeInstance != null && EventQueue.instance != null) {
+                                EventQueue.invokeLater(check);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }, "AndroidAutoWindows");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable t) {
+            watching = false;
+            AndroidAutoLink.log("window watch failed: " + t);
+        }
+    }
+
+    public void showPartialPopups(int[] ids) {
+        super.showPartialPopups(ids);
+        this.checkWindows("show");
+    }
+
+    public void hidePartialPopups(int[] ids) {
+        super.hidePartialPopups(ids);
+        this.checkWindows("hide");
     }
 
     private static SolidPaint[][] paint(int colour) {
@@ -160,10 +249,13 @@ public class AndroidAutoScreen extends ScreenWidget {
     public void connected(boolean reinit, int[] partialPopups) {
         this.videoReady = AndroidAutoLink.isVideoUp();
         this.popinsUp = hasPopins();
+        this.windowsUp = this.popinsUp;
         this.applyProgress();
         this.showPlaceholder(!AndroidAutoLink.isVideoUp());
         super.connected(reinit, partialPopups);
         activeInstance = this;
+        this.checkWindows("connected");
+        startWatching();
         AndroidAutoLink.sendShown(true);
     }
 
@@ -212,7 +304,7 @@ public class AndroidAutoScreen extends ScreenWidget {
         AndroidAutoScreen s = activeInstance;
         if (terminalId == 0 && s != null) {
             s.popinsUp = anyPopins;
-            s.updateContext();
+            s.checkWindows("popins");
         }
     }
 
