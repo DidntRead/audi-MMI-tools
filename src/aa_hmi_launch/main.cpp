@@ -7,9 +7,8 @@
 // dlopen lookups for libj9zlib23.so and libFF-T2K.so.2), restarts j9 at stock
 // priority 9 in its own detached process group, verifies the new j9 PID is
 // alive, then execv()s /tmp/android_auto <sd> hmi=1. Before stopping the
-// stock j9 it patches EncodeStream in RAM so it doesn't spin once j9's port
-// 4444 is gone (encstream.h).
-#include "encstream.h"
+// stock j9 it moves EncodeStream to priority 1, where its spin once j9's
+// port 4444 is gone only takes otherwise idle time (calm_encodestream).
 #include "types.h"
 
 #include <cctype>
@@ -710,30 +709,17 @@ void dump_file_to_stderr(const char *path)
 }
 
 constexpr const char *kTmpPidin = "/tmp/encodestream_aa.txt";
-constexpr u32 kExeBase = 0x08040000;   // ET_EXEC load address on the unit
-constexpr usize kMaxText = 1u << 20;
+constexpr int kEncodeStreamPrio = 1;    // above only the idle threads
+constexpr int kMaxEncodeStreamTids = 8;
 
-bool as_pread(int fd, u32 addr, void *dst, usize n)
-{
-	isize got = pread(fd, dst, n, (off_t)addr);
-	return got == (isize)n;
-}
-
-// EncodeStream's executable segment, read through /proc/<pid>/as.
-bool read_text(int fd, u32 &va, std::vector<u8> &text)
-{
-	u8 hdr[1024];
-	u32 size = 0;
-	if (!as_pread(fd, kExeBase, hdr, sizeof(hdr)) ||
-	    !encstream::exec_segment(hdr, sizeof(hdr), (u32)kMaxText, va, size))
-		return false;
-	text.resize(size);
-	return as_pread(fd, va, text.data(), text.size());
-}
-
-// See encstream.h. Never restarts EncodeStream (that loses the radio's
-// sources); the patch stays until the next reboot, as the dead socket does.
-void patch_encodestream()
+// EncodeStream (stock, port 4444 to the stock j9) reads its socket a byte
+// at a time and retries at once on end of file, so once the stock j9 is
+// gone it spins at its priority 10, and io-pkt with it (message passing
+// runs at the client's priority). Restarting it loses the radio's
+// sources, and its text cannot be patched (a write through /proc/<pid>/as
+// fails with EFAULT), so its threads move to priority 1 instead: the spin
+// then only takes otherwise idle time. Until the next reboot.
+void calm_encodestream()
 {
 	if (run_detached_cmd({"/bin/ksh", "-c", std::string("pidin arg > ") + kTmpPidin + " 2>&1"}, "/dev/null", false,
 	                     nullptr, 5000) != 0) {
@@ -742,43 +728,23 @@ void patch_encodestream()
 	}
 	i32 pid = pidscan_file(kTmpPidin, "EncodeStream");
 	if (pid <= 0) {
-		std::printf("aa_hmi: EncodeStream not running, nothing to patch\n");
+		std::printf("aa_hmi: EncodeStream not running, nothing to do\n");
 		return;
 	}
-	char path[48];
-	std::snprintf(path, sizeof(path), "/proc/%d/as", (int)pid);
-	int fd = ::open(path, O_RDWR);
-	if (fd < 0) {
-		std::printf("aa_hmi: EncodeStream pid %d: %s: %s, left alone\n", (int)pid, path, std::strerror(errno));
-		return;
+	int moved = 0, err = 0;
+	for (int tid = 1; tid <= kMaxEncodeStreamTids; tid++) {
+		struct sched_param sp;
+		std::memset(&sp, 0, sizeof(sp));
+		sp.sched_priority = kEncodeStreamPrio;
+		if (SchedSet(pid, tid, SCHED_RR, &sp) == -1) {
+			if (errno != ESRCH)
+				err = errno;
+			continue;
+		}
+		moved++;
 	}
-	u32 va = 0;
-	std::vector<u8> text;
-	if (!read_text(fd, va, text)) {
-		std::printf("aa_hmi: EncodeStream pid %d: text not readable, left alone\n", (int)pid);
-		::close(fd);
-		return;
-	}
-	encstream::Match m = encstream::find(text.data(), text.size());
-	u32 at = va + (u32)m.off;
-	if (m.state != encstream::State::Stock) {
-		std::printf("aa_hmi: EncodeStream pid %d: read check %s (%zu bytes of text)%s\n", (int)pid,
-		            encstream::state_name(m.state), text.size(),
-		            m.state == encstream::State::Patched ? "" : ", left alone");
-		::close(fd);
-		return;
-	}
-	u8 back[4] = {};
-	bool ok = pwrite(fd, encstream::kPatched, 4, (off_t)at) == 4 && as_pread(fd, at, back, 4) &&
-	          std::memcmp(back, encstream::kPatched, 4) == 0;
-	int e = errno;
-	::close(fd);
-	if (ok)
-		std::printf("aa_hmi: EncodeStream pid %d: read check at 0x%08x patched (EOF sleeps 5 s)\n", (int)pid,
-		            (unsigned)at);
-	else
-		std::printf("aa_hmi: EncodeStream pid %d: patch at 0x%08x failed: %s\n", (int)pid, (unsigned)at,
-		            std::strerror(e));
+	std::printf("aa_hmi: EncodeStream pid %d: %d thread(s) to priority %d RR%s%s\n", (int)pid, moved,
+	            kEncodeStreamPrio, err != 0 ? ", error: " : "", err != 0 ? std::strerror(err) : "");
 }
 
 } // namespace
@@ -823,7 +789,7 @@ i32 main(i32 argc, char *argv[])
 	std::vector<std::string> lsd_env = build_lsd_env();
 
 	// before j9 goes: EncodeStream's port 4444 peer dies with it
-	patch_encodestream();
+	calm_encodestream();
 
 	// Stop existing j9, run the patched /tmp/lsd_aa.sh from /lsd for j9's
 	// command line, and start j9 in a detached process group at stock priority
