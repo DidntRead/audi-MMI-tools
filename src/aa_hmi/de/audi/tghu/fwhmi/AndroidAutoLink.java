@@ -715,6 +715,17 @@ public final class AndroidAutoLink {
     private static final int KEY_MENU = 34;
     private static final int KEY_SETUP = 8;
     private static final int KEY_PTT = 18;
+    /**
+     * The steering wheel's roller presses (KeyEvent INC_ROLLER_LEFT 20 /
+     * INC_ROLLER_RIGHT 21). One of them is the wheel's mute, so both stay
+     * with the stock HMI: mute works as without Android Auto.
+     */
+    private static final int KEY_ROLLER_LEFT = 20;
+    private static final int KEY_ROLLER_RIGHT = 21;
+
+    private static boolean isStockKey(int code) {
+        return code == KEY_ROLLER_LEFT || code == KEY_ROLLER_RIGHT;
+    }
 
     /**
      * Starts the long-press timer for a held key. When it fires before the
@@ -783,6 +794,10 @@ public final class AndroidAutoLink {
                 return false;
             }
             int code = ev.getKeyCode();
+            if (isStockKey(code)) {
+                log("key " + code + " -> native HMI (wheel roller press, mute)");
+                return false;
+            }
             // Short PTT (18) triggers Google Assistant on press
             if (code == KEY_PTT) {
                 sendKeyPress(KEY_PTT);
@@ -811,6 +826,9 @@ public final class AndroidAutoLink {
     public static boolean handleKeyReleased(KeyEvent ev, KeyEventDistributor dist) {
         try {
             int code = ev.getKeyCode();
+            if (isStockKey(code)) {
+                return false;
+            }
             boolean wasHeld = false;
             boolean alreadyFired = false;
             synchronized (HOLD_LOCK) {

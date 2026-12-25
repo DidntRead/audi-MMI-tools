@@ -104,6 +104,8 @@ void test_keymap_and_format()
 	CHECK_EQ(km.lookup(15), aa::kKeyBack);
 	CHECK_EQ(km.lookup(17), aa::kKeyEnter);
 	CHECK_EQ(km.lookup(18), aa::kKeyMic);
+	CHECK_EQ(km.lookup(20), 0u);                  // the wheel's roller presses: stock (mute)
+	CHECK_EQ(km.lookup(21), 0u);
 	CHECK_EQ(km.lookup(34), aa::kKeyHome);
 	std::string p1 = ctrl::fmt_progress(3, 7, false, "TLS handshake");
 	std::string p2 = ctrl::fmt_progress(1, 7, true, "a\nb");
