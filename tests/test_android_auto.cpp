@@ -818,6 +818,24 @@ void test_pcm()
 	for (usize i = 2; i < ko.size(); i++)
 		flat = flat && ko[i] == 1234;
 	CHECK(flat);
+	// within a few LSB of exact interpolation over 1 s of a loud ramp
+	// (exact phase; the Q15 weight rounds down)
+	{
+		usize worst = 0;
+		for (usize j = 2; j + 1 < one.size(); j += 7) {
+			// output j sits at input j * 16000 / 22050 - 1 (output 0 is
+			// between the starting 0 and in[0])
+			i64 num = (i64)j * 16000 - 22050;
+			i64 k = num / 22050, rem = num % 22050;
+			if (k + 1 >= (i64)in.size() || in[(usize)k + 1] < in[(usize)k])
+				continue;                          // skip the ramp's wrap
+			i64 exact = in[(usize)k] + (in[(usize)k + 1] - in[(usize)k]) * rem / 22050;
+			i64 e = one[j] - exact;
+			usize ae = (usize)(e < 0 ? -e : e);
+			worst = ae > worst ? ae : worst;
+		}
+		CHECK(worst <= 2);
+	}
 	pcm::Resampler zero(0, 0);             // no divide by zero
 	zero.run(k.data(), 3, ko);
 

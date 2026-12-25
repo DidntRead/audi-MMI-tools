@@ -19,21 +19,29 @@ namespace pcm {
 
 // Streaming linear-interpolation rate converter for mono S16. Keeps its
 // phase and the last input sample across calls, so a stream cut into any
-// pieces gives the same output as one call.
+// pieces gives the same output as one call. The phase is exact (integers
+// in 1/to of an input sample, no drift); the weight comes from a multiply
+// by 2^32/to, computed once: the SH-4 divides in software, and multiplies
+// 32x32->64 in hardware (dmulu.l).
 class Resampler {
 public:
-	Resampler(u32 from, u32 to) : from_(from ? from : 1), to_(to ? to : 1) {}
+	Resampler(u32 from, u32 to) : from_(from ? from : 1), to_(to ? to : 1)
+	{
+		inv_ = (u32)((((u64)1 << 32) + to_ - 1) / to_ - (to_ == 1 ? 1 : 0));   // ceil(2^32/to), fits
+	}
 
 	// Appends the converted samples of in[0..n) to out.
 	void run(const i16 *in, usize n, std::vector<i16> &out)
 	{
 		for (usize i = 0; i < n; i++) {
 			i32 cur = in[i];
-			// output samples falling between last_ (phase 0) and cur
-			// (phase to_): t = pos_ / to_ of the way
+			i32 d = cur - last_;            // -65535..65535
+			// output samples between last_ (pos 0) and cur (pos to_)
 			while (pos_ < to_) {
-				i32 v = last_ + (i32)(((i64)(cur - last_) * pos_) / to_);
-				out.push_back((i16)v);
+				u32 w = (u32)(((u64)pos_ * inv_) >> 17);   // pos/to in Q15
+				if (w > 32767u)
+					w = 32767u;
+				out.push_back((i16)(last_ + ((d * (i32)w) >> 15)));   // |d * w| < 2^31
 				pos_ += from_;
 			}
 			pos_ -= to_;
@@ -47,8 +55,8 @@ public:
 	}
 
 private:
-	u32 from_, to_;
-	u32 pos_ = 0;        // where the next output sample is, in 1/(from*to) steps
+	u32 from_, to_, inv_;
+	u32 pos_ = 0;        // the next output sample, in 1/to of an input sample past last_
 	i32 last_ = 0;
 };
 
