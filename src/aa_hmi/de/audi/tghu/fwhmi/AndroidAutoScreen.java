@@ -7,6 +7,7 @@ import de.audi.atip.hmi.event.MoveEvent;
 import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.event.WheelButtonEvent;
 import de.audi.tghu.hmi.view.AndroidAutoLabels;
+import de.audi.tghu.hmi.view.AndroidAutoPopups;
 import de.audi.tghu.hmi.view.DisplayControllerWidget;
 import de.audi.atip.hmi.view.IPartialPopupManager;
 import de.audi.tghu.hmi.view.LabelWidget;
@@ -39,6 +40,11 @@ public class AndroidAutoScreen extends ScreenWidget {
     private final DisplayControllerWidget dc;
     private LabelWidget title;
     private LabelWidget hint;
+    /** A dark box behind the partial popups (volume), which are see-through. */
+    private LabelWidget backdrop;
+    private int[] backdropAt;
+    /** Dark grey, not black: black may be the key colour that shows the video. */
+    private static final int COL_BACKDROP = 0xFF141414;
 
     private static final int COL_DONE = 0xFF5CCB7A;
     private static final int COL_CURRENT = 0xFFF0C040;
@@ -74,6 +80,16 @@ public class AndroidAutoScreen extends ScreenWidget {
             this.title = null;
             this.hint = null;
             AndroidAutoLink.log("AndroidAutoScreen placeholder failed: " + t);
+        }
+        try {
+            this.backdrop = new LabelWidget(0, 0, 1, 1);
+            this.backdrop.setPaints(new SolidPaint[][]{{new SolidPaint(COL_BACKDROP), new SolidPaint(0)}});
+            this.backdrop.setText("");
+            this.backdrop.setVisible(false);
+            this.add(this.backdrop);
+        } catch (Throwable t) {
+            this.backdrop = null;
+            AndroidAutoLink.log("AndroidAutoScreen backdrop failed: " + t);
         }
         this.dc = new DisplayControllerWidget() {
             public int getModelContextID() {
@@ -127,10 +143,41 @@ public class AndroidAutoScreen extends ScreenWidget {
         return false;
     }
 
+    /** Puts the backdrop behind the visible partial popups, or hides it. */
+    private void placeBackdrop(boolean partial) {
+        if (this.backdrop == null) {
+            return;
+        }
+        int[] at = null;
+        try {
+            IPartialPopupManager m = this.terminal != null ? this.terminal.getPartialPopupManager() : null;
+            if (partial && m instanceof PartialPopupManager) {
+                at = AndroidAutoPopups.visibleBounds((PartialPopupManager) m);
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean same = at == null ? this.backdropAt == null
+                : this.backdropAt != null && at[0] == this.backdropAt[0] && at[1] == this.backdropAt[1]
+                        && at[2] == this.backdropAt[2] && at[3] == this.backdropAt[3];
+        if (same) {
+            return;
+        }
+        this.backdropAt = at;
+        if (at != null) {
+            this.backdrop.setBounds(at[0], at[1], at[2], at[3]);
+            this.backdrop.setVisible(true);
+            AndroidAutoLink.log("popup backdrop " + at[0] + "," + at[1] + " " + at[2] + "x" + at[3]);
+        } else {
+            this.backdrop.setVisible(false);
+        }
+        this.repaintNow();
+    }
+
     /** Event thread: re-checks Audi's windows and switches the context on a change. */
     private void checkWindows(String why) {
         this.popinsUp = hasPopins();
         boolean partial = this.partialPopupUp();
+        this.placeBackdrop(partial);
         boolean up = this.popinsUp || partial;
         if (up != this.windowsUp) {
             this.windowsUp = up;
