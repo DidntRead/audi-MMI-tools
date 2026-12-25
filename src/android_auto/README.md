@@ -172,6 +172,27 @@ for IBM J9 2.3 CDC/Foundation 1.0, compiled with ECJ 4.6.1 against P1001's
   still at 100 % with NavCore at 10r READY [confirmed: pidin, slog]. So j9's
   first thread stays at 11 [confirmed: HMI up and usable, AA entered from
   the Main Menu tile].
+- **EncodeStream after the restart:** with the new j9 up, the unit still
+  sits at 100 %. The firmware's own `hbhogs` slog lines name
+  `io-pkt-v4-hc` (thread 2, 30–57 %) and `EncodeStream` (9–15 %); android_auto
+  is at 0–23 % [confirmed: slog `MEM: …, CPU: 100%` from 6 s after the
+  HMI's displayable 36 went, for the whole 91-min run, also after the
+  phone left]. EncodeStream (the speech encoder) holds one TCP connection
+  to the HMI's port 4444 and loops `read_byte_from_socket()` until it reads
+  the 'Start' byte 0x01. That function sleeps 5 s only when `read()`
+  returns −1; once the stock j9 is gone every `read()` returns 0 at once
+  and the loop spins [confirmed: disassembly of K0942 EncodeStream,
+  `read_byte_from_socket` at 0x08042380]. EncodeStream never reconnects.
+  Restarting it once the new j9 listens on 4444 brought the unit down to
+  15–50 %, but left the radio with only the AMI and CD sources [confirmed:
+  car run]. So the launcher, before stopping j9, patches EncodeStream's
+  result check in RAM through `/proc/<pid>/as` (`cmp/eq #-1,r0; bt` →
+  `cmp/pl r0; bf`): a `read()` of 0 then also sleeps 5 s
+  (`src/aa_hmi_launch/encstream.h`, found by pattern, not address). The
+  patch stays until the next reboot, like the dead socket. Built, not yet
+  confirmed on the car; the P1001 binary is not yet checked against the
+  K0942 pattern (the launcher logs `read check not found` and leaves it
+  alone if it differs).
 - **Domains after the restart:** the new HMI requests MMI3GApplication's
   domains again. MMI3GApplication answers at once ("Internal domain state
   >= requested domain state") but, for SDS (10), Addressbook (4), Info (7),
