@@ -44,6 +44,7 @@ enum class CmdType : u8 {
 	SrcAnswer,
 	AudioMgmt,
 	Touch,      // "T D x y" / "T M x1 y1 x2 y2" / "T U x y": code 'D'|'M'|'U', a/b = (end) x/y, c/d = M's start
+	Night,      // "NIGHT 0|1": Audi's map is in day (0) or night (1) view, a = 0|1
 };
 
 struct Cmd {

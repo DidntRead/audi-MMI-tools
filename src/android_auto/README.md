@@ -17,9 +17,11 @@ Before the video, and after it, the MMI shows a status page.
     the phone plays music and navigation itself (its speaker, or Bluetooth
     to the car). `all` also offers media and guidance, which then go silent
     (the app counts and drops all sound); `0` offers none.
-  - `night=`: `auto` (default) prefers live vehicle headlights/interior
-    light (`DA01.0C0D` via [common/vehicle](../common/vehicle/vehicle.h))
-    and falls back to GPS sunrise/sunset; `day` or `night` fixed.
+  - `night=`: `auto` (default) follows Audi's map view while the HMI
+    overlay is connected (its `NIGHT 0|1` line), else live vehicle
+    headlights/interior light (`DA01.0C0D` via
+    [common/vehicle](../common/vehicle/vehicle.h)), else GPS
+    sunrise/sunset; `day` or `night` fixed.
   - `video=off`: the video is counted and dropped, nothing is patched.
   - `rect=`: io-media's picture rectangle at the start (default `inset`);
     the bottom-left softkey (in `keys=aa` mode, or the main knob in
@@ -105,6 +107,18 @@ Before the video, and after it, the MMI shows a status page.
   [common/cargps](../common/cargps/cargps.h)) goes to Android Auto as its
   location sensor, once a second while the fix is valid; the phone's GPS
   is never used. `gps=0` offers no location.
+- **Night mode from Audi's map:** the map's own day/night decision is
+  system model 283 (0 day, 1 night): `Context.switchDayNight` takes the
+  map setup (0 day, 1 night, 2 automatic) and in automatic the car's light
+  signal (`MapInterface.externLightActive`, from the car service's
+  `updateExternLightActive`), and `Context.z` writes the result [inferred:
+  P1001 `de.audi.tghu.navi.app.map.Context`]. The overlay reads the model
+  every 2 s and sends `NIGHT 0|1` on a change and on each new connection
+  (`aa-hmi.log`: `map view night -> NIGHT 1`; `android_auto.log`: `night:
+  night (Audi's map, from the HMI)`). The light signal from `DA01.0C0D`
+  comes only when the lights change: in one 91-min run it never came, in
+  another it came after ~13 min [confirmed: car logs]. Built, not yet
+  confirmed on the car.
 - **Night mode & vehicle sensors:** `common/vehicle` supplies live
   headlights/interior light (`DA01.0C0D`, preferred over GPS sunrise/sunset
   from [common/cargps/sun.h](../common/cargps/sun.h)), `aa_driving_status`,

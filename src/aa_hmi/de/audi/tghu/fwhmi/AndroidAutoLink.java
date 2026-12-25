@@ -1,6 +1,8 @@
 package de.audi.tghu.fwhmi;
 
 import de.audi.atip.base.Framework;
+import de.audi.atip.hmi.modelaccess.ChoiceModelApp;
+import de.audi.atip.sysapp.SysApp;
 import de.audi.atip.hmi.event.KeyEvent;
 import de.audi.tghu.navi.app.cluster.ClusterService;
 import de.audi.tghu.navi.app.command.DSIResponseContainer;
@@ -72,6 +74,14 @@ public final class AndroidAutoLink {
             }, "AndroidAutoLink");
             t.setDaemon(true);
             t.start();
+            Thread n = new Thread(new Runnable() {
+                public void run() {
+                    dayNightLoop();
+                }
+            }, "AndroidAutoDayNight");
+            n.setDaemon(true);
+            n.setPriority(Thread.MIN_PRIORITY);
+            n.start();
             log("started");
         } catch (Throwable t) {
             log("start failed: " + t);
@@ -163,6 +173,46 @@ public final class AndroidAutoLink {
             try {
                 Thread.sleep(RECONNECT_MS);
             } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    /** Audi's map view, system model 283: 0 day, 1 night (Context.z, called by switchDayNight). */
+    private static final int MODEL_DAY_NIGHT = 283;
+    private static final int DAY_NIGHT_POLL_MS = 2000;
+
+    /**
+     * Passes Audi's map day/night view on to android_auto as "NIGHT 0|1": the
+     * map's own decision from its setup (day / night / automatic) and, in
+     * automatic, the car's light signal. Sent when it changes and once on each
+     * new connection.
+     */
+    private static void dayNightLoop() {
+        int sent = -1;
+        OutputStream sentTo = null;
+        while (true) {
+            try {
+                Thread.sleep(DAY_NIGHT_POLL_MS);
+                int v = ((ChoiceModelApp) SysApp.getInstance().getModelBank().getModel(MODEL_DAY_NIGHT)).getValue();
+                if (v != 0 && v != 1) {
+                    continue;
+                }
+                OutputStream os;
+                synchronized (LOCK) {
+                    os = out;
+                }
+                if (os == null) {
+                    sentTo = null;
+                    continue;
+                }
+                if (v != sent || os != sentTo) {
+                    send(v == 1 ? "NIGHT 1" : "NIGHT 0");
+                    log("map view " + (v == 1 ? "night" : "day") + " -> NIGHT " + v);
+                    sent = v;
+                    sentTo = os;
+                }
+            } catch (Throwable t) {
+                // the model bank not up yet: try again
             }
         }
     }

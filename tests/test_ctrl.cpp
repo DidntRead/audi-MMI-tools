@@ -44,6 +44,18 @@ void test_parse()
 	CHECK(c.type == ctrl::CmdType::Shown);
 	CHECK_EQ(c.a, 0);
 
+	CHECK(ctrl::parse_line("NIGHT 1", c));
+	CHECK(c.type == ctrl::CmdType::Night);
+	CHECK_EQ(c.a, 1);
+	CHECK(ctrl::parse_line("NIGHT 0", c));
+	CHECK(c.type == ctrl::CmdType::Night);
+	CHECK_EQ(c.a, 0);
+	CHECK(ctrl::parse_line("NIGHT 1\r", c));
+	CHECK_EQ(c.a, 1);
+	CHECK(!ctrl::parse_line("NIGHT 2", c));
+	CHECK(!ctrl::parse_line("NIGHT ", c));
+	CHECK(!ctrl::parse_line("NIGHT 10", c));
+
 	CHECK(ctrl::parse_line("QUIT", c));
 	CHECK(c.type == ctrl::CmdType::Quit);
 

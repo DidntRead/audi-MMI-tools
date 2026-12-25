@@ -39,10 +39,12 @@
 //   gps=0       offer Android Auto no location (default 1: the car's GPS fix
 //               from ndr, common/cargps, each new one while it is valid;
 //               the phone's own GPS is never used then)
-//   night=      Android Auto's night mode (default auto: from the car's GPS
-//               time and position, night from sunset + 15 min to sunrise -
-//               15 min, as the phone app's NightMode.kt; day until the first
-//               fix); day / night: fixed
+//   night=      Android Auto's night mode (default auto: Audi's map view
+//               from the HMI overlay's NIGHT line while it is connected, else
+//               the car's light signal DA01.0C0D, else the car's GPS time and
+//               position, night from sunset + 15 min to sunrise - 15 min, as
+//               the phone app's NightMode.kt; day until the first fix);
+//               day / night: fixed
 #include "types.h"
 #include <cstdarg>
 #include <cstdio>
@@ -388,6 +390,12 @@ public:
 		cond_.notify();
 	}
 	unsigned now_ms() override { return log_ms(); }
+	// NIGHT from the HMI overlay (ctrl thread); the session thread picks it up
+	void set_hmi_night(bool night)
+	{
+		hmi_night_.store(night ? 1 : 0);
+		cond_.notify();
+	}
 
 private:
 	enum class Ev { Open, Close };
@@ -534,24 +542,35 @@ private:
 	void follow_night()
 	{
 		unsigned now = log_ms();
-		std::optional<bool> vnight = opt_.night == Night::Auto ? vehicle::night_mode() : std::nullopt;
-		if (night_src_ == NightSrc::None || vnight.has_value() != (night_src_ == NightSrc::Vehicle) ||
-		    (vnight.has_value() && *vnight != night_) || now - night_checked_ >= kNightCheckMs) {
+		// Audi's map (its day/night/automatic setting and the car's light
+		// signal, from the HMI overlay) first, while the overlay is there
+		int hmi = hmi_night_.load();
+		std::optional<bool> hnight;
+		if (opt_.night == Night::Auto && hmi >= 0 && ctrl_srv.has_client())
+			hnight = hmi != 0;
+		std::optional<bool> vnight = opt_.night == Night::Auto && !hnight ? vehicle::night_mode() : std::nullopt;
+		std::optional<bool> outside = hnight ? hnight : vnight;
+		NightSrc outside_src = hnight ? NightSrc::Hmi : NightSrc::Vehicle;
+		if (night_src_ == NightSrc::None || (outside.has_value() && night_src_ != outside_src) ||
+		    (!outside.has_value() && (night_src_ == NightSrc::Hmi || night_src_ == NightSrc::Vehicle)) ||
+		    (outside.has_value() && *outside != night_) || now - night_checked_ >= kNightCheckMs) {
 			night_checked_ = now;
 			NightSrc src = opt_.night != Night::Auto ? NightSrc::Fixed
-			             : vnight.has_value()        ? NightSrc::Vehicle
+			             : outside.has_value()       ? outside_src
 			             : have_utc_                 ? NightSrc::Gps
 			                                         : NightSrc::NoTime;
 			bool night = opt_.night == Night::Night;
 			i64 utc = utc_base_s_ + (i64)((now - utc_base_ms_) / 1000), rise = 0, set = 0;
 			bool sun = src == NightSrc::Gps && cargps::sun_times(utc, lat_, lon_, rise, set);
-			if (src == NightSrc::Vehicle)
-				night = *vnight;
+			if (src == NightSrc::Hmi || src == NightSrc::Vehicle)
+				night = *outside;
 			else if (src == NightSrc::Gps)
 				night = cargps::is_night(utc, lat_, lon_);
 			if (src != night_src_ || night != night_) {
 				if (src == NightSrc::Fixed)
 					log_msg("night: %s (fixed by night=)", night ? "night" : "day");
+				else if (src == NightSrc::Hmi)
+					log_msg("night: %s (Audi's map, from the HMI)", night ? "night" : "day");
 				else if (src == NightSrc::Vehicle)
 					log_msg("night: %s (vehicle DA01.0C0D)", night ? "night" : "day");
 				else if (src == NightSrc::NoTime)
@@ -711,7 +730,8 @@ private:
 	i64 utc_base_s_ = 0;               // that time (UTC seconds) ...
 	unsigned utc_base_ms_ = 0;         // ... at this log_ms()
 	f64 lat_ = 0, lon_ = 0;            // the last fix with a time
-	enum class NightSrc : u8 { None, Fixed, Vehicle, NoTime, Gps };
+	enum class NightSrc : u8 { None, Fixed, Hmi, Vehicle, NoTime, Gps };
+	std::atomic<int> hmi_night_{-1};   // NIGHT from the HMI overlay: -1 none yet, 0 day, 1 night
 	NightSrc night_src_ = NightSrc::None;
 	unsigned night_checked_ = 0;
 	bool night_ = false;
@@ -1121,6 +1141,9 @@ static void on_ctrl_cmd(const ctrl::Cmd &c)
 		the_app->post_input(iv);
 		break;
 	}
+	case ctrl::CmdType::Night:
+		the_app->set_hmi_night(c.a != 0);
+		break;
 	case ctrl::CmdType::Rotary: {
 		i32 n = c.b <= 0 ? 1 : c.b > 8 ? 8 : c.b;
 		InputEv iv;

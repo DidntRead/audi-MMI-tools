@@ -287,6 +287,14 @@ bool parse_line(const std::string &raw, Cmd &out)
 		out.a = std::atoi(line.c_str() + 6) != 0 ? 1 : 0;
 		return true;
 	}
+	if (line.compare(0, 6, "NIGHT ") == 0) {
+		const char *v = line.c_str() + 6;
+		if ((v[0] != '0' && v[0] != '1') || (v[1] != 0 && v[1] != '\r'))
+			return false;
+		out.type = CmdType::Night;
+		out.a = v[0] - '0';
+		return true;
+	}
 	if (line.compare(0, 4, "SRC ") == 0) {
 		out.type = CmdType::SrcAnswer;
 		out.text = line.substr(4);
